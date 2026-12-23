@@ -1,37 +1,64 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { TargetRegistryReason } from "../contracts/session";
+import type { SessionView, TargetRegistryReason } from "../contracts/session";
 import { ide } from "./platform/ide";
+import { Shell } from "./workbench/Shell";
 
 const registryMessages: Record<TargetRegistryReason, string> = {
-  "missing-profile-files": "The SSH profile is missing required files.",
-  "invalid-profile": "The SSH profile could not be loaded. Check its settings and permissions.",
-  "empty-list": "The SSH profile lists no servers.",
+  "missing-profile-files": "В профиле SSH отсутствуют необходимые файлы.",
+  "invalid-profile": "Не удалось загрузить профиль SSH. Проверьте настройки и права доступа.",
+  "empty-list": "В профиле SSH нет серверов.",
 };
 
 function Desktop() {
-  const [status, setStatus] = useState<string>();
+  const [session, setSession] = useState<SessionView>();
+  const [failed, setFailed] = useState(false);
+
   useEffect(() => {
     let active = true;
-    ide
-      .snapshot()
-      .then(({ targetRegistryReason }) => {
-        if (active && targetRegistryReason) setStatus(registryMessages[targetRegistryReason]);
-      })
-      .catch(() => {
-        if (active) setStatus("Unable to read the session.");
+    let reading = false;
+    let invalidated = false;
+
+    async function readSession() {
+      if (reading) {
+        invalidated = true;
+        return;
+      }
+
+      reading = true;
+      do {
+        invalidated = false;
+        try {
+          const next = await ide.snapshot();
+          if (active && !invalidated) {
+            setSession(next);
+            setFailed(false);
+          }
+        } catch {
+          if (active && !invalidated) setFailed(true);
+        }
+      } while (active && invalidated);
+      reading = false;
+    }
+
+    function refresh() {
+      readSession().catch(() => {
+        if (active) setFailed(true);
       });
+    }
+
+    const unsubscribe = ide.onChange(refresh);
+    refresh();
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
 
-  return (
-    <>
-      <h1>Server Debugger</h1>
-      {status && <p role="status">{status}</p>}
-    </>
-  );
+  let status: string | undefined;
+  if (failed) status = "Не удалось прочитать сессию.";
+  else if (session?.targetRegistryReason) status = registryMessages[session.targetRegistryReason];
+  return <Shell session={session} status={status} />;
 }
 
 const root = document.getElementById("root");

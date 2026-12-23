@@ -197,7 +197,7 @@ test("starts the built product with an isolated profile", async ({ profile }) =>
     });
     const status = page.getByRole("status");
     await expect(status).toBeVisible();
-    await expect(status).toHaveText("The SSH profile is missing required files.");
+    await expect(status).toHaveText("В профиле SSH отсутствуют необходимые файлы.");
     firstSessionId = snapshot.sessionId;
     expect(firstSessionId).not.toBe("");
     expect(await desktop.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
@@ -278,8 +278,8 @@ require(${JSON.stringify(product)});`,
         await expect(status).toBeVisible();
         await expect(status).toHaveText(
           reason === "empty-list"
-            ? "The SSH profile lists no servers."
-            : "The SSH profile could not be loaded. Check its settings and permissions.",
+            ? "В профиле SSH нет серверов."
+            : "Не удалось загрузить профиль SSH. Проверьте настройки и права доступа.",
         );
       } else {
         await expect(status).toHaveCount(0);

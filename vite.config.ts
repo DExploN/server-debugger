@@ -24,10 +24,14 @@ function buildGraph(): Plugin {
           .flatMap(({ imports, dynamicImports }) => [...imports, ...dynamicImports])
           .filter((id) => !Object.hasOwn(bundle, id)),
       );
+      const styles = Object.values(bundle)
+        .filter((output) => output.type === "asset" && output.fileName.endsWith(".css"))
+        .map((output) => output.fileName);
       this.emitFile({
         type: "asset",
         fileName: "graph.json",
-        source: JSON.stringify({ chunks, externals: [...externals].sort() }, null, 2) + "\n",
+        source:
+          JSON.stringify({ chunks, externals: [...externals].sort(), styles }, null, 2) + "\n",
       });
     },
   };

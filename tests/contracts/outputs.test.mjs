@@ -21,6 +21,7 @@ async function readGraph(directory) {
   const graph = JSON.parse(await readOutput(report));
   assert.ok(graph && Array.isArray(graph.chunks) && graph.chunks.length, `No chunks: ${report}`);
   assert.ok(strings(graph.externals), `Invalid externals: ${report}`);
+  assert.ok(strings(graph.styles), `Invalid styles: ${report}`);
 
   const files = new Map();
   for (const chunk of graph.chunks) {
@@ -48,7 +49,7 @@ async function readGraph(directory) {
       .filter((id) => !files.has(id)),
   );
   assert.deepEqual(new Set(graph.externals), externals, `External edges: ${report}`);
-  return { files, externals };
+  return { files, externals, styles: graph.styles };
 }
 
 await test("main build contains its CommonJS entry", async () => {
@@ -67,7 +68,7 @@ await test("renderer HTML loads local chunks without Node or Electron dependenci
   const directory = join(dist, "renderer");
   const entry = join(directory, "index.html");
   const html = await readOutput(entry);
-  const { files, externals } = await readGraph(directory);
+  const { files, externals, styles } = await readGraph(directory);
 
   for (const id of [...externals, ...[...files.values()].flatMap(({ modules }) => modules)]) {
     const moduleId = id.replace(/^\0/, "").split("?")[0];
@@ -94,6 +95,17 @@ await test("renderer HTML loads local chunks without Node or Electron dependenci
       return files.get(file).modules;
     });
     assert.ok(modules.includes("src/renderer/bootstrap.tsx"), "Missing renderer entry script");
+
+    const links = [...window.document.querySelectorAll('link[rel="stylesheet"][href]')];
+    assert.ok(links.length > 0, "Missing renderer stylesheet");
+    for (const link of links) {
+      const href = new URL(link.href);
+      assert.ok(href.protocol === "file:" && !href.host, `Non-local renderer stylesheet: ${href}`);
+      const file = relative(directory, fileURLToPath(href)).split(sep).join("/");
+      assert.match(file, /^assets\/[\w-]+\.css$/);
+      assert.ok(styles.includes(file), `Stylesheet is missing from the build graph: ${href}`);
+      await readOutput(resolve(directory, file));
+    }
   } finally {
     window.close();
   }

@@ -1,0 +1,423 @@
+:root {
+  --ink: #242528;
+  --muted: #75787f;
+  --secondary: #676c75;
+  --line: #e6e6e4;
+  --soft: #f7f7f6;
+  --blue: #285ce6;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background: #fff;
+  font:
+    14px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Arial,
+    sans-serif;
+  letter-spacing: -0.08px;
+  overflow: hidden;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: #efefed;
+}
+
+button:disabled {
+  cursor: default;
+  color: var(--muted);
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+code,
+pre {
+  font: 13px/1.55 var(--mono);
+}
+
+svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.clip {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workbench {
+  display: flex;
+  height: 100dvh;
+}
+
+#sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: clamp(232px, 19.5vw, 274px);
+  padding: 0 13px 16px;
+  border-right: 1px solid var(--line);
+  background: #f7f7f5;
+}
+
+.brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  height: 65px;
+  margin-inline: 10px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+}
+
+.workbench-logo {
+  color: var(--blue);
+  width: 27px;
+  height: 27px;
+}
+
+.icon-button {
+  padding: 7px;
+  color: #636870;
+  flex: none;
+}
+
+.drawer-close {
+  margin-left: auto;
+}
+
+.new-chat {
+  justify-content: flex-start;
+  padding: 10px 12px;
+  margin: 11px 0 5px;
+  border: 1px solid #dedfdf;
+  background: #fff;
+  box-shadow: 0 1px 2px #00000006;
+}
+
+.sidebar-item {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 9px 11px;
+  gap: 10px;
+  color: #41444a;
+  font-weight: 400;
+  font-size: 13.5px;
+}
+
+.sidebar-item.active {
+  color: #194abb;
+  background: #e6edff;
+  font-weight: 550;
+}
+
+.sidebar-item.active:hover {
+  background: #dce6ff;
+}
+
+.sidebar-item kbd {
+  margin-left: auto;
+  color: var(--secondary);
+  font: inherit;
+  font-size: 12px;
+}
+
+.chat-section {
+  margin: 26px 7px 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--secondary);
+}
+
+#chats {
+  flex: 1;
+  overflow: auto;
+  padding-inline: 4px;
+  margin-inline: -4px;
+}
+
+.plugins {
+  margin-top: 12px;
+}
+
+#diagnostics {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.thread-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  min-height: 64px;
+  padding: 0 26px 0 20px;
+  border-bottom: 1px solid #efefee;
+}
+
+#title {
+  margin-left: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+}
+
+.journal {
+  flex: none;
+  margin-left: auto;
+  padding: 3px 4px 3px 18px;
+  border-radius: 0;
+  border-left: 1px solid var(--line);
+  font-size: 13px;
+}
+
+#thread {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.thread-width {
+  width: min(760px, calc(100% - 76px));
+  margin-inline: auto;
+}
+
+#messages {
+  padding: clamp(24px, 5vh, 68px) 0 21px;
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.thread-footer {
+  padding: 7px 0 clamp(18px, 4vh, 48px);
+}
+
+.composer {
+  padding: 13px 12px 11px;
+  border: 1px solid #d8dade;
+  border-radius: 19px;
+  box-shadow:
+    0 3px 12px #17274809,
+    0 1px 2px #17274806;
+}
+
+.composer:focus-within {
+  border-color: #93aff9;
+  box-shadow: 0 0 0 3px #285ce610;
+}
+
+#draft {
+  display: block;
+  resize: none;
+  width: 100%;
+  min-height: 42px;
+  max-height: 110px;
+  padding: 1px 6px 8px;
+  border: 0;
+  background: #fff;
+  font-size: 15px;
+}
+
+.compose-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px;
+}
+
+.results:disabled {
+  padding: 7px 9px;
+  background: #f1f5ff;
+  font-size: 13px;
+}
+
+.send {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  padding: 0;
+  margin-left: auto;
+}
+
+.send:disabled {
+  background: #e7e9ed;
+  color: #73777e;
+}
+
+.workbench-dialog {
+  width: min(688px, 95vw);
+  max-width: none;
+  overflow: hidden;
+  max-height: 94dvh;
+  border: 1px solid #dedfe2;
+  padding: 0;
+  border-radius: 19px;
+  color: inherit;
+  box-shadow: 0 18px 95px #141e3930;
+  overflow-wrap: anywhere;
+}
+
+.workbench-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.workbench-dialog.wide {
+  width: min(860px, 95vw);
+}
+
+.workbench-dialog::backdrop {
+  background: #171d2a44;
+  backdrop-filter: blur(3px);
+}
+
+.dialog-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  padding: 18px 23px 13px;
+  flex: none;
+}
+
+.dialog-title h2 {
+  min-width: 0;
+  font-size: 19px;
+  letter-spacing: -0.45px;
+  font-weight: 600;
+}
+
+.dialog-body {
+  min-height: 0;
+  overflow: auto;
+  scroll-padding-block: 4px;
+  padding: 0 24px 22px;
+}
+
+.dialog-body input[type="search"] {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #d6d9df;
+  border-radius: 9px;
+}
+
+.search-results {
+  margin-top: 12px;
+  color: var(--secondary);
+}
+
+@media (max-height: 760px) {
+  .dialog-title {
+    padding-block: 11px 8px;
+  }
+
+  #messages {
+    padding-block: 23px 12px;
+  }
+
+  .composer {
+    padding-block: 10px;
+  }
+
+  #draft {
+    min-height: 36px;
+  }
+
+  .thread-footer {
+    padding-bottom: 16px;
+  }
+
+  .thread-header,
+  .brand {
+    min-height: 55px;
+    height: 55px;
+  }
+
+  .chat-section {
+    margin-top: 18px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .thread-width {
+    width: calc(100% - 48px);
+  }
+}
+
+@media (max-width: 800px) {
+  #sidebar {
+    position: absolute;
+    z-index: 2;
+    height: 100%;
+    max-width: 100%;
+    box-shadow: 0 4px 34px #16182922;
+  }
+
+  .sidebar-backdrop,
+  .sidebar-backdrop:hover:not(:disabled) {
+    position: absolute;
+    inset: 0;
+    background: #171d2a44;
+    border-radius: 0;
+    z-index: 1;
+  }
+
+  .thread-width {
+    width: calc(100% - 28px);
+  }
+
+  .thread-header {
+    padding-inline: 9px;
+  }
+}

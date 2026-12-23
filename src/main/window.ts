@@ -52,7 +52,9 @@ function installDesktopSession(): void {
     typeof graph !== "object" ||
     graph === null ||
     !("chunks" in graph) ||
-    !Array.isArray(graph.chunks)
+    !Array.isArray(graph.chunks) ||
+    !("styles" in graph) ||
+    !Array.isArray(graph.styles)
   ) {
     throw new Error("Invalid renderer build graph");
   }
@@ -76,6 +78,13 @@ function installDesktopSession(): void {
     });
   }
 
+  for (const file of graph.styles as unknown[]) {
+    if (typeof file !== "string" || !/^assets\/[\w-]+\.css$/.test(file)) {
+      throw new Error("Invalid stylesheet in renderer build graph");
+    }
+    resources.set(`${origin}/${file}`, { file, type: "text/css; charset=utf-8" });
+  }
+
   const desktopSession = session.defaultSession;
   desktopSession.protocol.handle("app", async (request) => {
     const resource = resources.get(isDesktopDocument(request.url) ? documentUrl : request.url);
@@ -91,12 +100,12 @@ function installDesktopSession(): void {
     });
   });
   desktopSession.webRequest.onBeforeRequest((request, respond) => {
+    const type = resources.get(request.url)?.type;
     const allowed =
       request.resourceType === "mainFrame"
         ? isDesktopDocument(request.url)
-        : request.resourceType === "script" &&
-          resources.has(request.url) &&
-          request.url !== documentUrl;
+        : (request.resourceType === "script" && type === "text/javascript; charset=utf-8") ||
+          (request.resourceType === "stylesheet" && type === "text/css; charset=utf-8");
     respond({ cancel: !allowed });
   });
   desktopSession.setPermissionCheckHandler(() => false);

@@ -1,0 +1,96 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Dialog } from "../../src/renderer/ui/Dialog";
+import { Shell } from "../../src/renderer/workbench/Shell";
+import { emptySession } from "../fixtures/ui";
+
+let mount: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  mount = document.createElement("div");
+  document.body.append(mount);
+  root = createRoot(mount);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  mount.remove();
+  vi.unstubAllGlobals();
+});
+
+function button(name: string) {
+  const found = Array.from(document.querySelectorAll("button")).find(
+    (candidate) => (candidate.getAttribute("aria-label") ?? candidate.textContent) === name,
+  );
+  if (!found) throw new Error(`Button not found: ${name}`);
+  return found;
+}
+
+test("keyboard shell and modal focus", async () => {
+  act(() => root.render(<Shell session={emptySession} />));
+  for (const name of ["Новый чат", "Плагины", "Консоль", "Отправить", "@result"]) {
+    expect(button(name).disabled).toBe(true);
+  }
+  expect(button("Список чатов").getAttribute("aria-controls")).toBe("sidebar");
+  const search = button("Поиск");
+  search.focus();
+  act(() => search.click());
+  const dialog = document.querySelector("dialog");
+  expect(dialog?.open).toBe(true);
+  expect(dialog?.querySelector("h2")?.textContent).toBe("Поиск по чатам");
+  expect(dialog?.textContent).toContain("Нет совпадений");
+
+  act(() => button("Закрыть").click());
+  await Promise.resolve();
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(search);
+
+  act(() => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
+  });
+  expect(document.querySelector("dialog")?.open).toBe(true);
+});
+
+test("closing a dialog can restore focus when its opener was removed", async () => {
+  const view = (opener: boolean, modal: boolean) => (
+    <>
+      {opener && <button>Открыть</button>}
+      <button id="fallback">Вернуться</button>
+      {modal && (
+        <Dialog title="Тест" onClose={() => {}} fallbackFocus={() => button("Вернуться")}>
+          <input aria-label="Текст" />
+        </Dialog>
+      )}
+    </>
+  );
+  act(() => root.render(view(true, false)));
+  button("Открыть").focus();
+  act(() => root.render(view(true, true)));
+  act(() => root.render(view(false, true)));
+  act(() => root.render(view(false, false)));
+  await Promise.resolve();
+  expect(document.activeElement).toBe(button("Вернуться"));
+});
+
+test("chat selection uses identity when titles are identical", () => {
+  const title = "<strong>Расследование</strong>";
+  const chats = ["a", "b"].map((id) => ({ id, title, serverIds: [], containerRequests: [] }));
+  const session = { ...emptySession, chats };
+  act(() => root.render(<Shell session={session} />));
+  const rows = document.querySelectorAll<HTMLButtonElement>("#chats button");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]?.getAttribute("aria-current")).toBe("true");
+  act(() => rows[1]?.click());
+  expect(rows[0]?.hasAttribute("aria-current")).toBe(false);
+  expect(rows[1]?.getAttribute("aria-current")).toBe("true");
+  expect(document.querySelector("h1")?.textContent).toBe(title);
+  expect(document.querySelector("h1 strong")).toBeNull();
+});

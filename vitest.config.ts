@@ -22,6 +22,7 @@ export default defineConfig({
           name: "ui",
           include: ["tests/ui/**/*.test.tsx"],
           environment: "jsdom",
+          setupFiles: ["tests/fixtures/ui-setup.ts"],
         },
       },
     ],
