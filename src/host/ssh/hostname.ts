@@ -1,12 +1,17 @@
 import { samePlan, snapshotPlan } from "../../application/approval";
 import type { Outcome } from "../../application/audit-types";
+import { catId } from "../../application/plugins/catalog";
 import { createToolPreparation } from "../../application/plugins/invoke";
 import type { ExecutionPorts } from "../../application/ports";
 import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
-import { isHostnameTemplate } from "../../domain/action";
+import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
+import type { Plan } from "../../domain/action";
+import { permits } from "../../domain/resource";
+import type { ResourceBoundary, ResourceProof } from "../../domain/resource";
 import { prepareSshDiagnostics, type openSsh } from "./client";
 import { startCommand } from "./command";
+import { resolveResource, resourceFingerprint, startResourceRead } from "./resource";
 import { createTargetResolver } from "./target";
 
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
@@ -14,6 +19,8 @@ type SshPorts = Parameters<typeof createTargetResolver>[0] & {
   readonly catalog: Parameters<typeof createToolPreparation>[0];
   readonly facts: Parameters<typeof createToolPreparation>[1]["facts"];
   readonly spawn?: Parameters<typeof openSsh>[3];
+  readBoundary?(id: string, path: string): ResourceBoundary | undefined;
+  trustedRoot?(id: string): string | undefined;
   reportRefusal?(refusal: { callId: string; code: "HOST_KEY" | "AUTH" }): void;
 };
 
@@ -25,6 +32,11 @@ type CommandClassifiers = Pick<
   NonNullable<Parameters<typeof startCommand>[2]>,
   "classifyOutput" | "classifyExit"
 >;
+
+// shortcut: recognize literal cat words in shell text, use structured tools for general file policy.
+const textCat = /(?:^|[\s/;&|()'"<>`])cat(?=$|[\s;&|()'"<>`])/;
+const manualCat = /^\/usr\/bin\/cat ((?:\/[A-Za-z0-9_-]+)+)(?![\s\S])/;
+const literalEcho = /^[ \t]*echo(?:[ \t]+[\w./+-]+)+[ \t]*(?![\s\S])/;
 
 export function createSshCommands(ports: SshPorts & CommandClassifiers) {
   return createSshAdapter(ports, true);
@@ -46,22 +58,46 @@ function createSshAdapter(
     async prepareAction(scope, request, final) {
       const prepared = await prepare(scope, request);
       const { action } = prepared.plan;
-      if (
-        action.kind !== "ssh" ||
-        (action.command.kind === "text" ? !allowText : !isHostnameTemplate(action.command.template))
+      if (action.kind !== "ssh") throw new Error("Unsupported SSH action");
+      const { command } = action;
+      let path: string | undefined;
+      if (command.kind === "text") {
+        if (!allowText) throw new Error("Unsupported SSH action");
+        if (textCat.test(command.text) && !literalEcho.test(command.text)) {
+          path = manualCat.exec(command.text)?.[1];
+          if (!path || command.stdin !== undefined) throw new Error("Unsupported cat command");
+        }
+      } else if (
+        allowText &&
+        command.template.utilityId === catId &&
+        isCatTemplate(command.template)
       ) {
+        const file = command.parameters.path;
+        if (typeof file !== "string") throw new Error("Invalid cat path");
+        path = file;
+      } else if (!isHostnameTemplate(command.template)) {
         throw new Error("Unsupported SSH action");
       }
+
       const [id] = action.targetIds;
       if (!id) return prepared;
 
-      const path =
-        action.command.kind === "text"
-          ? /^\/usr\/bin\/cat ((?:\/[A-Za-z0-9_-]+)+)(?![\s\S])/.exec(action.command.text)?.[1]
-          : undefined;
-      const resource = path
-        ? { kind: "file" as const, targetId: id, path, access: "read" as const }
-        : undefined;
+      const resource =
+        path === undefined
+          ? undefined
+          : ({ kind: "file", targetId: id, path, access: "read" } as const);
+      const permitted = (facts: typeof prepared.facts) =>
+        !scope.signal.revoked &&
+        ports.session.current(scope) &&
+        facts.targetIds.has(id) &&
+        facts.grants.serverIds.has(id) &&
+        (!resource || facts.resourceAccess(resource) === "allow");
+      if (resource && !permitted(prepared.facts)) throw new Error("SSH file read is not granted");
+      const boundary = resource && ports.readBoundary?.(id, resource.path);
+      if (resource && command.kind === "text" && !boundary) {
+        throw new Error("SSH text cat requires a trusted boundary");
+      }
+
       const target = await resolve(scope, id);
       let diagnostics: Awaited<ReturnType<typeof prepareSshDiagnostics>> | undefined;
       let work: Promise<Outcome> | undefined;
@@ -78,10 +114,25 @@ function createSshAdapter(
       }
 
       try {
+        let proof: ResourceProof | undefined;
+        let routeFingerprint = target.fingerprint;
+        if (resource) {
+          if (!permitted(ports.facts(scope))) throw new Error("SSH file read is not granted");
+          const trustedRoot = boundary ? undefined : ports.trustedRoot?.(id);
+          proof = await resolveResource(target, resource.path, "read", {
+            ...(ports.spawn && { spawn: ports.spawn }),
+            signal: scope.signal,
+            ...(boundary && { boundary }),
+            ...(trustedRoot !== undefined && { trustedRoot }),
+          });
+          const identity = resourceFingerprint(proof);
+          if (!identity || !permits(proof, "read")) throw new Error("SSH file read is unproven");
+          routeFingerprint = JSON.stringify([target.fingerprint, proof.boundary, identity]);
+        }
         const plan = snapshotPlan({
           ...prepared.plan,
-          routeFingerprint: target.fingerprint,
-          ...(action.command.kind === "text" && {
+          routeFingerprint,
+          ...(command.kind === "text" && {
             delivery: ports.classifyOutput ? "agent" : "private",
           }),
           ...(resource && { effect: "read", action: { ...action, resources: [resource] } }),
@@ -89,6 +140,7 @@ function createSshAdapter(
         if (final) diagnostics = await prepareSshDiagnostics();
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");
         const facts = ports.facts(scope);
+        if (resource && !permitted(facts)) throw new Error("SSH file read is not granted");
         if (!final) return { plan, facts };
 
         retained = true;
@@ -103,7 +155,7 @@ function createSshAdapter(
               if (scope.signal.revoked || !ports.session.current(scope)) {
                 return Promise.resolve({ status: "notSent", reason: "CANCELLED" });
               }
-              if (resource && ports.facts(scope).resourceAccess(resource) !== "allow") {
+              if (resource && !permitted(ports.facts(scope))) {
                 return Promise.resolve({ status: "notSent" });
               }
               let processes = running.get(scope);
@@ -118,13 +170,20 @@ function createSshAdapter(
               const active = processes;
               const channel = diagnostics;
               diagnostics = undefined;
-              const process = startCommand(target, plan, {
+              const options = {
                 diagnostics: channel,
                 ...(ports.spawn && { spawn: ports.spawn }),
                 ...(ports.classifyOutput && { classifyOutput: ports.classifyOutput }),
                 ...(ports.classifyExit && { classifyExit: ports.classifyExit }),
-                reportRefusal: (code) => ports.reportRefusal?.({ callId: plan.callId, code }),
-              })
+                reportRefusal: (code: "HOST_KEY" | "AUTH") =>
+                  ports.reportRefusal?.({ callId: plan.callId, code }),
+              };
+              const attempt = proof
+                ? startResourceRead(target, proof, { ...options, signal: scope.signal }).then(
+                    (result) => resourceOutcome(result, plan, options),
+                  )
+                : startCommand(target, plan, options);
+              const process = attempt
                 .then((result) =>
                   !allowText && result.status === "unknown"
                     ? { status: "unknown" as const }
@@ -151,5 +210,38 @@ function createSshAdapter(
         throw new Error("SSH execution requires a prepared route");
       },
     },
+  };
+}
+
+function resourceOutcome(
+  result: Awaited<ReturnType<typeof startResourceRead>>,
+  plan: Plan,
+  options: CommandClassifiers & { reportRefusal(code: "HOST_KEY" | "AUTH"): void },
+): Outcome {
+  if (result.status === "refused") {
+    try {
+      options.reportRefusal(result.code);
+    } catch {
+      // Reporting cannot change the proven refusal.
+    }
+    return { status: "notSent" };
+  }
+  if (result.status === "notStarted") return { status: "notSent", reason: result.code };
+  if (result.status === "unknown") return { status: "unknown", reason: result.reason };
+  const reason = result.code === 0 ? undefined : options.classifyExit?.(plan, result.code);
+  return {
+    status: result.code === 0 ? "ok" : "error",
+    code: result.code,
+    ...(reason && { reason }),
+    ...(result.truncated && { truncated: true }),
+    ...(result.code === 0 && {
+      stdout: {
+        value: result.stdout,
+        sources:
+          plan.delivery === "agent"
+            ? (options.classifyOutput?.(plan, "stdout") ?? ["private"])
+            : ["private"],
+      },
+    }),
   };
 }

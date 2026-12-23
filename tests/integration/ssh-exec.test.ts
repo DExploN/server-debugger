@@ -43,6 +43,12 @@ const [
 const target = { id: "server-1", alias: "test-prod" };
 const live = process.env.SD_SSH_READY === "ssh-exec";
 const fixtures = "/home/tester/fixtures";
+const workRoot = "/home/tester/work";
+const testIdentity = "00000000-0000-4000-8000-000000000001:1 1:2:1,1:2:2,1:2:3,1:2:4 1:2:5";
+
+function readArguments(path: string) {
+  return ` -- '${path}' '${workRoot}' 'explicit' ''`;
+}
 const publicText = (value: string) => ({ value, sources: ["public"] as const });
 
 async function fixture(
@@ -141,6 +147,7 @@ async function fixture(
     }),
   });
   const attempts: string[] = [];
+  const probes: string[] = [];
   if (!options.live) {
     const config = [
       `Host ${target.alias}`,
@@ -159,6 +166,12 @@ async function fixture(
     session,
     catalog,
     facts,
+    readBoundary(id, path) {
+      if (id !== target.id || path !== options.readPath || !path.startsWith(`${workRoot}/`)) {
+        return undefined;
+      }
+      return { targetId: id, namespace: { kind: "host", id }, root: workRoot, exclusions: [] };
+    },
     profile: {
       directory: options.live ? "/home/node/.ssh" : directory,
       configFile: "config",
@@ -209,6 +222,23 @@ updatehostkeys false
       assert.ok(args.includes("-T"));
       const sent = args.at(-1);
       assert.ok(sent);
+      if (sent.startsWith("exec /usr/bin/env -i LC_ALL=C /usr/bin/perl -e ")) {
+        const path = options.readPath;
+        assert.ok(path, "Unexpected SSH resource operation");
+        const boundaryArgs = readArguments(path);
+        if (sent.endsWith(boundaryArgs)) {
+          probes.push(path);
+          if (options.live) return launch(file, args, spawnOptions);
+          const child = channel();
+          queueMicrotask(() => finish(child, 0, `${testIdentity}\n`));
+          return child;
+        }
+        assert.ok(sent.includes(`${boundaryArgs} '`), "Expected a read bound to the fixture path");
+        const child = launch(file, args, spawnOptions);
+        if (child.pid !== undefined) attempts.push(`/usr/bin/cat ${path}`);
+        return child;
+      }
+
       const child = launch(file, args, spawnOptions);
       if (child.pid !== undefined) attempts.push(sent);
       return child;
@@ -236,7 +266,7 @@ updatehostkeys false
       },
       ...toolInput(text, stdin),
     });
-  return { directory, audit, attempts, prompts, invokeTool };
+  return { directory, audit, attempts, probes, prompts, invokeTool };
 }
 
 function channel() {
@@ -260,13 +290,13 @@ await test(
     const started = Promise.withResolvers<ReturnType<typeof channel>>();
     let journalPath: string;
     const marker = "t14-durable-marker";
-    const readPath = `/home/tester/work/${marker}`;
+    const readPath = `${workRoot}/${marker}`;
     const verify = `/usr/bin/cat ${readPath}`;
     const run = await fixture(
       t,
       (_file, args) => {
         const child = channel();
-        if (args.at(-1) === verify) {
+        if (args.at(-1)?.endsWith(`${readArguments(readPath)} '${testIdentity}'`)) {
           readFile(journalPath, "utf8").then(
             (text) => finish(child, 0, text),
             () => finish(child, 1),
@@ -297,7 +327,9 @@ await test(
       (await run.invokeTool("forbidden-read", "/usr/bin/cat /home/tester/work/other")).status,
       "denied",
     );
+    assert.deepEqual(run.probes, []);
     const verified = await run.invokeTool("verify", verify);
+    assert.deepEqual(run.probes, [readPath, readPath]);
     assert.deepEqual(run.attempts, [`${fixtures}/append-wait.sh ${marker} marker`, verify]);
     const prompt = run.prompts.at(-1);
     assert.equal(prompt?.effect, "read");
@@ -528,7 +560,7 @@ if (live) {
     const marker = process.env.SD_SSH_EXEC_MARKER;
     assert.ok(marker);
     assert.match(marker, /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
-    const path = `/home/tester/work/${marker}`;
+    const path = `${workRoot}/${marker}`;
     const evidence = `/output/ssh-exec-${marker}`;
     const verify = `/usr/bin/cat ${path}`;
     const append = `${fixtures}/append-wait.sh ${marker} ${path}`;
@@ -585,6 +617,7 @@ if (live) {
     }
 
     const reply = await pending;
+    assert.deepEqual(run.probes, []);
     assert.deepEqual(run.attempts, [command]);
     const first = (await run.audit.entries({}))[0];
     assert.ok(first);
@@ -608,6 +641,7 @@ if (live) {
       assert.deepEqual(await run.invokeTool(marker), { status: "unknown" });
       assert.deepEqual(run.attempts, [command]);
       const reconciliation = await run.invokeTool("verify", verify);
+      assert.deepEqual(run.probes, [path, path]);
       assert.equal(reconciliation.status, "ok");
       assert.ok("output" in reconciliation);
       assert.equal(reconciliation.output?.stdout?.value, `${marker}\n`);

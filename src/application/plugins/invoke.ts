@@ -4,7 +4,7 @@ import type { Facts } from "../../domain/policy";
 import { publicValue } from "../audit-fields";
 import type { ActionReply, ActionRequest, DeliveredOutput, ExecutionPorts } from "../ports";
 import type { Scope, Target } from "../session";
-import { sshCommandId } from "./catalog";
+import { catId, sshCommandId } from "./catalog";
 import type { createCatalog } from "./catalog";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe">;
@@ -77,6 +77,19 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
 
   const [template] = tool.templates;
   if (!template) return { status: "denied", code: "UNAVAILABLE" } as const;
+  if (tool.id === catId) {
+    if (
+      !hasFields(args, "target", "path") ||
+      !validString(args.target, tool.input.target) ||
+      !validString(args.path, tool.input.path) ||
+      !args.path.startsWith("/")
+    ) {
+      return { status: "denied", code: "INVALID" } as const;
+    }
+    const { target, path } = args;
+    return { tool, alias: target, args: { target, path }, template, path } as const;
+  }
+
   const alias = hasFields(args, template.target) ? args[template.target] : undefined;
   if (!validString(alias, tool.input[template.target])) {
     return { status: "denied", code: "INVALID" } as const;
@@ -160,6 +173,7 @@ export function createToolPreparation(
     const { tool, alias } = checked;
     const target = ports.resolveTarget(alias);
     if ("command" in checked && !target) throw new TypeError("Unavailable tool target");
+    const path = "path" in checked ? checked.path : undefined;
     return {
       facts: ports.facts(scope),
       plan: {
@@ -171,7 +185,10 @@ export function createToolPreparation(
         action: {
           kind: "ssh",
           targetIds: target ? [target.id] : [],
-          resources: [],
+          resources:
+            target && path !== undefined
+              ? [{ kind: "file", targetId: target.id, path, access: "read" }]
+              : [],
           command:
             "command" in checked
               ? checked.command
@@ -184,7 +201,7 @@ export function createToolPreparation(
                     description: tool.description,
                     effect: "read",
                   },
-                  parameters: {},
+                  parameters: path === undefined ? {} : { path },
                 },
         },
       },

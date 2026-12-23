@@ -17,6 +17,20 @@ export function isHostnameTemplate(template: Pick<Template, "executable" | "args
   return template.executable === "/usr/bin/hostname" && template.args.length === 0;
 }
 
+export function isCatTemplate(template: Pick<Template, "executable" | "args">): boolean {
+  const [separator, path] = template.args;
+  return (
+    template.executable === "/usr/bin/cat" &&
+    template.args.length === 2 &&
+    separator === "--" &&
+    typeof path === "object" &&
+    path !== null &&
+    path.type === "path" &&
+    path.parameter === "path" &&
+    Reflect.ownKeys(path).length === 2
+  );
+}
+
 export type TemplateKey = string;
 
 export function templateKey(template: Template): TemplateKey {

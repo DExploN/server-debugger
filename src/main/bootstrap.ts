@@ -26,7 +26,7 @@ async function loadCatalog() {
     return catalog;
   }
 
-  for (const plugin of ["hostname", "ssh-command"]) {
+  for (const plugin of ["hostname", "ssh-command", "cat"]) {
     try {
       const result = catalog.register(await readPluginManifest(projectRoot, plugin));
       if (result.code !== "OK") {

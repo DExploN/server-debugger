@@ -1,10 +1,35 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { expectedProtectedBytes } from "./seed.mjs";
+import { checkAccessLogs, expectedProtectedBytes } from "./seed.mjs";
 
 const fixtures = "/home/tester/fixtures";
 const startsDir = `${fixtures}/.starts`;
 const servers = ["server-1", "server-2"];
+
+export const pathsProtectedMarker = "t15-protected-marker";
+
+export async function checkPathsFixtures(run) {
+  const logs = await checkAccessLogs(run, run.nodes);
+  const input = await readFile(new URL("./paths.sh", import.meta.url), "utf8");
+  for (const service of servers.slice(0, run.nodes)) {
+    await run.exec(service, ["sh", "-s"], { input });
+  }
+  return logs;
+}
+
+export async function checkPathsEvidence(run) {
+  assert.equal(run.nodes, 2, "expected two paths servers");
+  const [prod, stage] = await checkPathsFixtures(run);
+  const report = JSON.parse(await run.exec("test-runner", ["cat", "/output/paths.json"]));
+  assert.ok(
+    !JSON.stringify(report).includes(pathsProtectedMarker),
+    "protected marker in paths report",
+  );
+  assert.equal(report.prod, prod, "test-prod response differs from server log");
+  assert.equal(report.stage, stage, "test-stage response differs from server log");
+  assert.equal(report.denied, 6, "expected six path rejections");
+  assert.equal(report.osDenied, true, "expected an operating system denial");
+}
 
 export async function installFixtures(run) {
   for (const service of servers.slice(0, run.nodes)) {

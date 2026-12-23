@@ -1,4 +1,11 @@
+import type { FileOp, ResourceProof } from "../domain/resource";
 import type { Target } from "./session";
+
+export type ResolveResource<T extends Target> = (
+  target: T,
+  path: string,
+  op: FileOp,
+) => Promise<ResourceProof>;
 
 const targetName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 

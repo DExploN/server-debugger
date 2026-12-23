@@ -44,6 +44,7 @@ await test("no host reachability", () => {
     assert.equal(config.networks.front.internal, true);
     assert.deepEqual(Object.keys(config.services["test-runner"].networks), ["front"]);
     assert.deepEqual(Object.keys(config.services["server-1"].networks).sort(), ["back", "front"]);
+    assert.deepEqual(config.services["server-1"].volumes ?? [], []);
   }
   assert.deepEqual(Object.keys(twoActual.services["server-2"].networks), ["front"]);
 
@@ -141,6 +142,39 @@ await test("no host reachability", () => {
     () => validateTopology(externalVolume, one),
     "Expected rejection for external volume",
   );
+});
+
+await test("paths mounts the server-1 log volume at exactly two paths on server-1", () => {
+  const selection = ["paths"];
+  const config = resolveCompose(selection);
+  const source = "server-1-logs";
+  const mounts = config.services["server-1"].volumes;
+  assert.deepEqual(Object.keys(config.services).sort(), ["server-1", "server-2", "test-runner"]);
+  assert.deepEqual(config.volumes[source], { name: `${config.name}_${source}` });
+  assert.deepEqual(
+    new Set(mounts),
+    new Set(
+      ["/var/log/nginx", "/home/tester/paths-alias"].map((target) => ({
+        type: "volume",
+        source,
+        target,
+        volume: {},
+      })),
+    ),
+  );
+  assert.doesNotThrow(() => validateTopology(config, selection));
+
+  const extraMount = structuredClone(config);
+  extraMount.services["server-1"].volumes.push({
+    ...mounts[0],
+    target: "/home/tester/third-alias",
+  });
+  assert.throws(() => validateTopology(extraMount, selection), { code: "MOUNT" });
+
+  const sharedVolume = structuredClone(config);
+  const secondServer = sharedVolume.services["server-2"];
+  secondServer.volumes = [...(secondServer.volumes ?? []), mounts[0]];
+  assert.throws(() => validateTopology(sharedVolume, selection), { code: "VOLUME" });
 });
 
 await test("workspace mounts expose only allowlisted regular files for reading", (t) => {

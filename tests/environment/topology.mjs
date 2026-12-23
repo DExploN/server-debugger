@@ -17,6 +17,13 @@ const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
   target,
   volume: {},
 }));
+const pathsVolume = "server-1-logs";
+const pathsMounts = ["/var/log/nginx", "/home/tester/paths-alias"].map((target) => ({
+  type: "volume",
+  source: pathsVolume,
+  target,
+  volume: {},
+}));
 
 function requirePolicy(condition, code, detail) {
   if (!condition) throw Object.assign(new Error(`${code}: ${detail}`), { code });
@@ -45,7 +52,7 @@ export function topology(selection) {
     "invalid scenario selection",
   );
   const services = ["test-runner", "server-1"];
-  if (selection.includes("ready-two")) services.push("server-2");
+  if (selection.some((scenario) => scenarios[scenario].nodes === 2)) services.push("server-2");
   return { services, networks: ["front", "back"] };
 }
 
@@ -72,12 +79,17 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
   args.push("config", "--no-env-resolution", "--format", "json");
   const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
   if (selection.includes("ssh-exec")) overrides["server-1"] = { init: true };
+  const paths = selection.includes("paths");
+  if (paths) overrides["server-1"] = { ...overrides["server-1"], volumes: pathsMounts };
 
   return JSON.parse(
     execFileSync("docker", args, {
       cwd,
       env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/nonexistent" },
-      input: JSON.stringify({ services: overrides }),
+      input: JSON.stringify({
+        services: overrides,
+        ...(paths ? { volumes: { [pathsVolume]: {} } } : {}),
+      }),
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 30_000,
@@ -118,6 +130,7 @@ export function validateTopology(config, selection, root = process.cwd()) {
 
   // Compose omits create_host_path when it is false.
   const expectedBinds = workspaceMounts(root).map((mount) => ({ ...mount, bind: {} }));
+  const paths = selection.includes("paths");
   for (const service of services) {
     const mounts = Object.hasOwn(configured[service], "volumes") ? configured[service].volumes : [];
     requirePolicy(Array.isArray(mounts) && mounts.every(isRecord), "MOUNT", service);
@@ -126,6 +139,10 @@ export function validateTopology(config, selection, root = process.cwd()) {
       "SOCKET",
       service,
     );
+    if (paths && service === "server-1") {
+      requirePolicy(matchesMounts(mounts, pathsMounts), "MOUNT", service);
+      continue;
+    }
     requirePolicy(
       mounts.every(({ type }) => type === "bind" || type === "volume") &&
         matchesMounts(
@@ -148,7 +165,10 @@ export function validateTopology(config, selection, root = process.cwd()) {
     isDeepStrictEqual(
       volumes,
       Object.fromEntries(
-        Object.keys(volumeTargets).map((key) => [key, { name: `${name}_${key}` }]),
+        [...Object.keys(volumeTargets), ...(paths ? [pathsVolume] : [])].map((key) => [
+          key,
+          { name: `${name}_${key}` },
+        ]),
       ),
     ),
     "VOLUME",

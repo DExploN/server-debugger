@@ -17,7 +17,7 @@ interface SshTemplate {
   readonly id: string;
   readonly target: string;
   readonly executable: string;
-  readonly args: readonly string[];
+  readonly args: readonly (string | { readonly type: "path"; readonly parameter: "path" })[];
 }
 
 export interface ToolSpec extends ToolSummary {
@@ -163,7 +163,7 @@ function parseInput(raw: unknown): ToolSpec["input"] {
   return Object.fromEntries(keys.map((key) => [key, parseInputField(raw[key])]));
 }
 
-function parseTemplate(raw: unknown, input: ToolSpec["input"]): SshTemplate {
+function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): SshTemplate {
   if (!hasFields(raw, "id", "target", "executable", "args")) invalid("templates");
   const { id, target, executable } = raw;
   if (!identifier(id) || !identifier(target) || !Object.hasOwn(input, target)) invalid("templates");
@@ -177,11 +177,30 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"]): SshTemplate {
   ) {
     invalid("templates.executable");
   }
-  const args = list(raw.args, 64, "templates.args", (arg) => {
+  const cat = toolId === "cat" && executable === "/usr/bin/cat";
+  const args = list<SshTemplate["args"][number]>(raw.args, 64, "templates.args", (arg) => {
+    if (
+      cat &&
+      hasFields(arg, "type", "parameter") &&
+      arg.type === "path" &&
+      arg.parameter === "path"
+    ) {
+      return { type: "path", parameter: "path" };
+    }
     if (typeof arg !== "string" || arg.length > 4096 || arg.includes("\0"))
       invalid("templates.args");
     return arg;
   });
+  if (
+    toolId === "cat" &&
+    (!cat ||
+      target !== "target" ||
+      args.length !== 2 ||
+      args[0] !== "--" ||
+      typeof args[1] !== "object")
+  ) {
+    invalid("templates");
+  }
   return { id, target, executable, args };
 }
 
@@ -203,7 +222,7 @@ export function parseManifest(raw: unknown): ToolSpec {
     if (capability !== "ssh") invalid("capabilities");
     return capability;
   });
-  const templates = list(raw.templates, 16, "templates", (item) => parseTemplate(item, input));
+  const templates = list(raw.templates, 16, "templates", (item) => parseTemplate(item, input, id));
   if (
     new Set(templates.map((item) => item.id)).size !== templates.length ||
     (templates.length > 0 && !capabilities.includes("ssh"))
@@ -252,6 +271,21 @@ export function parseManifest(raw: unknown): ToolSpec {
       !command.required ||
       command.minLength < 1 ||
       (stdin !== undefined && (stdin.type !== "string" || stdin.required || stdin.minLength !== 0))
+    ) {
+      invalid("input");
+    }
+  } else if (id === "cat") {
+    if (templates.length !== 1) invalid("templates");
+    if (result.type !== "text") invalid("result");
+    const { target, path } = input;
+    if (
+      !hasFields(input, "target", "path") ||
+      target?.type !== "string" ||
+      !target.required ||
+      target.minLength < 1 ||
+      path?.type !== "string" ||
+      !path.required ||
+      path.minLength < 1
     ) {
       invalid("input");
     }

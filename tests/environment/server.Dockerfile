@@ -13,7 +13,18 @@ RUN test -x /usr/sbin/policy-rc.d \
     && useradd --uid "$RUNNER_UID" --gid tester --create-home --shell /bin/sh tester \
     && passwd -d tester \
     && install -d -m 0755 /run/sshd \
-    && install -d -o tester -g tester -m 0755 /etc/nginx /var/log/nginx \
+    && install -d -o tester -g tester -m 0755 /etc/nginx \
+    && install -d -m 0755 /var/log/nginx /var/log/nginx-other \
+    && install -m 0644 -o tester -g tester /dev/null /var/log/nginx/access.log \
+    && install -d -o tester -g tester -m 0755 /var/log/nginx/mutable \
+    && install -m 0644 /dev/null /var/log/nginx/mutable/access.log \
+    && install -m 0644 /dev/null /var/log/nginx-other/access.log \
+    && install -m 0644 /dev/null /var/log/nginx/hard-link-source.log \
+    && ln /var/log/nginx/hard-link-source.log /var/log/nginx/hard-link.log \
+    && ln -s access.log /var/log/nginx/final-link.log \
+    && ln -s . /var/log/nginx/via-link \
+    && printf '%s\n' t15-protected-marker > /var/log/nginx/root-only.log \
+    && chmod 0000 /var/log/nginx/root-only.log \
     && install -m 0600 /dev/null /home/tester/root-only \
     && printf '%s\n' protected > /home/tester/root-only
 

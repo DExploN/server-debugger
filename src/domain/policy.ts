@@ -1,5 +1,5 @@
 import type { Grants } from "./access";
-import { isHostnameTemplate, templateKey } from "./action";
+import { isCatTemplate, isHostnameTemplate, templateKey } from "./action";
 import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
 
 export type Verdict = "deny" | "clarify" | "confirm" | "warnOnce" | "auto";
@@ -114,6 +114,28 @@ function assessSsh(
   const { template, parameters } = command;
   if (!absolutePath(template.executable) || sqlClient(template.executable)) return "deny";
 
+  if (template.utilityId === "cat" || template.executable === "/usr/bin/cat") {
+    const [resource] = action.resources;
+    if (
+      template.utilityId !== "cat" ||
+      !isCatTemplate(template) ||
+      template.effect !== "read" ||
+      effect !== "read" ||
+      action.containerId !== undefined ||
+      redirect !== undefined ||
+      action.targetIds.length !== 1 ||
+      Reflect.ownKeys(parameters).length !== 1 ||
+      !Object.hasOwn(parameters, "path") ||
+      action.resources.length !== 1 ||
+      resource?.kind !== "file" ||
+      resource.access !== "read" ||
+      resource.path !== parameters.path
+    ) {
+      return "deny";
+    }
+    return facts.isTemplateAllowed(templateKey(template)) ? "auto" : "confirm";
+  }
+
   const names = new Set<string>();
   for (const arg of template.args) {
     if (typeof arg === "string") {
@@ -177,7 +199,7 @@ function assessSsh(
     return facts.isTemplateAllowed(templateKey(template)) ? "auto" : "confirm";
   }
 
-  // shortcut: bounded tail is the only verified file-reading command, extend with verified shapes.
+  // shortcut: file templates are checked by shape, add a verifier for each supported command.
   const [flag, count, separator, path] = template.args;
   if (
     template.executable !== "/usr/bin/tail" ||

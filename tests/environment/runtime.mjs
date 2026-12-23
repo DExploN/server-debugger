@@ -6,7 +6,13 @@ import { isDeepStrictEqual } from "node:util";
 import { runExecCases } from "./break-ssh.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
-import { checkEvidence, installFixtures } from "./observe.mjs";
+import {
+  checkEvidence,
+  checkPathsEvidence,
+  checkPathsFixtures,
+  installFixtures,
+  pathsProtectedMarker,
+} from "./observe.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
 import { prepareSsh } from "./ssh.mjs";
@@ -53,7 +59,7 @@ export function createRuntime(root, engine, controller, signal) {
   const inspect = async (kind, ids) =>
     JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
 
-  async function test(scope, files, environment = [], nodeOptions = []) {
+  async function test(scope, files, environment = [], nodeOptions = [], protectedMarker) {
     const tap = await compose(
       scope,
       [
@@ -69,6 +75,7 @@ export function createRuntime(root, engine, controller, signal) {
       ],
       { timeout: 60_000, signal },
     );
+    if (protectedMarker) expect(!tap.includes(protectedMarker), "DISCLOSURE");
     const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
     const passed = /^# pass ([1-9][0-9]*)$/m.exec(tap)?.[1];
     expect(
@@ -322,8 +329,22 @@ export function createRuntime(root, engine, controller, signal) {
           expect(key && !keys.has(key), "HOST_KEYS");
           keys.add(key);
         }
-        const initialProtected = await seed(run, nodes);
-        await installFixtures(run);
+        const initialProtected = await seed(
+          scenario === "paths" ? { exec: scope.exec } : run,
+          nodes,
+        );
+        if (scenario === "paths") {
+          await checkPathsFixtures(run);
+          // Pin the volume verified by the controller independently of SSH.
+          const root = await run.exec("server-1", [
+            "sh",
+            "-ec",
+            `awk '$5 == "/var/log/nginx" { printf "%s:", $1 }' /proc/self/mountinfo
+             stat -c '%d:%i' /var/log/nginx`,
+          ]);
+          expect(/^\d+:\d+:\d+\n$/.test(root), "MOUNT");
+          scope.pathsRoot = root.trim();
+        } else await installFixtures(run);
         for (const alias of aliases) {
           await run.exec(runner, [
             "/usr/bin/ssh",
@@ -364,6 +385,14 @@ export function createRuntime(root, engine, controller, signal) {
         await runExecCases(run, initialProtected, (environment) =>
           test(scope, files, environment, ["--experimental-transform-types"]),
         );
+      } else if (scenario === "paths") {
+        await test(
+          scope,
+          files,
+          ["SD_SSH_READY=paths", `SD_PATHS_ROOT=${scope.pathsRoot}`],
+          ["--experimental-transform-types"],
+          pathsProtectedMarker,
+        );
       } else {
         await test(scope, files, scope.ssh ? [`SD_SSH_READY=${scenario}`] : []);
       }
@@ -371,6 +400,10 @@ export function createRuntime(root, engine, controller, signal) {
     },
     async compare(scope, [scenario]) {
       if (scenario === "ssh-trust" || scenario === "ssh-exec") return;
+      if (scenario === "paths") {
+        await checkPathsEvidence(scope.ssh.run);
+        return;
+      }
       if (scope.ssh) {
         const { run, initialProtected } = scope.ssh;
         await checkEvidence(run, initialProtected);

@@ -1,8 +1,9 @@
 import type { ToolSpec, ToolSummary } from "../../contracts/plugin";
-import { isHostnameTemplate } from "../../domain/action";
+import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
 import type { Scope } from "../session";
 
 export const sshCommandId = "ssh-command";
+export const catId = "cat";
 
 type PublishedTool = ToolSpec & { readonly revision: string };
 
@@ -22,15 +23,15 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         }
 
         const [template] = spec.templates;
-        // shortcut: hostname is the only fixed template, add verified shapes with their policies.
         const supported =
           spec.id === sshCommandId
             ? spec.templates.length === 0
             : template &&
               spec.templates.length === 1 &&
-              isHostnameTemplate(template) &&
-              Object.keys(spec.input).length === 1 &&
-              spec.result.type === "text";
+              spec.result.type === "text" &&
+              (spec.id === catId
+                ? isCatTemplate(template)
+                : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
         if (!supported) {
           return { code: "UNSUPPORTED", message: "Unsupported declarative tool" } as const;
         }

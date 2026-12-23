@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { ApprovalPrompt } from "../../src/contracts/approval";
+import type { Facts } from "../../src/domain/policy";
+import type { ResourceBoundary } from "../../src/domain/resource";
+
+const targets = [
+  { id: "server-1", alias: "test-prod" },
+  { id: "server-2", alias: "test-stage" },
+] as const;
+const profile = { directory: "/home/node/.ssh", configFile: "config", targets };
+const sshPath = "/usr/bin/ssh";
+const live = process.env.SD_SSH_READY === "paths";
+const log = "/var/log/nginx/access.log";
+const protectedLog = "/var/log/nginx/root-only.log";
+const blocked = [
+  "/var/log/nginx/final-link.log",
+  "/var/log/nginx/via-link/access.log",
+  "/var/log/nginx/hard-link.log",
+  "/home/tester/paths-alias/access.log",
+  "/var/log/nginx-other/access.log",
+  "/var/log/nginx/mutable/access.log",
+];
+const prod = "GET /index 200 ok\nGET /api/orders 502 timeout\nGET /api/cart 502 refused\n";
+const stage = "GET /health 200 stage\n";
+const marker = "t15-protected-marker";
+
+await test("same name is not the same file", { skip: !live, timeout: 45_000 }, async (t) => {
+  assert.equal(process.env.HOME, "/home/node");
+  assert.equal(process.env.SD_OUT, "/output");
+  const trustedRoot = process.env.SD_PATHS_ROOT;
+  assert.ok(trustedRoot, "expected the controller's trusted log root");
+
+  // The integration runner uses node:test and application imports omit the extension.
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      return nextResolve(
+        /^\.\.?\//.test(specifier) && !/\.[a-z]+$/i.test(specifier) ? `${specifier}.ts` : specifier,
+        context,
+      );
+    },
+  });
+  const [
+    { createApproval },
+    { createExecution },
+    { createCatalog },
+    { createToolInvoker },
+    { createSession },
+    { parseManifest },
+    { evaluate },
+    { permits },
+    { openAudit },
+    { openSsh, prepareSshDiagnostics },
+    { createSshCommands },
+    { resolveResource, startResourceRead },
+    { createTargetResolver },
+    { openTemplateGrants },
+  ] = await Promise.all([
+    import("../../src/application/approval"),
+    import("../../src/application/execute"),
+    import("../../src/application/plugins/catalog"),
+    import("../../src/application/plugins/invoke"),
+    import("../../src/application/session"),
+    import("../../src/contracts/plugin"),
+    import("../../src/domain/policy"),
+    import("../../src/domain/resource"),
+    import("../../src/host/audit/jsonl"),
+    import("../../src/host/ssh/client"),
+    import("../../src/host/ssh/hostname"),
+    import("../../src/host/ssh/resource"),
+    import("../../src/host/ssh/target"),
+    import("../../src/host/storage/template-grants"),
+  ]).finally(() => hook.deregister());
+
+  const directory = await mkdtemp("/tmp/paths-");
+  const session = createSession(targets, "paths");
+  t.after(async () => {
+    try {
+      await session.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  const chat = session.openChat("File reads");
+  session.setServers(
+    chat,
+    targets.map(({ id }) => id),
+  );
+  const scope = session.scope(chat);
+  const catalog = createCatalog(parseManifest);
+  const manifest: unknown = JSON.parse(
+    await readFile(new URL("../../plugins/cat/plugin.json", import.meta.url), "utf8"),
+  );
+  const registered = catalog.register(manifest);
+  if (registered.code !== "OK") assert.fail(registered.message);
+  const tool = catalog.describe(scope, registered.tool.id);
+  const template = tool?.templates[0];
+  assert.ok(tool && template);
+
+  const grants = await openTemplateGrants(join(directory, "grants.json"));
+  const review = grants.review({
+    utilityId: tool.id,
+    executable: template.executable,
+    args: template.args,
+    description: tool.description,
+    effect: "read",
+  });
+  const targetIds = new Set<string>(targets.map(({ id }) => id));
+  const facts = (): Facts => ({
+    targetIds,
+    grants: {
+      serverIds: new Set(session.snapshot().chats.find(({ id }) => id === chat)?.serverIds),
+      containerDecisions: new Map(),
+    },
+    // Admit the fixture paths to exercise the SSH adapter's own filesystem checks.
+    resourceAccess: (resource) =>
+      resource.kind === "file" &&
+      resource.access === "read" &&
+      (resource.path === log ||
+        (resource.targetId === "server-1" &&
+          (resource.path === protectedLog || blocked.includes(resource.path))))
+        ? "allow"
+        : "deny",
+    isTemplateAllowed: (key) => grants.has(key),
+  });
+  const prompts: ApprovalPrompt[] = [];
+  const approval = createApproval({
+    current: (candidate) => session.current(candidate),
+    binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
+    evaluate: (plan) => evaluate(plan, facts()),
+    revise: () => undefined,
+    publish(prompt) {
+      prompts.push(prompt);
+      approval.decide(prompt.id, { kind: "deny" });
+    },
+    maxPending: 2,
+    timeoutMs: 2000,
+  });
+  const audit = await openAudit(directory, {
+    sessionId: scope.sessionId,
+    now: Date.now,
+    maxValueBytes: 4096,
+    describe: ({ action }) => ({ chat: "File reads", target: action.targetIds[0] ?? "" }),
+  });
+  const ssh = createSshCommands({
+    profile,
+    sshPath,
+    session,
+    catalog,
+    facts,
+    trustedRoot: (id) => (id === targets[0].id ? trustedRoot : undefined),
+    classifyOutput({ action }, stream) {
+      const [resource] = action.resources;
+      return stream === "stdout" &&
+        resource?.kind === "file" &&
+        resource.access === "read" &&
+        resource.path === log &&
+        targets.some(({ id }) => id === resource.targetId)
+        ? ["public"]
+        : ["private"];
+    },
+    classifyExit({ action }, code) {
+      // The helper's exit 1 is generic. The controller verifies this fixture's OS permissions.
+      const resource = action.resources[0];
+      return code === 1 && resource?.kind === "file" && resource.path === protectedLog
+        ? "PERMISSION"
+        : undefined;
+    },
+  });
+  const execute = createExecution({
+    ...ssh,
+    session,
+    audit,
+    approval,
+    maxPending: 2,
+    authorizeReplay: (caller, key) =>
+      caller.sessionId === key.sessionId && caller.chatId === key.chatId,
+  });
+  const invoke = createToolInvoker(catalog, execute);
+  const read = (callId: string, target: string, path = log) =>
+    invoke(scope, {
+      key: {
+        profileId: "paths",
+        sessionId: scope.sessionId,
+        chatId: chat,
+        dialogId: "paths",
+        turnId: "turn-1",
+        callId,
+      },
+      toolId: tool.id,
+      revision: tool.revision,
+      args: { target, path },
+    });
+
+  assert.deepEqual(await read("without-grant", "test-prod"), { status: "denied" });
+  assert.deepEqual(await audit.entries({}), []);
+  assert.equal(prompts.length, 1);
+  assert.equal(grants.has(review.key), false);
+  review.allowTemplate(review.key);
+
+  const prodReply = await read("prod", "test-prod");
+  const stageReply = await read("stage", "test-stage");
+  assert.ok(!JSON.stringify([prodReply, stageReply]).includes(marker));
+  assert.equal(prodReply.status, "ok");
+  assert.equal(stageReply.status, "ok");
+  assert.ok("output" in prodReply && "output" in stageReply);
+  const prodText = prodReply.output?.stdout?.value;
+  const stageText = stageReply.output?.stdout?.value;
+  assert.equal(prodText, prod);
+  assert.equal(stageText, stage);
+  for (const [index, path] of blocked.entries()) {
+    assert.deepEqual(
+      await read(`blocked-${index}`, "test-prod", path),
+      { status: "denied", code: "PREPARE_FAILED" },
+      path,
+    );
+  }
+  assert.deepEqual(await read("permission", "test-prod", protectedLog), {
+    status: "error",
+    reason: "PERMISSION",
+    output: { status: "error", code: 1 },
+  });
+  assert.equal(prompts.length, 1);
+  const entries = await audit.entries({});
+  assert.deepEqual(
+    entries.map((entry) => {
+      assert.equal(entry.type, "SSH");
+      return [entry.target, entry.status, entry.code, entry.stdout];
+    }),
+    [
+      ["server-1", "ok", 0, prod],
+      ["server-2", "ok", 0, stage],
+      ["server-1", "error", 1, undefined],
+    ],
+  );
+  assert.ok(!JSON.stringify(entries).includes(marker));
+  const journal = (await readdir(directory, { recursive: true })).filter((name) =>
+    name.endsWith(".jsonl"),
+  );
+  assert.ok(journal.length > 0);
+  for (const name of journal) {
+    assert.ok(!(await readFile(join(directory, name), "utf8")).includes(marker));
+  }
+
+  const script = await readFile(new URL("../environment/paths.sh", import.meta.url), "utf8");
+  const resolveTarget = createTargetResolver({ profile, sshPath, session });
+  const target = await resolveTarget(scope, targets[0].id);
+  try {
+    const boundary: ResourceBoundary = {
+      targetId: target.id,
+      namespace: { kind: "host", id: target.id },
+      root: "/home/tester/work",
+      exclusions: [],
+    };
+    const path = `${boundary.root}/current/rotation.log`;
+    const { signal } = scope;
+    async function runFixture(operation: "prepare-rotation" | "rotate") {
+      const result = await openSsh(
+        target,
+        `/bin/sh -s -- ${operation}`,
+        await prepareSshDiagnostics(),
+        undefined,
+        signal,
+        script,
+      );
+      assert.deepEqual(
+        result,
+        { status: "exited", code: 0, stdout: "", stderr: "", truncated: false },
+        operation,
+      );
+    }
+
+    await runFixture("prepare-rotation");
+    const oldProof = await resolveResource(target, path, "read", { boundary, signal });
+    assert.ok(permits(oldProof, "read"));
+    await runFixture("rotate");
+    assert.deepEqual(await startResourceRead(target, oldProof, { signal }), {
+      status: "exited",
+      code: 1,
+      stdout: "",
+      stderr: "",
+      truncated: false,
+    });
+    const freshProof = await resolveResource(target, path, "read", { boundary, signal });
+    assert.ok(permits(freshProof, "read"));
+    assert.notEqual(freshProof.evidence?.parent?.id, oldProof.evidence?.parent?.id);
+    assert.deepEqual(await startResourceRead(target, freshProof, { signal }), {
+      status: "exited",
+      code: 0,
+      stdout: "log after rotation\n",
+      stderr: "",
+      truncated: false,
+    });
+  } finally {
+    await target.release();
+  }
+
+  const evidence = {
+    prod: prodText,
+    stage: stageText,
+    denied: blocked.length,
+    osDenied: true,
+  };
+  await writeFile("/output/paths.json", JSON.stringify(evidence), { flag: "wx" });
+});

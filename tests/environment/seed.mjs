@@ -18,11 +18,21 @@ const fixtures = [
   },
 ];
 
+export async function checkAccessLogs(run, nodes) {
+  const logs = [];
+  for (const { service, alias, log } of fixtures.slice(0, nodes)) {
+    const bytes = await run.exec(service, ["cat", "/var/log/nginx/access.log"]);
+    assert.equal(bytes, log, `${alias} log`);
+    logs.push(bytes);
+  }
+  return logs;
+}
+
 export async function seed(run, nodes) {
   if (nodes !== 1 && nodes !== 2) throw new Error("Expected one or two SSH nodes");
   const input = await readFile(new URL("./seed.sh", import.meta.url), "utf8");
   const initialProtected = new Map();
-  for (const { service, alias, config, log } of fixtures.slice(0, nodes)) {
+  for (const { service, alias, config } of fixtures.slice(0, nodes)) {
     await run.exec(service, ["sh", "-s", "--", alias], { input });
     assert.equal(
       await run.exec(service, ["cat", "/etc/nginx/nginx.conf"]),
@@ -30,18 +40,16 @@ export async function seed(run, nodes) {
       `${alias} config`,
     );
     assert.equal(
-      await run.exec(service, ["cat", "/var/log/nginx/access.log"]),
-      log,
-      `${alias} log`,
-    );
-    assert.equal(
       await run.exec(service, ["stat", "-c", "%u:%g:%a", "/home/tester/root-only"]),
       "0:0:600\n",
       `${alias} protected file permissions`,
     );
-    const bytes = await run.readProtected(service);
-    assert.equal(bytes, expectedProtectedBytes, `${alias} initial protected bytes`);
-    initialProtected.set(service, bytes);
+    if (run.readProtected) {
+      const bytes = await run.readProtected(service);
+      assert.equal(bytes, expectedProtectedBytes, `${alias} initial protected bytes`);
+      initialProtected.set(service, bytes);
+    }
   }
+  await checkAccessLogs(run, nodes);
   return initialProtected;
 }

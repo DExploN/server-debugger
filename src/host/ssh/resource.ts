@@ -1,0 +1,306 @@
+import {
+  permits,
+  resourceAccess,
+  type FileOp,
+  type ResourceBoundary,
+  type ResourceProof,
+} from "../../domain/resource";
+import { openSsh, prepareSshDiagnostics, type SshResult } from "./client";
+import type { PinnedTarget } from "./target";
+
+type ResourceOptions = {
+  readonly spawn?: Parameters<typeof openSsh>[3];
+  readonly signal?: Parameters<typeof openSsh>[4];
+};
+
+type ReadOptions = ResourceOptions & {
+  readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
+};
+
+const root = "/var/log/nginx";
+const denied = 40;
+const bootId = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const identityPart = "[0-9]+:[0-9]+:[0-9]+";
+const trustedRootPattern = new RegExp(`^${identityPart}(?![\\s\\S])`);
+const checked = new WeakMap<
+  ResourceProof,
+  {
+    target: PinnedTarget;
+    path: string;
+    identity: string;
+    root: string;
+    mode: "protected" | "explicit";
+    trustedRoot: string;
+  }
+>();
+
+const walk = String.raw`
+use strict;
+use warnings;
+use Errno qw(ELOOP ENOTDIR);
+use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW O_NONBLOCK F_GETFL S_ISDIR S_ISREG);
+exit 1 unless $^O eq 'linux';
+
+# Linux O_PATH lets the metadata probe inspect files without opening them for I/O.
+use constant O_PATH => 0x200000;
+sub fd_path { '/proc/self/fd/' . fileno($_[0]) }
+
+sub mount_id {
+    open(my $info, '<', '/proc/self/fdinfo/' . fileno($_[0])) or exit 1;
+    while (<$info>) { return $1 if /\Amnt_id:\s+([0-9]+)\n\z/ }
+    exit 1;
+}
+
+sub inspect {
+    my ($name, $flags) = @_;
+    unless (sysopen(my $fd, $name, O_PATH | O_NOFOLLOW | $flags)) {
+        exit(($! == ELOOP || $! == ENOTDIR) ? ${denied} : 1);
+    } else {
+        my $actual = fcntl($fd, F_GETFL, 0);
+        exit 1 unless defined($actual) && ($actual & O_PATH);
+        return $fd;
+    }
+}
+
+my ($path, $root, $mode, $trusted_root, $expected) = @ARGV;
+exit 1 unless $mode eq 'protected' || $mode eq 'explicit';
+exit 1 if length($trusted_root) &&
+    ($mode ne 'protected' || $root ne '${root}' || $trusted_root !~ /\A${identityPart}\z/);
+my $prefix = $root eq '/' ? '/' : "$root/";
+exit ${denied} unless index($path, $prefix) == 0;
+my @components = split('/', substr($path, 1), -1);
+exit ${denied} if grep { !length || $_ eq '.' || $_ eq '..' } @components;
+my $leaf = pop @components;
+my $root_depth = split('/', $root, -1) - 1;
+
+sub dir_identity {
+    my ($fd, $mount) = @_;
+    my @s = stat($fd);
+    exit 1 unless @s;
+    exit ${denied} unless S_ISDIR($s[2]);
+    exit ${denied} if $mode eq 'protected' && ($s[4] != 0 || $s[2] & 0022);
+    return join(':', $mount, @s[0, 1]);
+}
+
+my $namespace = readlink('/proc/self/ns/mnt');
+exit 1 unless defined($namespace) && $namespace =~ /\Amnt:\[([0-9]+)\]\z/;
+my $ns = $1;
+open(my $boot_file, '<', '/proc/sys/kernel/random/boot_id') or exit 1;
+my $boot = <$boot_file>;
+exit 1 unless defined($boot) && $boot =~ /\A(${bootId})\n\z/;
+$boot = $1;
+
+sub walk_path {
+    my @dirs = (inspect('/', O_DIRECTORY));
+    my $mount = mount_id($dirs[0]);
+    my @dir_ids = (dir_identity($dirs[0], $mount));
+    my ($dev) = (split(':', $dir_ids[0]))[1];
+    for my $i (0 .. $#components) {
+        my $next = inspect(fd_path($dirs[-1]) . '/' . $components[$i], O_DIRECTORY);
+        my $next_mount = mount_id($next);
+        my $next_id = dir_identity($next, $next_mount);
+        my ($next_dev) = (split(':', $next_id))[1];
+        if (length($trusted_root) && $i + 1 == $root_depth) {
+            exit ${denied} unless $next_id eq $trusted_root;
+            $dev = $next_dev if $next_mount ne $mount;
+            $mount = $next_mount;
+        }
+        exit ${denied} unless $next_mount eq $mount && $next_dev eq $dev;
+        push @dir_ids, $next_id;
+        push @dirs, $next;
+    }
+    my $object = inspect(fd_path($dirs[-1]) . '/' . $leaf, 0);
+    my @s = stat($object);
+    exit 1 unless @s;
+    exit ${denied} unless S_ISREG($s[2]) && $s[3] == 1 && mount_id($object) eq $mount && $s[0] eq $dev;
+    my $id = join(' ', "$boot:$ns", join(',', @dir_ids), join(':', $mount, @s[0, 1]));
+    return ($id, $object, $mount, $s[0], $s[1], \@dirs);
+}
+
+my ($identity, $object, $mount, $dev, $ino, $held_dirs) = walk_path();
+`;
+
+const probe =
+  walk +
+  String.raw`
+print "$identity\n" or exit 1;
+`;
+
+const read =
+  walk +
+  String.raw`
+exit 1 unless defined($expected) && $identity eq $expected;
+# Convert the checked O_PATH reference into a readable handle under the SSH user's credentials.
+sysopen(my $input, fd_path($object), O_RDONLY | O_NONBLOCK) or exit 1;
+my @opened = stat($input);
+exit 1 unless @opened && S_ISREG($opened[2]) && $opened[3] == 1 &&
+    $opened[0] == $dev && $opened[1] == $ino && mount_id($input) eq $mount;
+# Recheck the full name while retaining the readable descriptor.
+my ($current) = walk_path();
+exit 1 unless $current eq $identity;
+open(STDIN, '<&', $input) or exit 1;
+exec { '/usr/bin/cat' } qw(/usr/bin/cat --) or exit 1;
+`;
+
+function command(script: string, ...args: string[]): string {
+  const quoted = [script, ...args].map((word) => "'" + word.replaceAll("'", "'\\''") + "'");
+  return `exec /usr/bin/env -i LC_ALL=C /usr/bin/perl -e ${quoted[0]} -- ${quoted.slice(1).join(" ")}`;
+}
+
+const identityLine = new RegExp(
+  `^(${bootId}:[0-9]+) ((?:${identityPart},)*${identityPart}) (${identityPart})\\n(?![\\s\\S])`,
+);
+
+function parseIdentity(output: string, path: string, trustedRoot: string) {
+  const match = identityLine.exec(output);
+  if (!match) return undefined;
+  const [, namespace, chain, object] = match;
+  const directories = chain!.split(",");
+  if (directories.length !== path.split("/").length - 1) return undefined;
+
+  const rootIndex = root.split("/").length - 1;
+  if (trustedRoot && directories[rootIndex] !== trustedRoot) return undefined;
+  let [mount, dev] = directories[0]!.split(":");
+  for (const [index, entry] of directories.entries()) {
+    const [nextMount, nextDev] = entry.split(":");
+    if (trustedRoot && index === rootIndex && nextMount !== mount) {
+      mount = nextMount;
+      dev = nextDev;
+    }
+    if (nextMount !== mount || nextDev !== dev) return undefined;
+  }
+  const [objectMount, objectDev] = object!.split(":");
+  if (objectMount !== mount || objectDev !== dev) return undefined;
+  return { namespace: namespace!, parent: directories.at(-1)!, object: object! };
+}
+
+export async function resolveResource(
+  target: PinnedTarget,
+  path: string,
+  op: FileOp,
+  {
+    spawn,
+    signal,
+    boundary: explicit,
+    trustedRoot,
+  }: ResourceOptions & { boundary?: ResourceBoundary; trustedRoot?: string } = {},
+): Promise<ResourceProof> {
+  const boundary: ResourceBoundary = explicit
+    ? {
+        ...explicit,
+        namespace: { ...explicit.namespace },
+        exclusions: [...explicit.exclusions],
+      }
+    : {
+        targetId: target.id,
+        namespace: { kind: "host" as const, id: "" },
+        root,
+        exclusions: [],
+      };
+  const candidate = { boundary, path, op };
+  if (
+    explicit &&
+    (boundary.targetId !== target.id ||
+      boundary.namespace.kind !== "host" ||
+      boundary.namespace.id !== target.id)
+  )
+    return { ...candidate, boundary: { ...boundary, exclusions: [path] } };
+  if (resourceAccess(candidate, op) === "deny" || op !== "read" || signal?.revoked)
+    return candidate;
+  if (trustedRoot !== undefined && (explicit || !trustedRootPattern.test(trustedRoot)))
+    return candidate;
+  if (Buffer.byteLength(path) > 4095 || Buffer.from(path).toString() !== path) return candidate;
+
+  const diagnostics = await prepareSshDiagnostics();
+  if (signal?.revoked) {
+    await diagnostics.close();
+    return candidate;
+  }
+  const mode = explicit ? "explicit" : "protected";
+  const result = await openSsh(
+    target,
+    command(probe, path, boundary.root, mode, trustedRoot ?? ""),
+    diagnostics,
+    spawn,
+    signal,
+  );
+  if (result.status !== "exited" || result.truncated || result.stderr || signal?.revoked) {
+    return candidate;
+  }
+  if (result.code === denied && !result.stdout) {
+    return { ...candidate, boundary: { ...boundary, exclusions: [path] } };
+  }
+  if (result.code !== 0) return candidate;
+  const parsed = parseIdentity(result.stdout, path, trustedRoot ?? "");
+  if (!parsed) return candidate;
+
+  const namespace = explicit ? boundary.namespace : { kind: "host" as const, id: parsed.namespace };
+  const proof: ResourceProof = {
+    ...candidate,
+    boundary: { ...boundary, namespace },
+    evidence: {
+      targetId: target.id,
+      namespace,
+      parent: { path: path.slice(0, path.lastIndexOf("/")) || "/", id: parsed.parent },
+      object: { path, id: parsed.object, kind: "file", links: 1 },
+      symlinks: "none",
+      mount: "same",
+      basis: "held",
+    },
+  };
+  checked.set(proof, {
+    target,
+    path,
+    identity: result.stdout.slice(0, -1),
+    root: boundary.root,
+    mode,
+    trustedRoot: trustedRoot ?? "",
+  });
+  return proof;
+}
+
+export function resourceFingerprint(proof: ResourceProof): string | undefined {
+  return checked.get(proof)?.identity;
+}
+
+export async function startResourceRead(
+  target: PinnedTarget,
+  proof: ResourceProof,
+  { diagnostics, spawn, signal }: ReadOptions = {},
+): Promise<SshResult> {
+  try {
+    const prepared = checked.get(proof);
+    if (
+      prepared?.target !== target ||
+      prepared.path !== proof.path ||
+      proof.boundary.targetId !== target.id ||
+      !permits(proof, "read")
+    )
+      return { status: "notStarted", code: "PERMISSION" };
+    checked.delete(proof);
+
+    if (signal?.revoked) return { status: "unknown", reason: "CANCELLED" };
+    diagnostics ??= await prepareSshDiagnostics();
+    if (signal?.revoked) return { status: "unknown", reason: "CANCELLED" };
+    const channel = diagnostics;
+    diagnostics = undefined;
+    const result = await openSsh(
+      target,
+      command(
+        read,
+        prepared.path,
+        prepared.root,
+        prepared.mode,
+        prepared.trustedRoot,
+        prepared.identity,
+      ),
+      channel,
+      spawn,
+      signal,
+    );
+    if (result.status !== "exited") return result;
+    return { ...result, stdout: result.code === 0 ? result.stdout : "", stderr: "" };
+  } finally {
+    await diagnostics?.close();
+  }
+}

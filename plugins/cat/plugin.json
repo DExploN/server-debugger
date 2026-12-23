@@ -1,0 +1,32 @@
+{
+  "id": "cat",
+  "name": "Cat",
+  "description": "Read a file on the selected server",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "path": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 4096
+    }
+  },
+  "capabilities": ["ssh"],
+  "templates": [
+    {
+      "id": "cat",
+      "target": "target",
+      "executable": "/usr/bin/cat",
+      "args": ["--", { "type": "path", "parameter": "path" }]
+    }
+  ],
+  "result": { "type": "text", "maxBytes": 65536 },
+  "streams": ["stdout", "stderr"]
+}
