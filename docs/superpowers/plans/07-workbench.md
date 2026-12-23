@@ -29,7 +29,7 @@
 
 ### T34
 
-- [ ] **Task 34. Оболочка, оформление и доступные диалоги**
+- [x] **Task 34. Оболочка, оформление и доступные диалоги**
 
   **Зависимости**  [T02](01-core.md#t02) · **Спецификация**  [application/README.md](../../specs/application/README.md), [application/chats.md](../../specs/application/chats.md)
 
@@ -58,7 +58,7 @@
   - [x] **T34.5** В `Dialog.tsx` использовать модальный dialog с заголовком, доступным закрытием и возвратом фокуса. Ширина `min(688px,95vw)` или `min(860px,95vw)`, высота до 94dvh, радиус 19px. Верхний слой блокирует горячие клавиши нижнего. Escape снимает только верхний слой. Проверить Tab, Shift+Tab и исчезновение исходной кнопки.
   - [x] **T34.6** Настроить DOM-тесты React и в `layout.spec.ts` проверять геометрию в настоящем окне с фиксированными размерами области содержимого. Не измерять размеры в эмуляции DOM. Открыть «Поиск» уже на этом шаге для пустого списка из SessionView. В реальном dialog проверить Tab, Shift+Tab, Escape и возврат фокуса в кнопку. Для геометрии измерять #messages отдельно от полного #thread. Прочие ещё не подключённые действия оставить выключенными. Не загружать стили, шрифты или сценарии из сети.
   - [x] **T34.7** Проверить `pnpm test:ui tests/ui/shell.test.tsx && pnpm build && pnpm test:e2e tests/e2e/layout.spec.ts`. Ожидать PASS — основные ориентиры совпали с макетом, модальный фокус и узкие режимы подтверждены в окне.
-  - [ ] **T34.8** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T34 build the responsive keyboard accessible desktop shell"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T34.8** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T34 build the responsive keyboard accessible desktop shell"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
 
 ### T35
 
