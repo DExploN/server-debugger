@@ -7,7 +7,7 @@ const targets = [
   { alias: "test-stage", service: "server-2" },
 ];
 
-async function generateKey(run, service, path) {
+export async function generateKey(run, service, path) {
   await run.exec(service, ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path]);
   const output = await run.exec(service, ["cat", `${path}.pub`]);
   const key = /^ssh-ed25519 [A-Za-z0-9+/]{68}(?=[ \t\r\n]|$)/.exec(output)?.[0];
@@ -15,11 +15,11 @@ async function generateKey(run, service, path) {
   return key;
 }
 
-function writeFile(run, service, path, input) {
+export function writeFile(run, service, path, input) {
   return run.exec(service, ["sh", "-ec", 'umask 077; cat > "$1"', "sh", path], { input });
 }
 
-export async function prepareSsh(run, nodes) {
+export async function prepareSsh(run, nodes, serverOptions = []) {
   if (nodes !== 1 && nodes !== 2) throw new Error("Expected one or two SSH nodes");
   const active = targets.slice(0, nodes);
   const aliases = active.map(({ alias }) => alias);
@@ -63,7 +63,12 @@ Host ${aliases.join(" ")}
   );
 
   for (const { service } of active) {
-    await run.exec(service, ["/usr/sbin/sshd", "-f", "/etc/ssh/server-debugger-sshd_config"]);
+    await run.exec(service, [
+      "/usr/sbin/sshd",
+      "-f",
+      "/etc/ssh/server-debugger-sshd_config",
+      ...serverOptions,
+    ]);
   }
   return { aliases, configPath };
 }

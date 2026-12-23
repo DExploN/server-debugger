@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { workspaceMounts } from "./inputs.mjs";
+import { scenarios } from "./scenarios.mjs";
 
 const networksByService = {
   "test-runner": ["front"],
@@ -16,7 +17,6 @@ const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
   target,
   volume: {},
 }));
-const selections = new Set(["environment", "ready-one", "ready-two"]);
 
 function requirePolicy(condition, code, detail) {
   if (!condition) throw Object.assign(new Error(`${code}: ${detail}`), { code });
@@ -40,7 +40,7 @@ export function topology(selection) {
   requirePolicy(
     Array.isArray(selection) &&
       selection.length > 0 &&
-      Array.from(selection).every((item) => selections.has(item)),
+      Array.from(selection).every((item) => Object.hasOwn(scenarios, item)),
     "SERVICES",
     "invalid scenario selection",
   );

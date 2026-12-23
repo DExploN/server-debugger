@@ -56,6 +56,7 @@ export function snapshotPlan({
   scope,
   callId,
   utilityVersion,
+  routeFingerprint,
   action,
   effect,
   delivery,
@@ -67,6 +68,7 @@ export function snapshotPlan({
     scope,
     callId,
     utilityVersion,
+    ...(routeFingerprint !== undefined && { routeFingerprint }),
     action: snapshotData(action),
     effect,
     delivery,
@@ -137,6 +139,7 @@ export function samePlan(a: Plan, b: Plan): boolean {
     a.scope === b.scope &&
     a.callId === b.callId &&
     a.utilityVersion === b.utilityVersion &&
+    a.routeFingerprint === b.routeFingerprint &&
     a.effect === b.effect &&
     a.delivery === b.delivery &&
     sameData(a.action, b.action)

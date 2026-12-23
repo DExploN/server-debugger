@@ -62,6 +62,12 @@ export interface Executor {
   start(plan: Plan): Promise<Outcome>;
 }
 
+export interface PreparedAction {
+  readonly plan: Plan;
+  readonly facts: Facts;
+  readonly local?: Executor & { release(): Promise<void> };
+}
+
 export interface ExecutionPorts {
   readonly session: Session;
   readonly audit: Audit;
@@ -71,6 +77,6 @@ export interface ExecutionPorts {
   readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
   /** Authorizes the caller against the original key, including ownership across sessions. */
   authorizeReplay(scope: Scope, key: ActionKey): boolean;
-  /** Resolves an action to canonical resources and current permissions without starting it. */
-  prepareAction(scope: Scope, request: ActionRequest): Promise<{ plan: Plan; facts: Facts }>;
+  /** Only final preparation, after a durable intent, may retain a local executor. */
+  prepareAction(scope: Scope, request: ActionRequest, final?: boolean): Promise<PreparedAction>;
 }

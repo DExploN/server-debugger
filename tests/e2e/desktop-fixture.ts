@@ -35,7 +35,7 @@ export async function privateDesktopEnv(profile: TestProfileDir): Promise<Record
 
 export async function launchDesktop(
   profile: TestProfileDir,
-  entry: "desktop-main" | "index" = "desktop-main",
+  entry = "desktop-main",
 ): Promise<ElectronApplication> {
   await requireDesktopContainer();
   const electronDir = process.env.ELECTRON_OVERRIDE_DIST_PATH;

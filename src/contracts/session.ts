@@ -27,10 +27,13 @@ interface ChatView {
   readonly containerRequests: readonly ContainerRequestView[];
 }
 
+export type TargetRegistryReason = "missing-profile-files" | "invalid-profile" | "empty-list";
+
 export interface SessionView {
   readonly sessionId: string;
   readonly revision: number;
   readonly chats: readonly ChatView[];
+  readonly targetRegistryReason?: TargetRegistryReason;
 }
 
 export interface Ide {
@@ -101,7 +104,11 @@ function isChat(value: unknown): value is ChatView {
 
 export function isSessionView(value: unknown): value is SessionView {
   return (
-    hasFields(value, "sessionId", "revision", "chats") &&
+    (hasFields(value, "sessionId", "revision", "chats") ||
+      (hasFields(value, "sessionId", "revision", "chats", "targetRegistryReason") &&
+        (value.targetRegistryReason === "missing-profile-files" ||
+          value.targetRegistryReason === "invalid-profile" ||
+          value.targetRegistryReason === "empty-list"))) &&
     isSessionIdentifier(value.sessionId) &&
     typeof value.revision === "number" &&
     Number.isSafeInteger(value.revision) &&

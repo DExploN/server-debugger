@@ -9,6 +9,7 @@ import { checkEvidence, installFixtures } from "./observe.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
 import { prepareSsh } from "./ssh.mjs";
+import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
 export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
 const runner = "test-runner";
@@ -50,6 +51,34 @@ export function createRuntime(root, engine, controller, signal) {
   };
   const inspect = async (kind, ids) =>
     JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
+
+  async function test(scope, files, environment = [], nodeOptions = []) {
+    const tap = await compose(
+      scope,
+      [
+        "exec",
+        "-T",
+        ...environment.flatMap((value) => ["-e", value]),
+        runner,
+        "node",
+        ...nodeOptions,
+        "--test",
+        "--test-reporter=tap",
+        ...files,
+      ],
+      { timeout: 60_000, signal },
+    );
+    const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
+    const passed = /^# pass ([1-9][0-9]*)$/m.exec(tap)?.[1];
+    expect(
+      tests &&
+        tests === passed &&
+        /^# fail 0$/m.test(tap) &&
+        /^# skipped 0$/m.test(tap) &&
+        /^# todo 0$/m.test(tap),
+      "TEST",
+    );
+  }
 
   async function verifyTopology(scope) {
     const { config, runId } = scope;
@@ -248,6 +277,11 @@ export function createRuntime(root, engine, controller, signal) {
     },
     async verifyInitial(scope, [scenario]) {
       const { nodes } = scenarios[scenario];
+      if (scenario === "ssh-trust") {
+        const run = { exec: scope.exec };
+        await prepareSsh(run, nodes, await prepareTrustServer(run));
+        return;
+      }
       if (nodes) {
         const servers = ["server-1", "server-2"].slice(0, nodes);
         const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
@@ -315,28 +349,22 @@ export function createRuntime(root, engine, controller, signal) {
     async runTests(scope, selection) {
       const [scenario] = selection;
       const { tests: files } = scenarios[scenario];
-      const environment = scope.ssh ? ["-e", `SD_SSH_READY=${scenario}`] : [];
-      const tap = await compose(
-        scope,
-        ["exec", "-T", ...environment, runner, "node", "--test", "--test-reporter=tap", ...files],
-        {
-          timeout: 60_000,
-          signal,
-        },
-      );
-      const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
-      const passed = /^# pass ([1-9][0-9]*)$/m.exec(tap)?.[1];
-      expect(
-        tests &&
-          tests === passed &&
-          /^# fail 0$/m.test(tap) &&
-          /^# skipped 0$/m.test(tap) &&
-          /^# todo 0$/m.test(tap),
-        "TEST",
-      );
+      if (scenario === "ssh-trust") {
+        await runTrustCases({ exec: scope.exec }, (environment) =>
+          test(
+            scope,
+            files,
+            ["SD_SSH_READY=ssh-trust", ...environment],
+            ["--experimental-transform-types"],
+          ),
+        );
+      } else {
+        await test(scope, files, scope.ssh ? [`SD_SSH_READY=${scenario}`] : []);
+      }
       return [...selection];
     },
-    async compare(scope) {
+    async compare(scope, [scenario]) {
+      if (scenario === "ssh-trust") return;
       if (scope.ssh) {
         const { run, initialProtected } = scope.ssh;
         await checkEvidence(run, initialProtected);

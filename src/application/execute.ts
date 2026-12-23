@@ -12,6 +12,7 @@ import type {
   ActionRequest,
   DeliveredOutput,
   ExecutionPorts,
+  PreparedAction,
 } from "./ports";
 import { createResults } from "./results";
 import type { Scope } from "./session";
@@ -99,9 +100,11 @@ export function createExecution(ports: ExecutionPorts) {
   }
   const { pending, writes } = state;
 
-  async function prepareCandidate(scope: Scope, request: ActionRequest) {
+  async function prepareCandidate(scope: Scope, request: ActionRequest, final?: true) {
     try {
-      return await ports.prepareAction(scope, request);
+      return await (final
+        ? ports.prepareAction(scope, request, final)
+        : ports.prepareAction(scope, request));
     } catch {
       return undefined;
     }
@@ -277,18 +280,20 @@ export function createExecution(ports: ExecutionPorts) {
       let outcome: Outcome = notSent;
       let reply: ActionReply = denied;
       let journalFailed = false;
+      let local: PreparedAction["local"];
       try {
         if (ownsPlan(plan)) {
-          const refreshed = await prepareCandidate(scope, candidate);
+          const refreshed = await prepareCandidate(scope, candidate, true);
+          local = refreshed?.local;
           if (!refreshed) {
             reply = prepareFailed;
           } else if (ownsPlan(plan) && samePlan(plan, refreshed.plan)) {
-            latest.prepared = { ...refreshed, plan, candidate };
+            latest.prepared = { facts: refreshed.facts, plan, candidate };
             if (ports.approval.consume(ticket, plan) && ownsPlan(plan)) {
               audit.assertCanStart(intent);
               let result: Promise<Outcome> | undefined;
               try {
-                result = ports.executor.start(plan);
+                result = (local ?? ports.executor).start(plan);
               } catch {
                 reply = notSent;
               }
@@ -320,6 +325,11 @@ export function createExecution(ports: ExecutionPorts) {
           }
         }
       } finally {
+        try {
+          await local?.release();
+        } catch {
+          // A local cleanup error does not change the recorded outcome.
+        }
         try {
           await audit.finish(intent, outcome);
         } catch {

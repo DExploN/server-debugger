@@ -377,7 +377,7 @@ export function registerIpc({
 export function attachSession(
   win: BrowserWindow,
   session: Session,
-  overrides?: Pick<Services, "readSession" | "onSessionChange">,
+  overrides?: Partial<Pick<Services, "readSession" | "onSessionChange">>,
 ): Promise<void> {
   const dispose = registerIpc({
     webContents: win.webContents,

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect } from "@playwright/test";
@@ -189,7 +189,15 @@ test("starts the built product with an isolated profile", async ({ profile }) =>
     await expect(page).toHaveURL("app://ide/index.html");
     await expect(page.getByRole("heading", { name: "Server Debugger" })).toBeVisible();
     const snapshot = await page.evaluate(() => window.ide.snapshot());
-    expect(snapshot).toEqual({ sessionId: expect.any(String), revision: 0, chats: [] });
+    expect(snapshot).toEqual({
+      sessionId: expect.any(String),
+      revision: 0,
+      chats: [],
+      targetRegistryReason: "missing-profile-files",
+    });
+    const status = page.getByRole("status");
+    await expect(status).toBeVisible();
+    await expect(status).toHaveText("The SSH profile is missing required files.");
     firstSessionId = snapshot.sessionId;
     expect(firstSessionId).not.toBe("");
     expect(await desktop.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
@@ -211,12 +219,93 @@ test("starts the built product with an isolated profile", async ({ profile }) =>
   try {
     const page = await restarted.firstWindow();
     const snapshot = await page.evaluate(() => window.ide.snapshot());
-    expect(snapshot).toEqual({ sessionId: expect.any(String), revision: 0, chats: [] });
+    expect(snapshot).toEqual({
+      sessionId: expect.any(String),
+      revision: 0,
+      chats: [],
+      targetRegistryReason: "missing-profile-files",
+    });
     expect(snapshot.sessionId).not.toBe(firstSessionId);
   } finally {
     await restarted.close();
   }
 });
+
+for (const [kind, targets, reason] of [
+  ["invalid schema", [stage, { id: prod.id, alias: 42 }], "invalid-profile"],
+  ["duplicate ID", [stage, { ...prod, id: stage.id }], "invalid-profile"],
+  ["config outside the profile", [stage], "invalid-profile"],
+  ["empty list", [], "empty-list"],
+  ["valid profile", [stage], undefined],
+] as const) {
+  test(`loads the SSH registry without starting a client for ${kind}`, async ({ profile }) => {
+    const root = dirname(profile);
+    const mode = { mode: 0o600 };
+    await writeFile(join(profile, "targets.json"), JSON.stringify(targets), mode);
+    const config = join(kind === "config outside the profile" ? root : profile, "config");
+    await writeFile(config, `Host ${stage.alias}\n  HostName test.invalid\n  User fixture\n`, mode);
+    if (kind === "config outside the profile") await symlink(config, join(profile, "config"));
+
+    const attempts = join(root, "child-process-attempts");
+    const entry = join(root, "guarded-main");
+    const product = resolve(process.env.SD_OUT ?? ".", "dist", "main", "index.cjs");
+    await writeFile(attempts, "", mode);
+    await writeFile(
+      `${entry}.cjs`,
+      // Install the guard before loading the real main so even short-lived launches are counted.
+      `const { ChildProcess } = require("node:child_process");
+const { appendFileSync } = require("node:fs");
+ChildProcess.prototype.spawn = function () {
+  appendFileSync(${JSON.stringify(attempts)}, "spawn\\n");
+  throw new Error("Child process attempted during SSH registry test");
+};
+require(${JSON.stringify(product)});`,
+      mode,
+    );
+
+    const desktop = await launchDesktop(profile, entry);
+    try {
+      const page = await desktop.firstWindow();
+      const snapshot = () => page.evaluate(() => window.ide.snapshot());
+      expect(await snapshot()).toEqual({
+        sessionId: expect.any(String),
+        revision: 0,
+        chats: [],
+        ...(reason && { targetRegistryReason: reason }),
+      });
+      const status = page.getByRole("status");
+      if (reason) {
+        await expect(status).toBeVisible();
+        await expect(status).toHaveText(
+          reason === "empty-list"
+            ? "The SSH profile lists no servers."
+            : "The SSH profile could not be loaded. Check its settings and permissions.",
+        );
+      } else {
+        await expect(status).toHaveCount(0);
+      }
+
+      const id = await page.evaluate(() => window.ide.openChat("Diagnostics"));
+      const assign = (serverId: string) =>
+        page.evaluate(({ id, serverId }) => window.ide.setServers(id, [serverId]), {
+          id,
+          serverId,
+        });
+      if (reason) {
+        await expect(assign(stage.id)).rejects.toThrow(/Unable to handle the session command/);
+      } else {
+        await assign(stage.id);
+      }
+      await expect(assign(prod.id)).rejects.toThrow(/Unable to handle the session command/);
+      expect((await snapshot()).chats).toEqual([
+        { id, title: "Diagnostics", serverIds: reason ? [] : [stage.id], containerRequests: [] },
+      ]);
+    } finally {
+      await desktop.close();
+      expect(await readFile(attempts, "utf8")).toBe("");
+    }
+  });
+}
 
 test("start:isolated sends a private cache location to Electron before startup", async ({
   profile,

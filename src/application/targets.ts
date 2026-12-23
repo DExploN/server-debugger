@@ -1,0 +1,33 @@
+import type { Target } from "./session";
+
+const targetName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+export function parseTargets(value: unknown): readonly Target[] {
+  if (!Array.isArray(value) || value.length > 256) throw new Error("Invalid SSH target list");
+  const ids = new Set<string>();
+  const aliases = new Set<string>();
+  const targets = (value as unknown[]).map((entry) => {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      Object.keys(entry).length !== 2 ||
+      !Object.hasOwn(entry, "id") ||
+      !Object.hasOwn(entry, "alias") ||
+      !("id" in entry) ||
+      !("alias" in entry) ||
+      typeof entry.id !== "string" ||
+      typeof entry.alias !== "string" ||
+      !targetName.test(entry.id) ||
+      !targetName.test(entry.alias)
+    ) {
+      throw new Error("Invalid SSH target");
+    }
+    const { id, alias } = entry;
+    const key = alias.toLowerCase();
+    if (ids.has(id) || aliases.has(key)) throw new Error("Duplicate SSH target ID or alias");
+    ids.add(id);
+    aliases.add(key);
+    return Object.freeze({ id, alias });
+  });
+  return Object.freeze(targets);
+}

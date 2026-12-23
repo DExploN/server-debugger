@@ -3,10 +3,13 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { app } from "electron";
 import { createCatalog } from "../application/plugins/catalog";
+import type { Target } from "../application/session";
 import { createSession } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
+import type { TargetRegistryReason } from "../contracts/session";
 import { openAudit } from "../host/audit/jsonl";
 import { readPluginManifest } from "../host/plugins/read";
+import { loadSshProfile } from "../host/ssh/target";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 
@@ -40,6 +43,19 @@ async function loadCatalog() {
   return catalog;
 }
 
+async function loadTargetRegistry(directory: string): Promise<{
+  targets: readonly Target[];
+  reason?: TargetRegistryReason;
+}> {
+  try {
+    const { targets } = await loadSshProfile(directory);
+    return targets.length ? { targets } : { targets, reason: "empty-list" };
+  } catch (error) {
+    const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
+    return { targets: [], reason: missing ? "missing-profile-files" : "invalid-profile" };
+  }
+}
+
 async function startDesktop() {
   prepareDesktop();
   if (!app.requestSingleInstanceLock()) {
@@ -48,7 +64,8 @@ async function startDesktop() {
   }
   await app.whenReady();
   const sessionId = randomUUID();
-  const session = createSession([], sessionId);
+  const { targets, reason } = await loadTargetRegistry(app.getPath("userData"));
+  const session = createSession(targets, sessionId);
   const services = {
     session,
     catalog: await loadCatalog(),
@@ -65,7 +82,12 @@ async function startDesktop() {
   const win = openWindow();
   let closed: Promise<void> | undefined;
   try {
-    closed = attachSession(win, services.session);
+    closed = attachSession(win, services.session, {
+      readSession: () => ({
+        ...services.session.snapshot(),
+        ...(reason && { targetRegistryReason: reason }),
+      }),
+    });
     await win.loadURL("app://ide/index.html");
   } catch (error) {
     if (!win.isDestroyed()) win.destroy();

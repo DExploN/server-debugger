@@ -10,27 +10,34 @@
 
 [Сервер](../../../../tests/environment/sshd_config) слушает порт 2222 внутри сети Compose от имени `tester`. Разрешены вход по ключу и встроенный SFTP. Вход через пароль, вход root и перенаправления отключены. Порт на хосте не публикуется. Проверка доступности SSH не покрывает передачу файлов или туннели к БД.
 
+В [сценарии проверки доверия](../scenarios/ssh.md#проверка-доверия-к-серверу) сервер запускает через `ForceCommand` проверочную программу. Она принимает только точную команду `/usr/bin/hostname`, сохраняет метку перед её запуском и передаёт управление системной программе.
+
 ## Требования к подключению из IDE
 
 В тестовой сессии IDE зарегистрированы только цели текущего прогона. Утилита получает идентификатор разрешённой цели. Доверенная часть IDE выбирает алиас из своего реестра и использует системный OpenSSH внутри `test-runner`. Адрес контейнера, путь к ключу и параметры SSH не входят в аргументы утилиты.
 
-Пример `~/.ssh/config` тестового пользователя для двух серверов.
+Пример `/home/node/.ssh/config` тестового пользователя для двух серверов.
 
 ```sshconfig
 Host test-prod
     HostName server-1
+    HostKeyAlias server-1
 
 Host test-stage
     HostName server-2
+    HostKeyAlias server-2
 
 Host test-prod test-stage
+    Port 2222
     User tester
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile /home/node/.ssh/id_ed25519
     IdentitiesOnly yes
     IdentityAgent none
     BatchMode yes
     StrictHostKeyChecking yes
-    UserKnownHostsFile ~/.ssh/known_hosts
+    UserKnownHostsFile /home/node/.ssh/known_hosts
+    GlobalKnownHostsFile /dev/null
+    UpdateHostKeys no
     ForwardAgent no
     ConnectTimeout 5
 ```

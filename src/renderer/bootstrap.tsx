@@ -1,14 +1,26 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { TargetRegistryReason } from "../contracts/session";
 import { ide } from "./platform/ide";
 
+const registryMessages: Record<TargetRegistryReason, string> = {
+  "missing-profile-files": "The SSH profile is missing required files.",
+  "invalid-profile": "The SSH profile could not be loaded. Check its settings and permissions.",
+  "empty-list": "The SSH profile lists no servers.",
+};
+
 function Desktop() {
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<string>();
   useEffect(() => {
     let active = true;
-    ide.snapshot().catch(() => {
-      if (active) setFailed(true);
-    });
+    ide
+      .snapshot()
+      .then(({ targetRegistryReason }) => {
+        if (active && targetRegistryReason) setStatus(registryMessages[targetRegistryReason]);
+      })
+      .catch(() => {
+        if (active) setStatus("Unable to read the session.");
+      });
     return () => {
       active = false;
     };
@@ -17,7 +29,7 @@ function Desktop() {
   return (
     <>
       <h1>Server Debugger</h1>
-      {failed && <p role="status">Unable to read the session.</p>}
+      {status && <p role="status">{status}</p>}
     </>
   );
 }
