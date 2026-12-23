@@ -28,7 +28,7 @@ WHERE status = 'failed'
 
 ### T19
 
-- [ ] **Task 19. Туннель на разрешённое назначение и освобождение соединения**
+- [x] **Task 19. Туннель на разрешённое назначение и освобождение соединения**
 
   **Зависимости**  [T12](02-environment.md#t12), [T13](03-remote.md#t13) · **Спецификация**  [operations/databases.md](../../specs/operations/databases.md), [tests/environment/ssh.md](../../specs/tests/environment/ssh.md), [tests/environment/README.md](../../specs/tests/environment/README.md)
 
@@ -57,7 +57,7 @@ WHERE status = 'failed'
   - [x] **T19.4** В `tunnel.ts` реализовать `openTunnel` через отдельный SSH-канал на явно разрешённый endpoint. Локальный слушатель только loopback внутри runner, порт выделяется динамически. Не принимать чужой слушатель при конфликте. Владеть им до закрытия, проверять отказ запуска, время установки и прохождение трафика до нужной БД. Удалённое имя разрешает SSH-сервер.
   - [x] **T19.5** В `connections.ts` привязать соединение и очищаемый ресурс к Scope. Запретить другой чат даже с тем же сервером. Проверить позднее завершение открытия при отзыве, однократное закрытие слушателя и процесса. В `tunnel` отличить недоступность порта БД от ошибки SSH отдельным успешным чтением hostname. Рабочий SQL через драйвер проверяется в T21.
   - [x] **T19.6** Проверить `pnpm test:unit tests/unit/tunnel.test.ts && node --test tests/contracts/topology.test.mjs && pnpm test:integration tunnel`. Ожидать PASS — только разрешённый туннель достигает базы, порты не пересекаются, B работает после закрытия A, чужой ID отвергнут.
-  - [ ] **T19.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T19 own restricted database tunnels per chat"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T19.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T19 own restricted database tunnels per chat"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
 
 ### T20
 
