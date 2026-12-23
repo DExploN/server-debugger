@@ -180,7 +180,7 @@
 
 ### T18
 
-- [ ] **Task 18. Запрашиваемый доступ к контейнеру и границы Docker**
+- [x] **Task 18. Запрашиваемый доступ к контейнеру и границы Docker**
 
   **Зависимости**  [T14](03-remote.md#t14), [T15](03-remote.md#t15) · **Спецификация**  [application/chats.md](../../specs/application/chats.md), [operations/approval.md](../../specs/operations/approval.md), [operations/ssh.md](../../specs/operations/ssh.md), [tests/scenarios/sessions.md](../../specs/tests/scenarios/sessions.md)
 
@@ -209,4 +209,4 @@
   - [x] **T18.4** В `container-command.ts` построить команды по проверенным параметрам и закреплённому ID. Проверять лог сервиса с параметрами макета `--since=2m` и `--tail=50`, имя проекта shop и сервис nginx. Отдельно между согласием и выполнением добавить второй живой экземпляр shop/nginx. Для чтения и перезапуска проверить целевой ID в фактических командах, у второго нет обращений. Если команда охватывает весь сервис и не может быть сужена до разрешённого ID, отказать до запуска. Перезапуск отдельно согласовать. Подмена ID отменяет старый план. Чтение лога не открывает произвольный exec, сокет, тома или файлы хоста.
   - [x] **T18.5** В `nginx-logs` описать шаблон. На контролируемой реализации порта проверить построенную удалённую команду, отсутствие выдачи до доступа, отдельный допуск чтения и повторный запуск после решения. Варианты чтения файла контейнера без ResourceProof отвергнуть. Настоящий Docker пользователя, установка демона на тестовый сервер и доступ к сокету не входят в проверку.
   - [x] **T18.6** Проверить `pnpm test:unit tests/unit/containers.test.ts && pnpm test:unit tests/contracts/container-command.test.ts`. Ожидать PASS — проверены права, идентичность и параметры команды на порте, каждый подтверждённый эффект виден один раз. Реальный Docker внутри SSH-узла этим не проверен.
-  - [ ] **T18.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T18 request per chat access to individual container instances"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T18.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T18 request per chat access to individual container instances"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
