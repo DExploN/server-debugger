@@ -1,0 +1,41 @@
+services:
+  test-runner:
+    image: server-debugger-integration:local
+    pull_policy: never
+    command: ["sleep", "infinity"]
+    environment:
+      SD_OUT: /output
+    volumes:
+      - home:/home/node
+      - output:/output
+    tmpfs:
+      - /tmp
+    networks:
+      - front
+
+  server-1:
+    image: server-debugger-ssh:local
+    pull_policy: never
+    command: ["sleep", "infinity"]
+    networks:
+      - front
+      - back
+
+  server-2:
+    image: server-debugger-ssh:local
+    pull_policy: never
+    command: ["sleep", "infinity"]
+    profiles:
+      - two
+    networks:
+      - front
+
+networks:
+  front:
+    internal: true
+  back:
+    internal: true
+
+volumes:
+  home:
+  output:

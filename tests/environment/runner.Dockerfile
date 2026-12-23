@@ -1,4 +1,5 @@
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS base
+FROM docker.io/library/docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d AS cli
 
 FROM base AS electron
 
@@ -23,7 +24,7 @@ RUN set -eu; \
     test -x /electron/electron; \
     rm /tmp/electron.zip
 
-FROM base
+FROM base AS runner
 
 ARG RUNNER_UID=1000
 ARG RUNNER_GID=1000
@@ -45,3 +46,8 @@ COPY --from=electron /electron/ ${ELECTRON_OVERRIDE_DIST_PATH}/
 WORKDIR /workspace
 USER node:node
 CMD ["sh"]
+
+FROM runner AS topology
+COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+FROM runner

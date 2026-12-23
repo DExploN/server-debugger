@@ -1,0 +1,221 @@
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
+import { workspaceMounts } from "./inputs.mjs";
+
+const networksByService = {
+  "test-runner": ["front"],
+  "server-1": ["front", "back"],
+  "server-2": ["front"],
+};
+const volumeTargets = { home: "/home/node", output: "/output" };
+const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
+  type: "volume",
+  source,
+  target,
+  volume: {},
+}));
+const selections = new Set(["environment", "ready-one", "ready-two"]);
+
+function requirePolicy(condition, code, detail) {
+  if (!condition) throw Object.assign(new Error(`${code}: ${detail}`), { code });
+}
+
+function isRecord(value) {
+  return (
+    value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+function checkProjectName(name) {
+  requirePolicy(
+    typeof name === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(name),
+    "CONFIG",
+    "invalid project name",
+  );
+}
+
+export function topology(selection) {
+  requirePolicy(
+    Array.isArray(selection) &&
+      selection.length > 0 &&
+      Array.from(selection).every((item) => selections.has(item)),
+    "SERVICES",
+    "invalid scenario selection",
+  );
+  const services = ["test-runner", "server-1"];
+  if (selection.includes("ready-two")) services.push("server-2");
+  return { services, networks: ["front", "back"] };
+}
+
+export function resolveCompose(selection, projectName = "sd-config", root = process.cwd()) {
+  const { services } = topology(selection);
+  checkProjectName(projectName);
+  const cwd = resolve(root);
+  const args = [
+    "--host",
+    "unix:///dev/null",
+    "compose",
+    "--project-directory",
+    cwd,
+    "--env-file",
+    "/dev/null",
+    "--project-name",
+    projectName,
+    "-f",
+    resolve(cwd, "tests/environment/compose.yaml"),
+    "-f",
+    "-",
+  ];
+  if (services.includes("server-2")) args.push("--profile", "two");
+  args.push("config", "--no-env-resolution", "--format", "json");
+
+  return JSON.parse(
+    execFileSync("docker", args, {
+      cwd,
+      env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/nonexistent" },
+      input: JSON.stringify({ services: { "test-runner": { volumes: workspaceMounts(cwd) } } }),
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 30_000,
+      maxBuffer: 32 * 1024 * 1024,
+    }),
+  );
+}
+
+function matchesMounts(actual, expected) {
+  const byTarget = new Map(actual.map((mount) => [mount.target, mount]));
+  return (
+    actual.length === expected.length &&
+    expected.every((mount) => isDeepStrictEqual(byTarget.get(mount.target), mount))
+  );
+}
+
+function isSocketPath(path) {
+  return typeof path === "string" && /(?:\.sock(?:[/\\]|$)|docker_engine(?:[/\\]|$))/i.test(path);
+}
+
+export function validateTopology(config, selection, root = process.cwd()) {
+  const { services, networks } = topology(selection);
+  requirePolicy(isRecord(config), "CONFIG", "expected a resolved Compose object");
+  const { name, services: configured, networks: configuredNetworks, volumes, ...extra } = config;
+  checkProjectName(name);
+  requirePolicy(
+    isRecord(configured) &&
+      isDeepStrictEqual(Object.keys(configured).sort(), services.toSorted()) &&
+      Object.values(configured).every(isRecord),
+    "SERVICES",
+    "unexpected service set",
+  );
+  requirePolicy(Object.keys(extra).length === 0, "CONFIG", "unexpected project options");
+
+  for (const service of services) {
+    requirePolicy(!Object.hasOwn(configured[service], "ports"), "PORT", service);
+  }
+
+  // Compose omits create_host_path when it is false.
+  const expectedBinds = workspaceMounts(root).map((mount) => ({ ...mount, bind: {} }));
+  for (const service of services) {
+    const mounts = Object.hasOwn(configured[service], "volumes") ? configured[service].volumes : [];
+    requirePolicy(Array.isArray(mounts) && mounts.every(isRecord), "MOUNT", service);
+    requirePolicy(
+      !mounts.some(({ source, target }) => isSocketPath(source) || isSocketPath(target)),
+      "SOCKET",
+      service,
+    );
+    requirePolicy(
+      mounts.every(({ type }) => type === "bind" || type === "volume") &&
+        matchesMounts(
+          mounts.filter(({ type }) => type === "bind"),
+          service === "test-runner" ? expectedBinds : [],
+        ),
+      "MOUNT",
+      service,
+    );
+    requirePolicy(
+      matchesMounts(
+        mounts.filter(({ type }) => type === "volume"),
+        service === "test-runner" ? runnerVolumes : [],
+      ),
+      "VOLUME",
+      service,
+    );
+  }
+  requirePolicy(
+    isDeepStrictEqual(
+      volumes,
+      Object.fromEntries(
+        Object.keys(volumeTargets).map((key) => [key, { name: `${name}_${key}` }]),
+      ),
+    ),
+    "VOLUME",
+    "unexpected project volumes",
+  );
+
+  requirePolicy(isRecord(configuredNetworks), "NETWORK", "missing project networks");
+  for (const network of networks) {
+    requirePolicy(
+      isDeepStrictEqual(configuredNetworks[network], {
+        name: `${name}_${network}`,
+        ipam: {},
+        internal: true,
+      }),
+      "NETWORK",
+      network,
+    );
+  }
+  for (const service of services) {
+    const actual = configured[service];
+    requirePolicy(
+      !Object.hasOwn(actual, "network_mode") &&
+        isRecord(actual.networks) &&
+        networksByService[service].every((network) => actual.networks[network] === null),
+      "NETWORK",
+      service,
+    );
+    requirePolicy(
+      [
+        "privileged",
+        "pid",
+        "ipc",
+        "devices",
+        "device_cgroup_rules",
+        "cap_add",
+        "security_opt",
+        "user",
+        "userns_mode",
+      ].every((key) => !Object.hasOwn(actual, key)),
+      "PRIVILEGED",
+      service,
+    );
+    requirePolicy(
+      Object.keys(actual.networks).every((network) => networksByService[service].includes(network)),
+      "EXTRA_NETWORK",
+      service,
+    );
+    const { networks: _networks, volumes: _volumes, ...options } = actual;
+    requirePolicy(
+      isDeepStrictEqual(options, {
+        command: ["sleep", "infinity"],
+        entrypoint: null,
+        image:
+          service === "test-runner"
+            ? "server-debugger-integration:local"
+            : "server-debugger-ssh:local",
+        pull_policy: "never",
+        ...(service === "test-runner"
+          ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
+          : {}),
+        ...(service === "server-2" ? { profiles: ["two"] } : {}),
+      }),
+      "CONFIG",
+      `unexpected service options for ${service}`,
+    );
+  }
+  requirePolicy(
+    Object.keys(configuredNetworks).every((network) => networks.includes(network)),
+    "EXTRA_NETWORK",
+    "unexpected project network",
+  );
+}
