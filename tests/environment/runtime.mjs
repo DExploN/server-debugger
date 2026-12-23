@@ -15,6 +15,7 @@ import {
   installFixtures,
   pathsProtectedMarker,
 } from "./observe.mjs";
+import { runPipelineCases } from "./pipeline.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
 import { postgresForwarding, prepareSsh } from "./ssh.mjs";
@@ -436,6 +437,17 @@ export function createRuntime(root, engine, controller, signal) {
         await test(scope, scenario, files, ["SD_TUNNEL_CASE=allowed"], flags);
         await stopPostgres({ exec: scope.exec }, scope.postgresIp);
         await test(scope, scenario, files, ["SD_TUNNEL_CASE=down"], flags);
+      } else if (scenario === "pipeline") {
+        await runPipelineCases(scope.ssh.run, (environment) =>
+          test(
+            scope,
+            scenario,
+            files,
+            ["SD_SSH_READY=pipeline", ...environment],
+            ["--experimental-transform-types"],
+            "PRIVATE_INTERMEDIATE",
+          ),
+        );
       } else if (scenario === "paths") {
         await test(
           scope,
@@ -451,7 +463,7 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope, [scenario]) {
-      if (["ssh-trust", "ssh-exec", "sftp", "tunnel"].includes(scenario)) return;
+      if (["ssh-trust", "ssh-exec", "sftp", "tunnel", "pipeline"].includes(scenario)) return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);
         return;

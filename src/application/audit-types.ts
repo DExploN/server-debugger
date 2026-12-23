@@ -21,6 +21,7 @@ export type Outcome =
       readonly errorText?: ClassifiedText;
       readonly code?: number;
       readonly table?: Table;
+      readonly operatorTable?: Table;
     };
 
 export type EffectKey = string;

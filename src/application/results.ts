@@ -22,6 +22,7 @@ interface StoredRow {
 
 interface StoredResult {
   readonly mode: Mode;
+  readonly hideDerivedMetadata?: true;
   readonly expiresAt: number;
   readonly columns: ReadonlyMap<number, { readonly heading: string; readonly index: number }>;
   readonly rows: readonly StoredRow[];
@@ -157,12 +158,22 @@ export function createResults(
   }
 
   function save(scope: Scope, table: Table, mode: Mode): ResultId {
+    return store(scope, table, mode);
+  }
+
+  function store(scope: Scope, table: Table, mode: Mode, source?: StoredResult): ResultId {
     const savedAt = now();
     if (!session.current(scope)) throw new Error("DENIED");
     if (mode !== "agent" && mode !== "private" && mode !== "save") {
       throw new Error("Invalid result mode");
     }
-    const result = snapshot(table, mode, savedAt + ttlMs, maxStoredBytes, maxCells);
+    const result = snapshot(
+      table,
+      mode,
+      source?.expiresAt ?? savedAt + ttlMs,
+      maxStoredBytes,
+      maxCells,
+    );
     if (!session.current(scope)) throw new Error("DENIED");
     const stored = usage(savedAt);
     if (
@@ -182,7 +193,11 @@ export function createResults(
       });
     }
     const id = `${scope.sessionId}:result:${++nextResultId}`;
-    results.set(id, { ...result, scope });
+    results.set(id, {
+      ...result,
+      scope,
+      ...(source && mode === "private" && { hideDerivedMetadata: true }),
+    });
     return id;
   }
 
@@ -247,6 +262,9 @@ export function createResults(
   function read(scope: Scope, id: ResultId, op: ReadOp): ResultView {
     const result = load(scope, id);
     if (!result) return denied();
+    if (result.hideDerivedMetadata && (op?.kind === "plugin" || op?.kind === "agent")) {
+      return { kind: "status", mode: "private" };
+    }
     switch (op?.kind) {
       case "operator":
         return page(result, op);
@@ -275,6 +293,33 @@ export function createResults(
         return denied();
     }
     return { kind: "reference", resultId: id, mode: result.mode, rowCount: result.rows.length };
+  }
+
+  // The application processes private values in the store and returns a scoped reference.
+  function filterRows(scope: Scope, id: ResultId, pattern: string): ResultId | undefined {
+    const source = load(scope, id);
+    if (!source || typeof pattern !== "string" || pattern.length === 0 || pattern.length > 1024)
+      return;
+
+    const privateSelection = source.rows.some(({ cells }) =>
+      cells.some((cell) => cell.kind === "private"),
+    );
+    const rows = source.rows
+      .filter(({ cells }) =>
+        cells.some((cell) => cell.kind !== "secret" && cell.value.includes(pattern)),
+      )
+      .map(({ id: rowId, cells }) => ({
+        id: rowId,
+        cells: cells.map((cell) => ({
+          value: cell.kind === "secret" ? "" : cell.value,
+          sources: [cell.kind === "public" && privateSelection ? ("private" as const) : cell.kind],
+        })),
+      }));
+    const columns = [...source.columns].map(([columnId, { heading }]) => ({
+      id: columnId,
+      heading,
+    }));
+    return store(scope, { columns, rows }, privateSelection ? "private" : source.mode, source);
   }
 
   function preview(
@@ -359,5 +404,5 @@ export function createResults(
     return { kind: "disclosure", ...projection, comment: cleaned };
   }
 
-  return { save, read, preview, release };
+  return { save, read, filterRows, preview, release };
 }

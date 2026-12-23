@@ -206,7 +206,11 @@ function checkUniqueKeys(json: string): void {
 
 const mode: Check = (value) => value === "agent" || value === "private" || value === "save";
 const status: Check = (value) =>
-  value === "ok" || value === "error" || value === "partial" || value === "unknown";
+  value === "ok" ||
+  value === "error" ||
+  value === "partial" ||
+  value === "unknown" ||
+  value === "withheld";
 const optionalText = optional(string);
 const identity = {
   version: (value) => value === 1,

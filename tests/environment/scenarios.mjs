@@ -5,6 +5,7 @@ export const scenarios = {
   "ssh-trust": { nodes: 1, tests: ["tests/integration/ssh-trust.test.ts"] },
   "ssh-exec": { nodes: 1, tests: ["tests/integration/ssh-exec.test.ts"] },
   tunnel: { nodes: 1, postgres: true, tests: ["tests/integration/tunnel.test.ts"] },
+  pipeline: { nodes: 1, tests: ["tests/integration/pipeline.test.ts"] },
   paths: { nodes: 2, tests: ["tests/integration/paths.test.ts"] },
   sftp: { nodes: 2, tests: ["tests/integration/sftp.test.ts"] },
 };

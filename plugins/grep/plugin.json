@@ -1,0 +1,43 @@
+{
+  "id": "grep",
+  "name": "Grep",
+  "description": "Filter a pipeline text stream",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "pattern": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "grep",
+      "target": "target",
+      "executable": "/usr/bin/grep",
+      "args": [
+        "-aF",
+        "--"
+      ]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 65536
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

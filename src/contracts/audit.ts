@@ -16,7 +16,7 @@ interface AuditEntryFields {
   readonly stderr?: string;
   readonly error?: string;
   readonly truncated: boolean;
-  readonly status: "ok" | "error" | "partial" | "unknown";
+  readonly status: "ok" | "error" | "partial" | "unknown" | "withheld";
 }
 
 export type AuditEntry = AuditEntryFields &

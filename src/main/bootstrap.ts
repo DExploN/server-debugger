@@ -29,7 +29,7 @@ async function loadCatalog() {
     return catalog;
   }
 
-  for (const plugin of ["hostname", "ssh-command", "cat", "nginx-compare"]) {
+  for (const plugin of ["hostname", "ssh-command", "cat", "grep", "tail", "nginx-compare"]) {
     try {
       const result = catalog.register(await readPluginManifest(projectRoot, plugin));
       if (result.code !== "OK") {
@@ -107,6 +107,7 @@ async function startDesktop() {
           ? { ...details, text: { value: command.template.executable, sources: ["public"] } }
           : details;
       }
+      if (command.kind === "pipeline") return details;
       const publicCommand = ["/usr/bin/hostname", "/usr/bin/whoami"].includes(command.text);
       return {
         ...details,

@@ -24,6 +24,14 @@ type TemplateArgument =
   | { readonly type: "path"; readonly parameter: string };
 
 type Command =
+  | {
+      readonly kind: "pipeline";
+      readonly stages: readonly (
+        | { readonly toolId: "cat"; readonly path: string }
+        | { readonly toolId: "grep"; readonly pattern: string }
+        | { readonly toolId: "tail"; readonly lines: number }
+      )[];
+    }
   | { readonly kind: "text"; readonly text: string; readonly stdin?: string }
   | {
       readonly kind: "template";

@@ -86,6 +86,7 @@ export const safeIntent: SafeIntent = (plan, options) => {
 export const safeOutcome: SafeOutcome = (intent, outcome, options) => {
   const { status } = outcome;
   if (status === "notSent") return { status };
+  if (status === "withheld") return { status, truncated: false };
 
   const fields = limitFields(options.maxValueBytes);
   const showOutput = intent.delivery === "agent" && outcome.table === undefined;

@@ -37,8 +37,8 @@ const checked = new WeakMap<
 const walk = String.raw`
 use strict;
 use warnings;
-use Errno qw(ELOOP ENOTDIR);
-use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW O_NONBLOCK F_GETFL S_ISDIR S_ISREG);
+use Errno qw(ELOOP ENOTDIR ENOENT);
+use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_APPEND O_DIRECTORY O_NOFOLLOW O_NONBLOCK F_GETFL S_ISDIR S_ISREG);
 exit 1 unless $^O eq 'linux';
 
 # Linux O_PATH lets the metadata probe inspect files without opening them for I/O.
@@ -90,7 +90,7 @@ my $boot = <$boot_file>;
 exit 1 unless defined($boot) && $boot =~ /\A(${bootId})\n\z/;
 $boot = $1;
 
-sub walk_path {
+sub walk_dirs {
     my @dirs = (inspect('/', O_DIRECTORY));
     my $mount = mount_id($dirs[0]);
     my @dir_ids = (dir_identity($dirs[0], $mount));
@@ -109,27 +109,33 @@ sub walk_path {
         push @dir_ids, $next_id;
         push @dirs, $next;
     }
-    my $object = inspect(fd_path($dirs[-1]) . '/' . $leaf, 0);
+    return (\@dirs, \@dir_ids, $mount, $dev);
+}
+
+sub walk_path {
+    my ($dirs, $dir_ids, $mount, $dev) = walk_dirs();
+    my $object = inspect(fd_path($dirs->[-1]) . '/' . $leaf, 0);
     my @s = stat($object);
     exit 1 unless @s;
     exit ${denied} unless S_ISREG($s[2]) && $s[3] == 1 && mount_id($object) eq $mount && $s[0] eq $dev;
-    my $id = join(' ', "$boot:$ns", join(',', @dir_ids), join(':', $mount, @s[0, 1]));
-    return ($id, $object, $mount, $s[0], $s[1], \@dirs);
+    my $id = join(' ', "$boot:$ns", join(',', @$dir_ids), join(':', $mount, @s[0, 1]));
+    return ($id, $object, $mount, $s[0], $s[1], $dirs);
 }
 
-my ($identity, $object, $mount, $dev, $ino, $held_dirs) = walk_path();
 `;
 
 const probe =
   walk +
   String.raw`
+my ($identity) = walk_path();
 print "$identity\n" or exit 1;
 `;
 
 const read =
   walk +
   String.raw`
-exit 1 unless defined($expected) && $identity eq $expected;
+my ($identity, $object, $mount, $dev, $ino, $held_dirs) = walk_path();
+exit 1 unless defined($expected) && ($expected eq '' || $identity eq $expected);
 # Convert the checked O_PATH reference into a readable handle under the SSH user's credentials.
 sysopen(my $input, fd_path($object), O_RDONLY | O_NONBLOCK) or exit 1;
 my @opened = stat($input);
@@ -142,9 +148,79 @@ open(STDIN, '<&', $input) or exit 1;
 exec { '/usr/bin/cat' } qw(/usr/bin/cat --) or exit 1;
 `;
 
+export function quoteWord(word: string): string {
+  return "'" + word.replaceAll("'", "'\\''") + "'";
+}
+
 function command(script: string, ...args: string[]): string {
-  const quoted = [script, ...args].map((word) => "'" + word.replaceAll("'", "'\\''") + "'");
+  const quoted = [script, ...args].map(quoteWord);
   return `exec /usr/bin/env -i LC_ALL=C /usr/bin/perl -e ${quoted[0]} -- ${quoted.slice(1).join(" ")}`;
+}
+
+// The private directory belongs to a trusted SSH account and has no competing writers.
+const writePipeline =
+  walk +
+  String.raw`
+my ($dirs, $dir_ids, $mount, $dev) = walk_dirs();
+for my $dir (@$dirs) {
+    my @s = stat($dir);
+    exit 1 unless @s && ($s[4] == 0 || $s[4] == $>) && !($s[2] & 0022);
+}
+my @parent = stat($dirs->[-1]);
+exit 1 unless @parent && $parent[4] == $> && ($parent[2] & 0777) == 0700;
+my $name = fd_path($dirs->[-1]) . '/' . $leaf;
+my $flags = O_WRONLY | O_NONBLOCK | ($expected eq 'append' ? O_APPEND : 0);
+my $output;
+if (sysopen(my $object, $name, O_PATH | O_NOFOLLOW)) {
+    my @s = stat($object);
+    exit 1 unless @s && S_ISREG($s[2]) && $s[3] == 1 && $s[0] == $dev &&
+        $s[4] == $> && !($s[2] & 0022) && mount_id($object) eq $mount;
+    sysopen($output, fd_path($object), $flags) or exit 1;
+    my @opened = stat($output);
+    exit 1 unless @opened && $opened[0] == $s[0] && $opened[1] == $s[1] &&
+        $opened[3] == 1 && mount_id($output) eq $mount;
+    truncate($output, 0) or exit 1 if $expected eq 'replace';
+} else {
+    exit 1 unless $! == ENOENT;
+    sysopen($output, $name, $flags | O_NOFOLLOW | O_CREAT | O_EXCL, 0600) or exit 1;
+}
+open(STDOUT, '>&', $output) or exit 1;
+exec { '/usr/bin/cat' } qw(/usr/bin/cat --) or exit 1;
+`;
+
+export function pipelineReadCommand(
+  targetId: string,
+  path: string,
+  boundary?: ResourceBoundary,
+  trustedRoot?: string,
+): string | undefined {
+  const allowed = boundary ?? {
+    targetId,
+    namespace: { kind: "host" as const, id: "" },
+    root,
+    exclusions: [],
+  };
+  if (
+    allowed.targetId !== targetId ||
+    allowed.namespace.kind !== "host" ||
+    (boundary && allowed.namespace.id !== targetId) ||
+    resourceAccess({ boundary: allowed, path, op: "read" }, "read") === "deny" ||
+    (trustedRoot !== undefined && (boundary || !trustedRootPattern.test(trustedRoot)))
+  )
+    return;
+  return command(
+    read,
+    path,
+    allowed.root,
+    boundary ? "explicit" : "protected",
+    trustedRoot ?? "",
+    "",
+  );
+}
+
+export function pipelineWriteCommand(directory: string, path: string, mode: "replace" | "append") {
+  if (!path.startsWith(directory + "/") || path.slice(directory.length + 1).includes("/")) return;
+  return command(writePipeline, path, directory, "explicit", "", mode);
 }
 
 const identityLine = new RegExp(

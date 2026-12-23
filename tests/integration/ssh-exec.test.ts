@@ -142,7 +142,9 @@ async function fixture(
                 stdin: { value: action.command.stdin, sources: ["private"] },
               }),
             }
-          : { text: publicText(action.command.template.executable) }),
+          : action.command.kind === "template"
+            ? { text: publicText(action.command.template.executable) }
+            : {}),
       }),
     }),
   });

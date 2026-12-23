@@ -1,4 +1,4 @@
-import type { ResultView } from "../contracts/results";
+import type { ResultId, ResultView } from "../contracts/results";
 import type { Plan } from "../domain/action";
 import type { Facts } from "../domain/policy";
 import type { createApproval } from "./approval";
@@ -51,7 +51,7 @@ export interface ActualAction {
   readonly revisionId: string;
 }
 
-type CompletedOutcome = Extract<Outcome, { status: "ok" | "error" | "partial" | "unknown" }>;
+type CompletedOutcome = Exclude<Outcome, { status: "notSent" }>;
 
 export type DeliveredOutput = Pick<
   CompletedOutcome,
@@ -76,6 +76,7 @@ export interface ExecutionPorts {
   readonly approval: Pick<ReturnType<typeof createApproval>, "propose" | "consume">;
   readonly maxPending: number;
   readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
+  publishOperatorResult?(scope: Scope, resultId: ResultId): void;
   /** Authorizes the caller against the original key, including ownership across sessions. */
   authorizeReplay(scope: Scope, key: ActionKey): boolean;
   /** Only final preparation, after a durable intent, may retain a local executor. */

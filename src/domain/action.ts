@@ -1,3 +1,5 @@
+import type { PipelineLimits, Stage } from "./pipeline";
+
 export type Effect = "read" | "write" | "unknown";
 
 type Substitution = { readonly parameter: string } & (
@@ -58,6 +60,11 @@ export type Resource =
     };
 
 type Command =
+  | {
+      readonly kind: "pipeline";
+      readonly stages: readonly Stage[];
+      readonly limits: PipelineLimits;
+    }
   | {
       readonly kind: "template";
       readonly template: Template;

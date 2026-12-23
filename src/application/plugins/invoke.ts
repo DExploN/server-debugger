@@ -1,6 +1,10 @@
 import type { ToolCall, ToolSpec } from "../../contracts/plugin";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
+import { parsePipeline, pipelineId, pipelineRevision } from "../../domain/pipeline";
+import type { PipelineLimits } from "../../domain/pipeline";
+import { createPipelinePlanner } from "../pipeline";
+import { pipelineLimits } from "../pipeline-contract";
 import { publicValue } from "../audit-fields";
 import { createFiles, type DiffView, type FileRef } from "../files";
 import type { ActionReply, ActionRequest, DeliveredOutput, ExecutionPorts } from "../ports";
@@ -96,6 +100,9 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     } as const;
   }
 
+  if (tool.id === "grep" || tool.id === "tail") {
+    return { status: "denied", code: "UNAVAILABLE" } as const;
+  }
   const [template] = tool.templates;
   if (!template) return { status: "denied", code: "UNAVAILABLE" } as const;
   if (tool.id === catId) {
@@ -119,8 +126,8 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
   return { tool, alias, args: { [template.target]: alias }, template } as const;
 }
 
-function limitOutput(output: DeliveredOutput, tool: ToolSpec): DeliveredOutput {
-  let remaining = tool.result.maxBytes;
+function limitOutput(output: DeliveredOutput, budget: PipelineLimits): DeliveredOutput {
+  let remaining = budget.maxBytes;
   let truncated = output.truncated === true;
 
   function take(field: DeliveredOutput["stdout"]) {
@@ -132,8 +139,8 @@ function limitOutput(output: DeliveredOutput, tool: ToolSpec): DeliveredOutput {
     return { value: clipped.value, sources: ["public"] as const };
   }
 
-  const stdout = tool.streams.includes("stdout") ? take(output.stdout) : undefined;
-  const stderr = tool.streams.includes("stderr") ? take(output.stderr) : undefined;
+  const stdout = budget.streams.includes("stdout") ? take(output.stdout) : undefined;
+  const stderr = budget.streams.includes("stderr") ? take(output.stderr) : undefined;
   const errorText = take(output.errorText);
   return {
     status: output.status,
@@ -157,6 +164,25 @@ export function createToolInvoker(
   },
 ) {
   return async (scope: Scope, call: ToolCall): Promise<ActionReply> => {
+    if (call.toolId === pipelineId) {
+      if (call.revision !== pipelineRevision) return { status: "denied", code: "STALE" };
+      const args = parsePipeline(call.args);
+      if (!args) return { status: "denied", code: "INVALID" };
+      let limits: PipelineLimits;
+      try {
+        limits = pipelineLimits(catalog, scope, args.stages);
+      } catch {
+        return { status: "denied", code: "UNAVAILABLE" };
+      }
+      const reply = await execute(scope, {
+        key: { ...call.key, actionId },
+        utilityVersion: pipelineRevision,
+        input: { toolId: pipelineId, revision: pipelineRevision, args },
+      });
+      if (reply.status === "denied") return reply;
+      const { output, result: _result, ...status } = reply;
+      return output ? { ...status, output: limitOutput(output, limits) } : status;
+    }
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if ("code" in checked) return checked;
     if ("pair" in checked) {
@@ -176,7 +202,12 @@ export function createToolInvoker(
     if (reply.status === "denied") return reply;
 
     const { output, result: _result, ...status } = reply;
-    return output ? { ...status, output: limitOutput(output, tool) } : status;
+    return output
+      ? {
+          ...status,
+          output: limitOutput(output, { streams: tool.streams, maxBytes: tool.result.maxBytes }),
+        }
+      : status;
   };
 }
 
@@ -203,6 +234,7 @@ export function createToolPreparation(
     facts(scope: Scope): Facts;
   },
 ): ExecutionPorts["prepareAction"] {
+  const planPipeline = createPipelinePlanner(catalog, (alias) => ports.resolveTarget(alias));
   return async (scope, request) => {
     if (
       request.key.actionId !== actionId ||
@@ -211,6 +243,18 @@ export function createToolPreparation(
       typeof request.input.revision !== "string"
     ) {
       throw new TypeError("Invalid tool action");
+    }
+    if (request.input.toolId === pipelineId) {
+      const args = parsePipeline(request.input.args);
+      if (
+        !args ||
+        request.input.revision !== pipelineRevision ||
+        request.utilityVersion !== pipelineRevision
+      ) {
+        throw new TypeError("Invalid pipeline action");
+      }
+      const plan = await planPipeline(scope, args.stages, args.sink, request.key.callId);
+      return { plan, facts: ports.facts(scope) };
     }
     const checked = validate(
       catalog,

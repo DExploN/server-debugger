@@ -248,6 +248,11 @@ export function createExecution(ports: ExecutionPorts) {
       if (!current()) return { status };
       const reply = { status, ...(reason !== undefined && { reason }) };
       if (status === "notSent" || status === "unknown") return reply;
+      if (outcome.operatorTable && ports.publishOperatorResult) {
+        const id = results.save(scope, outcome.operatorTable, "private");
+        if (current()) ports.publishOperatorResult(scope, id);
+      }
+      if (status === "withheld") return reply;
       if (outcome.table !== undefined) {
         const id = results.save(scope, outcome.table, plan.delivery);
         const result = results.read(scope, id, { kind: "agent" });
@@ -328,6 +333,7 @@ export function createExecution(ports: ExecutionPorts) {
                       case "ok":
                       case "error":
                       case "partial":
+                      case "withheld":
                       case "notSent":
                         return value;
                       case "unknown":

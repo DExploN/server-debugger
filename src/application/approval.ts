@@ -158,6 +158,21 @@ function describeFile<Access extends "read" | "write">({
 function describeCommand(
   command: Extract<Action, { kind: "ssh" }>["command"],
 ): Extract<ApprovalAction, { kind: "ssh" }>["command"] {
+  if (command.kind === "pipeline") {
+    return {
+      kind: command.kind,
+      stages: command.stages.map((stage) => {
+        switch (stage.toolId) {
+          case "cat":
+            return { toolId: stage.toolId, path: stage.path };
+          case "grep":
+            return { toolId: stage.toolId, pattern: stage.pattern };
+          case "tail":
+            return { toolId: stage.toolId, lines: stage.lines };
+        }
+      }),
+    };
+  }
   if (command.kind === "text") {
     const { kind, text, stdin } = command;
     return { kind, text, ...(stdin !== undefined && { stdin }) };

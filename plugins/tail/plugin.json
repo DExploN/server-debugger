@@ -1,0 +1,42 @@
+{
+  "id": "tail",
+  "name": "Tail",
+  "description": "Keep the final lines of a pipeline text stream",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "lines": {
+      "type": "number",
+      "required": true,
+      "min": 1,
+      "max": 1000
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "tail",
+      "target": "target",
+      "executable": "/usr/bin/tail",
+      "args": [
+        "-n"
+      ]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 65536
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

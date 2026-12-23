@@ -7,11 +7,20 @@ import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
 import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
 import type { Plan } from "../../domain/action";
+import { evaluate } from "../../domain/policy";
+import { pipelinePath } from "../../domain/pipeline";
 import { permits } from "../../domain/resource";
 import type { ResourceBoundary, ResourceProof } from "../../domain/resource";
 import { prepareSshDiagnostics, type openSsh } from "./client";
 import { startCommand } from "./command";
-import { resolveResource, resourceFingerprint, startResourceRead } from "./resource";
+import {
+  pipelineReadCommand,
+  pipelineWriteCommand,
+  quoteWord,
+  resolveResource,
+  resourceFingerprint,
+  startResourceRead,
+} from "./resource";
 import { createTargetResolver } from "./target";
 
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
@@ -21,6 +30,7 @@ type SshPorts = Parameters<typeof createTargetResolver>[0] & {
   readonly spawn?: Parameters<typeof openSsh>[3];
   readBoundary?(id: string, path: string): ResourceBoundary | undefined;
   trustedRoot?(id: string): string | undefined;
+  pipelineWriteDirectory?(id: string): string | undefined;
   reportRefusal?(refusal: { callId: string; code: "HOST_KEY" | "AUTH" }): void;
 };
 
@@ -60,8 +70,54 @@ function createSshAdapter(
       const { action } = prepared.plan;
       if (action.kind !== "ssh") throw new Error("Unsupported SSH action");
       const { command } = action;
+      const [id] = action.targetIds;
+      let pipeline: NonNullable<Parameters<typeof startCommand>[2]>["pipeline"];
       let path: string | undefined;
-      if (command.kind === "text") {
+      if (command.kind === "pipeline") {
+        if (!allowText) throw new Error("Unsupported SSH action");
+        if (!id || evaluate(prepared.plan, prepared.facts) === "deny") return prepared;
+        const [source, ...filters] = command.stages;
+        if (source?.toolId !== "cat") throw new Error("Invalid pipeline source");
+        const boundary = ports.readBoundary?.(id, source.path);
+        const read = pipelineReadCommand(
+          id,
+          source.path,
+          boundary,
+          boundary ? undefined : ports.trustedRoot?.(id),
+        );
+        if (!read) throw new Error("Pipeline source is outside its boundary");
+        const commands = [read];
+        const names: string[] = [source.toolId];
+        for (const stage of filters) {
+          switch (stage.toolId) {
+            case "grep":
+              commands.push(`exec /usr/bin/grep -aF -- ${quoteWord(stage.pattern)}`);
+              break;
+            case "tail":
+              commands.push(`exec /usr/bin/tail -n ${stage.lines}`);
+              break;
+            default:
+              throw new Error("Invalid pipeline stage");
+          }
+          names.push(stage.toolId);
+        }
+        if (action.redirect) {
+          const directory = ports.pipelineWriteDirectory?.(id);
+          const destination = action.redirect.destination;
+          const write =
+            pipelinePath(directory) &&
+            destination &&
+            pipelineWriteCommand(
+              directory,
+              destination.path,
+              action.redirect.mode === ">" ? "replace" : "append",
+            );
+          if (!write) throw new Error("Pipeline destination is outside its boundary");
+          commands.push(write);
+          names.push(action.redirect.mode);
+        }
+        pipeline = { commands, names };
+      } else if (command.kind === "text") {
         if (!allowText) throw new Error("Unsupported SSH action");
         if (textCat.test(command.text) && !literalEcho.test(command.text)) {
           path = manualCat.exec(command.text)?.[1];
@@ -79,7 +135,6 @@ function createSshAdapter(
         throw new Error("Unsupported SSH action");
       }
 
-      const [id] = action.targetIds;
       if (!id) return prepared;
 
       const resource =
@@ -115,7 +170,9 @@ function createSshAdapter(
 
       try {
         let proof: ResourceProof | undefined;
-        let routeFingerprint = target.fingerprint;
+        let routeFingerprint = pipeline
+          ? JSON.stringify([target.fingerprint, pipeline.commands])
+          : target.fingerprint;
         if (resource) {
           if (!permitted(ports.facts(scope))) throw new Error("SSH file read is not granted");
           const trustedRoot = boundary ? undefined : ports.trustedRoot?.(id);
@@ -155,7 +212,11 @@ function createSshAdapter(
               if (scope.signal.revoked || !ports.session.current(scope)) {
                 return Promise.resolve({ status: "notSent", reason: "CANCELLED" });
               }
-              if (resource && !permitted(ports.facts(scope))) {
+              const facts = ports.facts(scope);
+              if (
+                (resource && !permitted(facts)) ||
+                (pipeline && evaluate(plan, facts) === "deny")
+              ) {
                 return Promise.resolve({ status: "notSent" });
               }
               let processes = running.get(scope);
@@ -172,6 +233,7 @@ function createSshAdapter(
               diagnostics = undefined;
               const options = {
                 diagnostics: channel,
+                ...(pipeline && { pipeline }),
                 ...(ports.spawn && { spawn: ports.spawn }),
                 ...(ports.classifyOutput && { classifyOutput: ports.classifyOutput }),
                 ...(ports.classifyExit && { classifyExit: ports.classifyExit }),

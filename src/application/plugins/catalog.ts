@@ -1,5 +1,6 @@
 import type { ToolSpec, ToolSummary } from "../../contracts/plugin";
 import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
+import { pipelineInput } from "../pipeline-contract";
 import type { Scope } from "../session";
 
 export const sshCommandId = "ssh-command";
@@ -32,7 +33,9 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
               spec.result.type === "text" &&
               (spec.id === catId
                 ? isCatTemplate(template)
-                : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
+                : spec.id === "grep" || spec.id === "tail"
+                  ? pipelineInput(spec, spec.id) !== undefined
+                  : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
         if (!supported) {
           return { code: "UNSUPPORTED", message: "Unsupported declarative tool" } as const;
         }

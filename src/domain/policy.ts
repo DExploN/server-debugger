@@ -1,3 +1,4 @@
+import { parsePipeline, pipelineTemplate } from "./pipeline";
 import type { Grants } from "./access";
 import { isCatTemplate, isHostnameTemplate, templateKey } from "./action";
 import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
@@ -102,6 +103,54 @@ function assessSsh(
   }
 
   const command = action.command;
+  if (command.kind === "pipeline") {
+    const destination = redirect?.destination;
+    const stages = parsePipeline({
+      stages: command.stages,
+      ...(destination && {
+        sink: {
+          mode: redirect?.mode === ">" ? "replace" : "append",
+          target: command.stages[0]?.target,
+          path: destination.path,
+        },
+      }),
+    })?.stages;
+    const source = stages?.[0];
+    if (
+      !stages ||
+      source?.toolId !== "cat" ||
+      action.targetIds.length !== 1 ||
+      action.containerId !== undefined ||
+      (redirect !== undefined && destination === undefined) ||
+      effect !== (destination ? "write" : "read") ||
+      action.resources.length !== (destination ? 2 : 1) ||
+      !action.resources.some((resource) =>
+        sameResource(resource, {
+          kind: "file",
+          targetId: action.targetIds[0]!,
+          access: "read",
+          path: source.path,
+        }),
+      ) ||
+      action.resources.some((resource) => facts.resourceAccess(resource) !== "allow")
+    )
+      return "deny";
+
+    for (const stage of stages) {
+      if (
+        !facts.isTemplateAllowed(
+          templateKey({
+            ...pipelineTemplate(stage.toolId),
+            utilityId: stage.toolId,
+            description: "",
+            effect: "read",
+          }),
+        )
+      )
+        verdict = stricter(verdict, "confirm");
+    }
+    return verdict;
+  }
   if (command.kind === "text") {
     const text = command.text.trim();
     const executable = text.split(/\s+/, 1)[0];
