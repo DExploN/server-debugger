@@ -1,9 +1,44 @@
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
 import { app } from "electron";
+import { createCatalog } from "../application/plugins/catalog";
 import { createSession } from "../application/session";
+import { parseManifest } from "../contracts/plugin";
 import { openAudit } from "../host/audit/jsonl";
+import { readPluginManifest } from "../host/plugins/read";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
+
+async function loadCatalog() {
+  const catalog = createCatalog(parseManifest);
+  try {
+    // The launchers run from the checkout even when the main bundle is outside it.
+    const projectRoot = process.cwd();
+    const launcher = await lstat(join(projectRoot, "scripts", "start-isolated.mjs"));
+    if (!launcher.isFile()) {
+      console.warn("Hostname plugin unavailable: expected the application project root");
+      return catalog;
+    }
+
+    const result = catalog.register(await readPluginManifest(projectRoot, "hostname"));
+    if (result.code !== "OK") {
+      // Allow only fixed parser messages through the startup log.
+      const reason =
+        result.code === "UNSUPPORTED" &&
+        (result.message === "Unsupported plugin SDK version" ||
+          result.message === "TypeScript plugins are unavailable")
+          ? result.message
+          : result.code;
+      console.warn(`Hostname plugin unavailable: ${reason}`);
+    }
+  } catch (error) {
+    // Parser and filesystem errors may include manifest text or local paths.
+    const reason = error instanceof SyntaxError ? "invalid manifest JSON" : "manifest unavailable";
+    console.warn(`Hostname plugin unavailable: ${reason}`);
+  }
+  return catalog;
+}
 
 async function startDesktop() {
   prepareDesktop();
@@ -16,6 +51,7 @@ async function startDesktop() {
   const session = createSession([], sessionId);
   const services = {
     session,
+    catalog: await loadCatalog(),
     audit: await openAudit(app.getPath("userData"), {
       sessionId,
       now: Date.now,

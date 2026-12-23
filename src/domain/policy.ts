@@ -1,5 +1,5 @@
 import type { Grants } from "./access";
-import { templateKey } from "./action";
+import { isHostnameTemplate, templateKey } from "./action";
 import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
 
 export type Verdict = "deny" | "clarify" | "confirm" | "warnOnce" | "auto";
@@ -166,7 +166,18 @@ function assessSsh(
     (resource) => resource.kind === "file" && resource.access === "write",
   );
   if (effect === "write" && !hasWrite) return stricter(verdict, "clarify");
-  // shortcut: only bounded tail reads are proven, extend when more command shapes are verified.
+  if (
+    isHostnameTemplate(template) &&
+    action.targetIds.length === 1 &&
+    action.containerId === undefined &&
+    redirect === undefined &&
+    action.resources.length === 0 &&
+    Reflect.ownKeys(parameters).length === 0
+  ) {
+    return facts.isTemplateAllowed(templateKey(template)) ? "auto" : "confirm";
+  }
+
+  // shortcut: bounded tail is the only verified file-reading command, extend with verified shapes.
   const [flag, count, separator, path] = template.args;
   if (
     template.executable !== "/usr/bin/tail" ||

@@ -9,7 +9,11 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
-          include: ["tests/unit/**/*.test.ts", "tests/contracts/**/*.test.ts"],
+          include: [
+            "tests/unit/**/*.test.ts",
+            "tests/contracts/**/*.test.ts",
+            "plugins/hostname/tests/hostname.test.ts",
+          ],
         },
       },
       {

@@ -25,7 +25,14 @@ export interface ActionRequest {
 export type ActionReply =
   | {
       readonly status: "denied";
-      readonly code?: "ID_REUSED" | "AUDIT_IO" | "CLARIFY" | "PREPARE_FAILED";
+      readonly code?:
+        | "ID_REUSED"
+        | "AUDIT_IO"
+        | "CLARIFY"
+        | "PREPARE_FAILED"
+        | "INVALID"
+        | "STALE"
+        | "UNAVAILABLE";
     }
   | {
       readonly status: Outcome["status"];

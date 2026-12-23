@@ -1,0 +1,335 @@
+import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test as base, vi } from "vitest";
+import { createApproval } from "../../src/application/approval";
+import { createExecution } from "../../src/application/execute";
+import { createCatalog } from "../../src/application/plugins/catalog";
+import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
+import type { ActionReply } from "../../src/application/ports";
+import { createSession, type Scope } from "../../src/application/session";
+import type { ApprovalPrompt } from "../../src/contracts/approval";
+import type { ToolCall } from "../../src/contracts/plugin";
+import { parseManifest } from "../../src/contracts/plugin";
+import { evaluate, type Facts } from "../../src/domain/policy";
+import { openAudit } from "../../src/host/audit/jsonl";
+import { readPluginManifest } from "../../src/host/plugins/read";
+import { controlledExecutor } from "../fixtures/executor";
+import { prod, stage, targets } from "../fixtures/session";
+
+const test = base.extend<{ profile: string }>({
+  profile: async ({ task: _task }, run) => {
+    const profile = await mkdtemp(join(tmpdir(), "server-debugger-catalog-"));
+    try {
+      await run(profile);
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
+  },
+});
+
+async function openCatalogFixture(profile: string) {
+  const sessionId = "catalog";
+  const session = createSession(targets, sessionId);
+  const chatA = session.openChat("A");
+  const chatB = session.openChat("B");
+  session.setServers(chatA, [prod.id]);
+  session.setServers(chatB, [stage.id]);
+  const a = session.scope(chatA);
+  const b = session.scope(chatB);
+  const executor = controlledExecutor();
+  executor.complete();
+  const audit = await openAudit(profile, {
+    sessionId,
+    now: Date.now,
+    maxValueBytes: 1024,
+    maxJournalBytes: 100_000,
+    describe: () => ({ chat: "A", target: prod.alias }),
+  });
+  const publish = vi.fn<(prompt: ApprovalPrompt) => void>();
+  function facts(scope: Scope): Facts {
+    const chat = session.snapshot().chats.find(({ id }) => id === scope.chatId);
+    return {
+      targetIds: new Set(targets.map(({ id }) => id)),
+      grants: { serverIds: new Set(chat?.serverIds), containerDecisions: new Map() },
+      resourceAccess: () => "deny",
+      isTemplateAllowed: () => false,
+    };
+  }
+  const approval = createApproval({
+    current: (scope) => session.current(scope),
+    binding: (plan) => ({
+      documentId: plan.scope.chatId === chatA ? 1 : 2,
+      routeRevision: plan.scope.generation,
+    }),
+    evaluate: (plan) => evaluate(plan, facts(plan.scope)),
+    revise: () => undefined,
+    publish,
+    maxPending: 8,
+    timeoutMs: 2000,
+  });
+  const catalog = createCatalog(parseManifest);
+  const execute = vi.fn(
+    createExecution({
+      session,
+      audit,
+      executor,
+      approval,
+      maxPending: 8,
+      authorizeReplay: (scope: Scope, key: { sessionId: string; chatId: string }) =>
+        key.sessionId === scope.sessionId && key.chatId === scope.chatId,
+      prepareAction: createToolPreparation(catalog, {
+        resolveTarget: (alias: string) => targets.find((target) => target.alias === alias),
+        facts,
+      }),
+    }),
+  );
+  const invokeTool: (s: Scope, c: ToolCall) => Promise<ActionReply> = createToolInvoker(
+    catalog,
+    execute,
+  );
+  return { a, b, session, executor, audit, approval, catalog, execute, invokeTool, publish };
+}
+
+function call(scope: Scope, toolId: string, revision: string, callId: string, args: unknown) {
+  return {
+    key: {
+      profileId: "fixture-profile",
+      sessionId: scope.sessionId,
+      chatId: scope.chatId,
+      dialogId: "diagnostics",
+      turnId: "turn-1",
+      callId,
+    },
+    toolId,
+    revision,
+    args,
+  };
+}
+
+test("plugin reader is confined to regular manifests within plugins", async ({ profile }) => {
+  const plugins = join(profile, "plugins");
+  const outside = join(profile, "plugins-other", "fixture");
+  const bundle = join(plugins, "fixture");
+  const raw = { id: "fixture", description: "Fixture manifest" };
+  await mkdir(bundle, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(bundle, "plugin.json"), JSON.stringify(raw));
+  const outsideManifest = join(outside, "plugin.json");
+  await writeFile(outsideManifest, JSON.stringify(raw));
+
+  await expect(readPluginManifest(profile, "fixture")).resolves.toEqual(raw);
+  await expect(readPluginManifest(profile, "../plugins-other/fixture")).rejects.toThrow(
+    "Invalid plugin bundle name",
+  );
+  await expect(readPluginManifest(profile, outside)).rejects.toThrow("Invalid plugin bundle name");
+
+  await symlink(outside, join(plugins, "linked-bundle"), "dir");
+  const linkedFile = join(plugins, "linked-file");
+  await mkdir(linkedFile);
+  await symlink(outsideManifest, join(linkedFile, "plugin.json"));
+  const hardLinkedFile = join(plugins, "hard-linked-file");
+  await mkdir(hardLinkedFile);
+  await link(outsideManifest, join(hardLinkedFile, "plugin.json"));
+
+  const linkedRoot = join(profile, "linked-root");
+  await mkdir(linkedRoot);
+  await symlink(join(profile, "plugins-other"), join(linkedRoot, "plugins"), "dir");
+  await expect(readPluginManifest(linkedRoot, "fixture")).rejects.toThrow();
+  await expect(readPluginManifest(profile, "linked-bundle")).rejects.toThrow();
+  await expect(readPluginManifest(profile, "linked-file")).rejects.toThrow();
+  await expect(readPluginManifest(profile, "hard-linked-file")).rejects.toThrow(
+    "Invalid plugin manifest file",
+  );
+});
+
+test("catalog is not authority", async ({ profile }) => {
+  const { a, b, session, executor, audit, approval, catalog, execute, invokeTool, publish } =
+    await openCatalogFixture(profile);
+  const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+  const raw = await readPluginManifest(projectRoot, "hostname");
+  const manifest = parseManifest(raw);
+  const validArgs = { target: prod.alias };
+  try {
+    expect(catalog.register(raw)).toMatchObject({ code: "OK" });
+    const tool = catalog.describe(a, "hostname");
+    expect(tool).toBeDefined();
+    if (!tool) throw new Error("Hostname was not published");
+    expect(catalog.search(a, "hostname")).toEqual([
+      expect.objectContaining({ id: "hostname", revision: tool.revision }),
+    ]);
+    expect(catalog.register(raw)).toMatchObject({ code: "CONFLICT" });
+    expect(
+      catalog.register({ ...manifest, id: "hostname.incompatible", sdkVersion: "999.0.0" }),
+    ).toMatchObject({ code: "UNSUPPORTED" });
+    expect(catalog.register({ ...manifest, id: "hostname.invalid", input: null })).toMatchObject({
+      code: "INVALID",
+    });
+    const executableBundle = join(profile, "plugins", "hostname.ts");
+    await mkdir(executableBundle, { recursive: true });
+    await writeFile(
+      join(executableBundle, "plugin.json"),
+      JSON.stringify({ ...manifest, id: "hostname.ts", entry: "entry.ts" }),
+    );
+    await writeFile(join(executableBundle, "entry.ts"), "export {};\n");
+    expect(catalog.register(await readPluginManifest(profile, "hostname.ts"))).toMatchObject({
+      code: "UNSUPPORTED",
+      message: "TypeScript plugins are unavailable",
+    });
+    expect(catalog.search(a, "hostname")).toEqual([
+      expect.objectContaining({ id: "hostname", revision: tool.revision }),
+    ]);
+    expect(
+      await invokeTool(a, call(a, "hostname.invalid", tool.revision, "bad-schema", validArgs)),
+    ).toMatchObject({ code: "UNAVAILABLE" });
+    expect(
+      await invokeTool(a, call(a, "hostname.ts", tool.revision, "typescript", validArgs)),
+    ).toMatchObject({ code: "UNAVAILABLE" });
+    expect(
+      await invokeTool(a, call(a, tool.id, tool.revision, "extra", { ...validArgs, extra: true })),
+    ).toMatchObject({ code: "INVALID" });
+    expect(
+      await invokeTool(a, call(a, tool.id, tool.revision, "wrong-type", { target: 7 })),
+    ).toMatchObject({ code: "INVALID" });
+    expect(
+      await invokeTool(a, call(a, tool.id, "stale-revision", "stale", validArgs)),
+    ).toMatchObject({ code: "STALE" });
+    expect(
+      await invokeTool(
+        a,
+        call(a, tool.id, tool.revision, "outside-target", { target: stage.alias }),
+      ),
+    ).toMatchObject({ status: "denied" });
+    expect(
+      await invokeTool(b, call(b, tool.id, tool.revision, "outside-chat", validArgs)),
+    ).toMatchObject({ status: "denied" });
+    expect(publish).not.toHaveBeenCalled();
+    expect(executor.starts).toHaveLength(0);
+    expect(await audit.entries({})).toEqual([]);
+
+    const consent = Promise.withResolvers<ApprovalPrompt>();
+    publish.mockImplementationOnce(consent.resolve);
+    const approvedCall = call(a, tool.id, tool.revision, "allowed", validArgs);
+    const allowed = invokeTool(a, approvedCall);
+    const shown = await Promise.race([consent.promise, allowed.then(() => undefined)]);
+    if (!shown) throw new Error("Hostname completed without asking for consent");
+    expect(shown.targetIds).toEqual([prod.id]);
+    expect(executor.starts).toHaveLength(0);
+    approval.decide(shown.id, { kind: "allow" });
+    expect(await allowed).toMatchObject({ status: "ok" });
+    expect(executor.starts.map(({ action }) => action)).toEqual([
+      expect.objectContaining({
+        kind: "ssh",
+        targetIds: [prod.id],
+        command: {
+          kind: "template",
+          template: expect.objectContaining({ executable: "/usr/bin/hostname", args: [] }),
+          parameters: {},
+        },
+      }),
+    ]);
+    expect(await audit.entries({})).toHaveLength(1);
+
+    catalog.register({ ...manifest, id: "hostname.new" });
+    const replacement = catalog.describe(a, "hostname.new");
+    if (!replacement) throw new Error("New hostname template was not published");
+    publish.mockImplementation(({ id }) => approval.decide(id, { kind: "allow" }));
+    const repeated = await invokeTool(a, {
+      ...approvedCall,
+      toolId: replacement.id,
+      revision: replacement.revision,
+    });
+    expect({ reply: repeated, starts: executor.starts.length }).toMatchObject({
+      reply: { status: "denied", code: "ID_REUSED" },
+      starts: 1,
+    });
+    expect(publish).toHaveBeenCalledTimes(1);
+    const forwarded = execute.mock.calls
+      .map(([, request]) => request)
+      .filter(({ key }) => key.callId === approvedCall.key.callId);
+    const [first, second] = forwarded;
+    expect(forwarded).toHaveLength(2);
+    if (!first || !second) throw new Error("Expected both calls to reach execution");
+    expect(first.key).toEqual(second.key);
+    expect(first.input).toMatchObject({
+      toolId: tool.id,
+      revision: tool.revision,
+      args: validArgs,
+    });
+    expect(second.input).toMatchObject({
+      toolId: replacement.id,
+      revision: replacement.revision,
+      args: validArgs,
+    });
+    expect(
+      await execute(a, {
+        ...first,
+        key: { ...first.key, callId: "mismatched-tool-revision" },
+        input: { toolId: replacement.id, revision: tool.revision, args: validArgs },
+      }),
+    ).toMatchObject({ status: "denied", code: "PREPARE_FAILED" });
+    expect(executor.starts).toHaveLength(1);
+
+    const nextConsent = Promise.withResolvers<ApprovalPrompt>();
+    publish.mockImplementation(nextConsent.resolve);
+    const revoked = invokeTool(
+      a,
+      call(a, replacement.id, replacement.revision, "revoked", validArgs),
+    );
+    const nextShown = await Promise.race([nextConsent.promise, revoked.then(() => undefined)]);
+    if (!nextShown) throw new Error("The new template completed without asking for consent");
+    expect(nextShown.action).toMatchObject({
+      command: { kind: "template", template: { utilityId: replacement.id } },
+    });
+    expect(executor.starts).toHaveLength(1);
+    approval.decide(nextShown.id, { kind: "allow" });
+    session.setServers(a.chatId, [stage.id]);
+    expect(await revoked).toMatchObject({ status: "denied" });
+    expect(executor.starts).toHaveLength(1);
+    expect(await audit.entries({})).toHaveLength(1);
+  } finally {
+    await session.close();
+  }
+});
+
+for (const { streams, output } of [
+  { streams: ["stdout"], output: { stdout: { value: "é", sources: ["public"] }, truncated: true } },
+  { streams: ["stderr"], output: { stderr: { value: "é界", sources: ["public"] } } },
+  {
+    streams: ["stdout", "stderr"],
+    output: {
+      stdout: { value: "é", sources: ["public"] },
+      stderr: { value: "é", sources: ["public"] },
+      truncated: true,
+    },
+  },
+] as const) {
+  test(`hostname enforces the UTF-8 output budget for ${streams.join(" and ")}`, async ({
+    profile,
+  }) => {
+    const { a, session, executor, approval, catalog, invokeTool, publish } =
+      await openCatalogFixture(profile);
+    try {
+      const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+      const manifest = parseManifest(await readPluginManifest(projectRoot, "hostname"));
+      expect(
+        catalog.register({ ...manifest, result: { ...manifest.result, maxBytes: 5 }, streams }),
+      ).toMatchObject({ code: "OK" });
+      const tool = catalog.describe(a, manifest.id);
+      if (!tool) throw new Error("Hostname was not published");
+      executor.complete({
+        status: "ok",
+        stdout: { value: "é😀Z", sources: ["public"] },
+        stderr: { value: "é界", sources: ["public"] },
+      });
+      publish.mockImplementationOnce(({ id }) => approval.decide(id, { kind: "allow" }));
+      expect(
+        await invokeTool(a, call(a, tool.id, tool.revision, "output", { target: prod.alias })),
+      ).toEqual({ status: "ok", output: { status: "ok", ...output } });
+      expect(executor.starts).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+}

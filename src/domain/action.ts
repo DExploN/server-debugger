@@ -13,6 +13,10 @@ export interface Template {
   readonly effect: Effect;
 }
 
+export function isHostnameTemplate(template: Pick<Template, "executable" | "args">): boolean {
+  return template.executable === "/usr/bin/hostname" && template.args.length === 0;
+}
+
 export type TemplateKey = string;
 
 export function templateKey(template: Template): TemplateKey {

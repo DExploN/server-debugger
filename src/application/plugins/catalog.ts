@@ -1,0 +1,64 @@
+import type { ToolSpec, ToolSummary } from "../../contracts/plugin";
+import { isHostnameTemplate } from "../../domain/action";
+import type { Scope } from "../session";
+
+type PublishedTool = ToolSpec & { readonly revision: string };
+
+function summary({ id, name, description, revision }: PublishedTool) {
+  return { id, name, description, revision };
+}
+
+export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
+  const tools = new Map<string, ReturnType<typeof summary>>();
+
+  return {
+    register(raw: unknown) {
+      try {
+        const spec = parseManifest(raw);
+        if (tools.has(spec.id)) {
+          return { code: "CONFLICT", message: `Plugin ID already registered: ${spec.id}` } as const;
+        }
+
+        const [template] = spec.templates;
+        // shortcut: only the fixed hostname shape is supported, add verified shapes with their policies.
+        if (
+          !template ||
+          spec.templates.length !== 1 ||
+          !isHostnameTemplate(template) ||
+          Object.keys(spec.input).length !== 1 ||
+          spec.result.type !== "text"
+        ) {
+          return { code: "UNSUPPORTED", message: "Unsupported declarative tool" } as const;
+        }
+
+        const tool = { ...spec, revision: JSON.stringify(spec) };
+        const entry = summary(tool);
+        tools.set(tool.id, entry);
+        return { code: "OK", tool: { ...entry } } as const;
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !("code" in error) ||
+          (error.code !== "INVALID" && error.code !== "UNSUPPORTED")
+        ) {
+          throw error;
+        }
+        return { code: error.code, message: error.message } as const;
+      }
+    },
+    search(_scope: Scope, query: string): ToolSummary[] {
+      const term = query.trim().toLowerCase();
+      return [...tools.values()]
+        .filter((tool) =>
+          [tool.id, tool.name, tool.description].some((part) => part.toLowerCase().includes(term)),
+        )
+        .map((tool) => ({ ...tool }));
+    },
+    describe(_scope: Scope, id: string): PublishedTool | undefined {
+      const tool = tools.get(id);
+      if (!tool) return undefined;
+      const spec = JSON.parse(tool.revision) as ToolSpec;
+      return { ...spec, revision: tool.revision };
+    },
+  };
+}
