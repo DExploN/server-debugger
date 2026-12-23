@@ -1,0 +1,283 @@
+import type { Grants } from "./access";
+import { templateKey } from "./action";
+import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
+
+export type Verdict = "deny" | "clarify" | "confirm" | "warnOnce" | "auto";
+
+export interface Facts {
+  readonly targetIds: ReadonlySet<string>;
+  readonly grants: Grants;
+  resourceAccess(resource: Resource): "allow" | "deny" | "unknown";
+  isTemplateAllowed(key: TemplateKey): boolean;
+}
+
+const priority = { auto: 0, confirm: 1, warnOnce: 2, clarify: 3, deny: 4 } satisfies Record<
+  Verdict,
+  number
+>;
+
+function stricter(current: Verdict, next: Verdict): Verdict {
+  return priority[next] > priority[current] ? next : current;
+}
+
+function absolutePath(path: string): boolean {
+  return typeof path === "string" && path.startsWith("/") && !path.includes("\0");
+}
+
+function sameResource(left: Resource, right: Resource): boolean {
+  if (left.targetId !== right.targetId) return false;
+  if (left.kind === "file" && right.kind === "file") {
+    return left.path === right.path && left.access === right.access;
+  }
+  return (
+    left.kind === "database" &&
+    right.kind === "database" &&
+    left.connectionId === right.connectionId
+  );
+}
+
+function sqlClient(executable: string): boolean {
+  const name = executable.split("/").pop();
+  return (
+    name === "psql" ||
+    name === "mysql" ||
+    name === "mariadb" ||
+    name === "sqlite3" ||
+    name === "clickhouse-client"
+  );
+}
+
+function hasKnownTextDenial(text: string, targetIds: readonly string[], facts: Facts): boolean {
+  // shortcut: only literal words and pipes are recognized here, extend with a shell parser if needed.
+  if (!/^[\w./+| \t-]+$/.test(text)) return false;
+  for (const stage of text.split("|")) {
+    const [executable, ...args] = stage.trim().split(/[ \t]+/);
+    if (!executable) continue;
+    if (sqlClient(executable)) return true;
+    if (executable !== "cat" && !executable.endsWith("/cat")) continue;
+    for (const path of args) {
+      if (
+        absolutePath(path) &&
+        targetIds.some(
+          (targetId) =>
+            facts.resourceAccess({ kind: "file", targetId, path, access: "read" }) === "deny",
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function assessSsh(
+  action: Extract<Action, { kind: "ssh" }>,
+  effect: Effect,
+  facts: Facts,
+): Verdict {
+  let verdict: Verdict = "auto";
+  if (action.containerId !== undefined) {
+    if (!action.containerId) return "deny";
+    for (const targetId of action.targetIds) {
+      const decision = facts.grants.containerDecisions.get(targetId)?.get(action.containerId);
+      if (decision === false) return "deny";
+      if (decision !== true) verdict = "clarify";
+    }
+  }
+
+  const redirect = action.redirect;
+  if (redirect !== undefined) {
+    if (redirect.mode !== ">" && redirect.mode !== ">>") return "deny";
+    const destination = redirect.destination;
+    if (destination === undefined) verdict = "clarify";
+    else if (
+      destination.access !== "write" ||
+      !action.targetIds.includes(destination.targetId) ||
+      !action.targetIds.every((targetId) =>
+        action.resources.some((resource) => sameResource(resource, { ...destination, targetId })),
+      )
+    ) {
+      return "deny";
+    } else verdict = stricter(verdict, "confirm");
+  }
+
+  const command = action.command;
+  if (command.kind === "text") {
+    const text = command.text.trim();
+    const executable = text.split(/\s+/, 1)[0];
+    if (!executable || sqlClient(executable) || hasKnownTextDenial(text, action.targetIds, facts)) {
+      return "deny";
+    }
+    return stricter(verdict, "warnOnce");
+  }
+
+  const { template, parameters } = command;
+  if (!absolutePath(template.executable) || sqlClient(template.executable)) return "deny";
+
+  const names = new Set<string>();
+  for (const arg of template.args) {
+    if (typeof arg === "string") {
+      if (arg.includes("\0")) return "deny";
+      continue;
+    }
+    if (!arg.parameter || !Object.hasOwn(parameters, arg.parameter)) return "deny";
+    names.add(arg.parameter);
+    const value = parameters[arg.parameter];
+    switch (arg.type) {
+      case "integer":
+        if (
+          typeof value !== "number" ||
+          !Number.isSafeInteger(value) ||
+          !Number.isSafeInteger(arg.min) ||
+          !Number.isSafeInteger(arg.max) ||
+          value < arg.min ||
+          value > arg.max
+        ) {
+          return "deny";
+        }
+        break;
+      case "path":
+        if (
+          typeof value !== "string" ||
+          !absolutePath(value) ||
+          !action.targetIds.every((targetId) =>
+            action.resources.some(
+              (resource) =>
+                resource.kind === "file" &&
+                resource.targetId === targetId &&
+                resource.path === value &&
+                (template.effect === "unknown" || resource.access === template.effect),
+            ),
+          )
+        ) {
+          return "deny";
+        }
+        break;
+      default:
+        return "deny";
+    }
+  }
+  if (Object.keys(parameters).length !== names.size) return "deny";
+
+  if (template.effect === "unknown" || effect === "unknown") return stricter(verdict, "warnOnce");
+  if (template.effect === "write") return stricter(verdict, "confirm");
+
+  const hasWrite = action.resources.some(
+    (resource) => resource.kind === "file" && resource.access === "write",
+  );
+  if (effect === "write" && !hasWrite) return stricter(verdict, "clarify");
+  // shortcut: only bounded tail reads are proven, extend when more command shapes are verified.
+  const [flag, count, separator, path] = template.args;
+  if (
+    template.executable !== "/usr/bin/tail" ||
+    template.args.length !== 4 ||
+    flag !== "-n" ||
+    typeof count !== "object" ||
+    count.type !== "integer" ||
+    count.min < 1 ||
+    separator !== "--" ||
+    typeof path !== "object" ||
+    path.type !== "path" ||
+    action.resources.some((resource) => resource.kind !== "file")
+  ) {
+    return stricter(verdict, "warnOnce");
+  }
+
+  if (hasWrite || effect === "write" || verdict !== "auto") return stricter(verdict, "confirm");
+  return facts.isTemplateAllowed(templateKey(template)) ? "auto" : "confirm";
+}
+
+function assess(action: Action, effect: Effect, facts: Facts): Verdict {
+  if (
+    action.targetIds.length === 0 ||
+    action.targetIds.some(
+      (target) => !facts.targetIds.has(target) || !facts.grants.serverIds.has(target),
+    )
+  ) {
+    return "deny";
+  }
+
+  let verdict: Verdict = "auto";
+  for (const resource of action.resources) {
+    if (
+      !action.targetIds.includes(resource.targetId) ||
+      (resource.kind === "file" &&
+        (!absolutePath(resource.path) ||
+          (resource.access !== "read" && resource.access !== "write"))) ||
+      (resource.kind === "database" && !resource.connectionId)
+    ) {
+      return "deny";
+    }
+    const access = facts.resourceAccess(resource);
+    if (access === "deny") return "deny";
+    if (access !== "allow") {
+      if (
+        resource.kind === "file" &&
+        resource.access === "write" &&
+        action.kind === "ssh" &&
+        action.redirect?.destination?.path === resource.path
+      ) {
+        return "deny";
+      }
+      verdict = "warnOnce";
+    }
+    if (resource.kind === "file" && resource.access === "write") {
+      verdict = stricter(verdict, "confirm");
+    }
+  }
+
+  const declared = (resource: Resource) =>
+    action.resources.some((candidate) => sameResource(candidate, resource));
+
+  switch (action.kind) {
+    case "ssh":
+      return stricter(verdict, assessSsh(action, effect, facts));
+    case "sftp":
+      if (action.source.access !== "read" || !declared(action.source)) return "deny";
+      if (action.destination === undefined) return "clarify";
+      if (action.destination.access !== "write" || !declared(action.destination)) return "deny";
+      return stricter(verdict, "confirm");
+    case "sql":
+      if (
+        !action.text.trim() ||
+        !action.targetIds.every((targetId) =>
+          declared({ kind: "database", targetId, connectionId: action.connectionId }),
+        )
+      ) {
+        return "deny";
+      }
+      return stricter(verdict, "confirm");
+    case "compare":
+      if (
+        action.left.access !== "read" ||
+        action.right.access !== "read" ||
+        !declared(action.left) ||
+        !declared(action.right)
+      ) {
+        return "deny";
+      }
+      return stricter(verdict, "confirm");
+    case "chain":
+      if (action.steps.length === 0) return "deny";
+      for (const step of action.steps) {
+        if (
+          step.targetIds.some((target) => !action.targetIds.includes(target)) ||
+          step.resources.some((resource) => !declared(resource))
+        ) {
+          return "deny";
+        }
+        verdict = stricter(verdict, assess(step, "read", facts));
+        if (verdict === "deny") return verdict;
+      }
+      if (effect === "write") return stricter(verdict, "confirm");
+      if (effect === "unknown") return stricter(verdict, "warnOnce");
+      return verdict;
+    default:
+      return "deny";
+  }
+}
+
+export function evaluate(plan: Plan, facts: Facts): Verdict {
+  if (plan.scope.signal.revoked) return "deny";
+  return assess(plan.action, plan.effect, facts);
+}

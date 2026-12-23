@@ -1,0 +1,92 @@
+export type Effect = "read" | "write" | "unknown";
+
+type Substitution = { readonly parameter: string } & (
+  | { readonly type: "integer"; readonly min: number; readonly max: number }
+  | { readonly type: "path" }
+);
+
+export interface Template {
+  readonly utilityId: string;
+  readonly executable: string;
+  readonly description: string;
+  readonly args: readonly (string | Substitution)[];
+  readonly effect: Effect;
+}
+
+export type TemplateKey = string;
+
+export function templateKey(template: Template): TemplateKey {
+  const args = template.args.map((arg) => {
+    if (typeof arg === "string") return arg;
+    if (arg.type === "integer") return [arg.parameter, arg.type, arg.min, arg.max];
+    return [arg.parameter, arg.type];
+  });
+  return JSON.stringify([template.utilityId, template.executable, args, template.effect]);
+}
+
+type FileResource<Access extends "read" | "write" = "read" | "write"> = {
+  readonly kind: "file";
+  readonly targetId: string;
+  readonly path: string;
+  readonly access: Access;
+};
+
+export type Resource =
+  | FileResource
+  | {
+      readonly kind: "database";
+      readonly targetId: string;
+      readonly connectionId: string;
+    };
+
+type Command =
+  | {
+      readonly kind: "template";
+      readonly template: Template;
+      readonly parameters: Readonly<Record<string, unknown>>;
+    }
+  | { readonly kind: "text"; readonly text: string };
+
+export type Action = {
+  readonly targetIds: readonly string[];
+  readonly resources: readonly Resource[];
+} & (
+  | {
+      readonly kind: "ssh";
+      readonly containerId?: string;
+      readonly command: Command;
+      readonly redirect?: {
+        readonly mode: ">" | ">>";
+        readonly destination?: FileResource<"write">;
+      };
+    }
+  | {
+      readonly kind: "sftp";
+      readonly source: FileResource<"read">;
+      readonly destination?: FileResource<"write">;
+    }
+  | { readonly kind: "sql"; readonly connectionId: string; readonly text: string }
+  | { readonly kind: "chain"; readonly steps: readonly Action[] }
+  | {
+      readonly kind: "compare";
+      readonly left: FileResource<"read">;
+      readonly right: FileResource<"read">;
+    }
+);
+
+export interface Plan {
+  readonly scope: {
+    readonly sessionId: string;
+    readonly chatId: string;
+    readonly generation: number;
+    readonly signal: {
+      readonly revoked: boolean;
+      subscribe(callback: () => void): () => void;
+    };
+  };
+  readonly callId: string;
+  readonly utilityVersion: string;
+  readonly action: Action;
+  readonly effect: Effect;
+  readonly delivery: "agent" | "private" | "save";
+}
