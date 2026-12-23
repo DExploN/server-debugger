@@ -8,6 +8,7 @@ import type {
   WebContentsDidStartNavigationEventParams,
   WebFrameMain,
 } from "electron";
+import { isDbLogin, type ConnectionId, type DbLogin } from "../contracts/database";
 import type { Session } from "../application/session";
 import {
   hasFields,
@@ -23,6 +24,7 @@ interface Services {
   webContents: WebContents;
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
+  connectDb?(this: void, input: DbLogin, authorized: () => boolean): Promise<ConnectionId>;
   actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat">;
 }
 
@@ -50,6 +52,7 @@ export function registerIpc({
   readSession,
   onSessionChange,
   actions,
+  connectDb,
 }: Services): () => void {
   let disposed = false;
   let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
@@ -279,6 +282,16 @@ export function registerIpc({
       "requestId",
       "allow",
     ),
+    [sessionChannels.connectDb]: withBinding(async (frame, grant, { login }) => {
+      if (!connectDb || !isDbLogin(login)) return denied;
+      const current = () => authorize(grant, frame);
+      try {
+        const id = await connectDb(login, current);
+        return current() && isSessionIdentifier(id) ? { ok: true, value: id } : denied;
+      } catch {
+        return denied;
+      }
+    }, "login"),
     [sessionChannels.closeChat]: withAction((value) => {
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
@@ -377,13 +390,14 @@ export function registerIpc({
 export function attachSession(
   win: BrowserWindow,
   session: Session,
-  overrides?: Partial<Pick<Services, "readSession" | "onSessionChange">>,
+  overrides?: Partial<Pick<Services, "readSession" | "onSessionChange" | "connectDb">>,
 ): Promise<void> {
   const dispose = registerIpc({
     webContents: win.webContents,
     readSession: overrides?.readSession ?? (() => session.snapshot()),
     onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
     actions: session,
+    ...(overrides?.connectDb && { connectDb: overrides.connectDb }),
   });
   const closed = Promise.withResolvers<void>();
   win.once("closed", () => {

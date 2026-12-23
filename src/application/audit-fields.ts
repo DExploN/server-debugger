@@ -39,7 +39,12 @@ export const safeIntent: SafeIntent = (plan, options) => {
   const fields = limitFields(options.maxValueBytes);
   const chat = typeof details.chat === "string" ? details.chat : "";
   const target = typeof details.target === "string" ? details.target : "";
-  const text = fields.clip(publicValue(details.text));
+  const classified = publicValue(details.text);
+  const text = fields.clip(
+    action.kind === "sql" && classified !== undefined && /--|\/\*|#/.test(classified)
+      ? undefined
+      : classified,
+  );
   const common = { chat, target, ...(text !== undefined && { text }) };
 
   switch (action.kind) {
@@ -77,8 +82,8 @@ export const safeIntent: SafeIntent = (plan, options) => {
       };
     }
     case "sql": {
-      const dbms = fields.clip(details.dbms);
-      const database = fields.clip(details.database);
+      const dbms = fields.clip(details.dbms ?? action.destination?.engine);
+      const database = fields.clip(details.database ?? action.destination?.database);
       return {
         ...common,
         type: "SQL",

@@ -32,11 +32,12 @@ export type ActionReply =
         | "PREPARE_FAILED"
         | "INVALID"
         | "STALE"
-        | "UNAVAILABLE";
+        | "UNAVAILABLE"
+        | "DENIED";
     }
   | {
       readonly status: Outcome["status"];
-      readonly code?: "AUDIT_IO";
+      readonly code?: "AUDIT_IO" | "RESULT_LIMIT";
       readonly reason?: NonNullable<Outcome["reason"]>;
       readonly output?: DeliveredOutput;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
@@ -79,6 +80,8 @@ export interface ExecutionPorts {
   publishOperatorResult?(scope: Scope, resultId: ResultId): void;
   /** Authorizes the caller against the original key, including ownership across sessions. */
   authorizeReplay(scope: Scope, key: ActionKey): boolean;
+  /** Transport preflight for new work, after checking for an authorized replay. */
+  checkNewAction?(scope: Scope, request: ActionRequest): ActionReply | undefined;
   /** Only final preparation, after a durable intent, may retain a local executor. */
   prepareAction(scope: Scope, request: ActionRequest, final?: boolean): Promise<PreparedAction>;
 }

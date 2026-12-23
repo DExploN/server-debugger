@@ -14,7 +14,7 @@ import type {
   ExecutionPorts,
   PreparedAction,
 } from "./ports";
-import { createResults } from "./results";
+import { createResults, ResultLimitError } from "./results";
 import type { Scope } from "./session";
 
 const denied = { status: "denied" } as const;
@@ -73,6 +73,9 @@ function* missingContainers(action: Action, facts: Facts): Iterable<[string, str
 
 function sameTransport(original: Action, revised: Action): boolean {
   if (original.kind !== revised.kind) return false;
+  if (original.kind === "sql" && revised.kind === "sql") {
+    return original.connectionId === revised.connectionId;
+  }
   if (original.kind !== "chain" || revised.kind !== "chain") return true;
   return (
     original.steps.length === revised.steps.length &&
@@ -243,7 +246,7 @@ export function createExecution(ports: ExecutionPorts) {
           ),
         };
 
-    function deliver(outcome: Outcome): ActionReply {
+    function deliver(outcome: Outcome): Exclude<ActionReply, { status: "denied" }> {
       const { status, reason } = outcome;
       if (!current()) return { status };
       const reply = { status, ...(reason !== undefined && { reason }) };
@@ -254,7 +257,13 @@ export function createExecution(ports: ExecutionPorts) {
       }
       if (status === "withheld") return reply;
       if (outcome.table !== undefined) {
-        const id = results.save(scope, outcome.table, plan.delivery);
+        let id: ReturnType<typeof results.save>;
+        try {
+          id = results.save(scope, outcome.table, plan.delivery);
+        } catch (error) {
+          if (error instanceof ResultLimitError) return { ...reply, code: "RESULT_LIMIT" };
+          throw error;
+        }
         const result = results.read(scope, id, { kind: "agent" });
         return result.kind === "denied" || result.kind === "page" ? reply : { ...reply, result };
       }
@@ -286,9 +295,11 @@ export function createExecution(ports: ExecutionPorts) {
         const unresolved = await audit.unresolved();
         if (!ownsPlan(plan) || !permitsMutation(plan, unresolved)) return denied;
       }
-      if (plan.action.kind !== "ssh") return dispatchApproved(candidate);
+      if (plan.action.kind !== "ssh" && plan.action.kind !== "sql") {
+        return dispatchApproved(candidate);
+      }
 
-      // SSH final preparation can acquire resources before it returns an executor.
+      // Session close waits for the executor and its journal outcome.
       const finished = Promise.withResolvers<void>();
       const unregister = session.own(scope, () => finished.promise);
       try {
@@ -407,6 +418,8 @@ export function createExecution(ports: ExecutionPorts) {
       return { status: previous.kind === "intent" ? "unknown" : previous.status };
     }
     if (request.key.sessionId !== scope.sessionId) return denied;
+    const refusal = ports.checkNewAction?.(scope, request);
+    if (refusal) return refusal;
 
     const active = new Set(writes.keys());
     const unresolved = (await audit.unresolved()).filter(({ key }) => !active.has(key));

@@ -3,17 +3,20 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { app } from "electron";
 import { createFileTools } from "../application/plugins/invoke";
+import { createConnections, type DbTarget } from "../application/db/connections";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
 import type { TargetRegistryReason } from "../contracts/session";
 import { isHostnameTemplate } from "../domain/action";
+import { createDbLogin } from "../host/db/credentials";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { readPluginManifest } from "../host/plugins/read";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
-import { loadSshProfile, type SshProfile } from "../host/ssh/target";
+import { createTargetResolver, loadSshProfile, type SshProfile } from "../host/ssh/target";
+import { createTunnelAdapter } from "../host/ssh/tunnel";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 
@@ -37,6 +40,7 @@ async function loadCatalog() {
     "tail",
     "nginx-compare",
     "nginx-logs",
+    "sql-exec",
   ]) {
     try {
       const result = catalog.register(await readPluginManifest(projectRoot, plugin));
@@ -155,10 +159,28 @@ async function startDesktop() {
       ),
     audit,
   };
+  // Engine tasks supply the trusted registry and driver factories.
+  const dbTargets: readonly DbTarget[] = [];
+  const connectDb =
+    profile &&
+    createDbLogin({
+      session,
+      targets: dbTargets,
+      drivers: {},
+      connections: createConnections(
+        session,
+        createTunnelAdapter({
+          session,
+          targets: dbTargets,
+          resolveTarget: createTargetResolver({ profile, session, sshPath: "/usr/bin/ssh" }),
+        }),
+      ),
+    });
   const win = openWindow();
   let closed: Promise<void> | undefined;
   try {
     closed = attachSession(win, services.session, {
+      ...(connectDb && { connectDb }),
       readSession: () => ({
         ...services.session.snapshot(),
         ...(reason && { targetRegistryReason: reason }),

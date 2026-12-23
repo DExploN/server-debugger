@@ -238,7 +238,13 @@ function describeAction(action: Action): ApprovalAction {
           : { destination: describeFile(action.destination) }),
       };
     case "sql":
-      return { ...common, kind, connectionId: action.connectionId, text: action.text };
+      return {
+        ...common,
+        kind,
+        connectionId: action.connectionId,
+        text: action.text,
+        ...(action.destination && { destination: { ...action.destination } }),
+      };
     case "chain":
       return { ...common, kind, steps: action.steps.map(describeAction) };
     case "compare":

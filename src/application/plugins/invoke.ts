@@ -12,7 +12,7 @@ import { publicValue } from "../audit-fields";
 import { createFiles, type DiffView, type FileRef } from "../files";
 import type { ActionReply, ActionRequest, DeliveredOutput, ExecutionPorts } from "../ports";
 import type { Scope, Target } from "../session";
-import { catId, compareId, sshCommandId } from "./catalog";
+import { catId, compareId, sqlExecId, sshCommandId } from "./catalog";
 import type { createCatalog } from "./catalog";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe">;
@@ -158,13 +158,17 @@ function limitOutput(output: DeliveredOutput, budget: PipelineLimits): Delivered
 export function createToolInvoker(
   catalog: Catalog,
   execute: (scope: Scope, request: ActionRequest) => Promise<ActionReply>,
-  files?: {
-    compare(
+  {
+    compare,
+    query,
+  }: {
+    query?: (scope: Scope, call: ToolCall) => Promise<ActionReply>;
+    compare?: (
       scope: Scope,
       pair: readonly [FileRef, FileRef],
       request: ActionRequest,
-    ): Promise<ActionReply>;
-  },
+    ) => Promise<ActionReply>;
+  } = {},
 ) {
   return async (scope: Scope, call: ToolCall): Promise<ActionReply> => {
     if (call.toolId === pipelineId) {
@@ -186,11 +190,14 @@ export function createToolInvoker(
       const { output, result: _result, ...status } = reply;
       return output ? { ...status, output: limitOutput(output, limits) } : status;
     }
+    if (call.toolId === sqlExecId) {
+      return query ? query(scope, call) : { status: "denied", code: "UNAVAILABLE" };
+    }
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if ("code" in checked) return checked;
     if ("pair" in checked) {
-      if (!files) return { status: "denied", code: "UNAVAILABLE" };
-      return files.compare(scope, checked.pair, {
+      if (!compare) return { status: "denied", code: "UNAVAILABLE" };
+      return compare(scope, checked.pair, {
         key: { ...call.key, actionId },
         utilityVersion: checked.tool.version,
         input: JSON.stringify([checked.tool.id, call.revision, checked.pair]),

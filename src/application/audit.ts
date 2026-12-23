@@ -71,7 +71,16 @@ function conflictKeys({ action, effect }: Plan, store: AuditStore): Intent["reso
             "resource",
             item.kind,
             item.targetId,
-            item.kind === "file" ? item.path : item.connectionId,
+            item.kind === "file"
+              ? item.path
+              : action.kind === "sql" && action.destination
+                ? [
+                    action.destination.engine,
+                    action.destination.service,
+                    action.destination.port,
+                    action.destination.database,
+                  ]
+                : item.connectionId,
           ]),
         ),
       ),

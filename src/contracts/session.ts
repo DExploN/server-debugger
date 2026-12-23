@@ -1,3 +1,7 @@
+import { hasFields } from "./shape";
+export { hasFields } from "./shape";
+import type { ConnectionId, DbLogin } from "./database";
+
 export const sessionVersion = 1;
 
 export const sessionChannels = {
@@ -12,6 +16,7 @@ export const sessionChannels = {
   setServers: "session:setServers:v1",
   decideContainer: "session:decideContainer:v1",
   closeChat: "session:closeChat:v1",
+  connectDb: "session:connectDb:v1",
 } as const;
 
 interface ContainerRequestView {
@@ -45,22 +50,7 @@ export interface Ide {
   setServers(chatId: string, serverIds: readonly string[]): Promise<void>;
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
-}
-
-export function hasFields<K extends string>(
-  value: unknown,
-  ...fields: K[]
-): value is Record<K, unknown> {
-  if (value === null || typeof value !== "object") return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return false;
-  return (
-    Reflect.ownKeys(value).length === fields.length &&
-    fields.every((field) => {
-      const descriptor = Object.getOwnPropertyDescriptor(value, field);
-      return descriptor !== undefined && Object.hasOwn(descriptor, "value");
-    })
-  );
+  connectDb(input: DbLogin): Promise<ConnectionId>;
 }
 
 export function isSessionIdentifier(value: unknown): value is string {

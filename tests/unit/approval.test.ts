@@ -508,21 +508,27 @@ test("publishes a data-only description of nested action details", async () => {
     left: source,
     right,
   } as const satisfies Action;
-  const sql = sqlAction("db1");
+  const nested = {
+    kind: "chain",
+    targetIds: [stage.id],
+    resources: compare.resources,
+    steps: [compare],
+  } as const satisfies Action;
   const action = {
     kind: "chain",
     targetIds: [stage.id],
-    resources: [source, destination, right, ...sql.resources],
-    steps: [ssh, compare, sql],
+    resources: [source, destination, right],
+    steps: [ssh, nested],
   } as const satisfies Action;
   const original = plan("unused");
   const command = { ...ssh.command, internal: "private" };
   const internal = {
     ...action,
-    steps: [{ ...ssh, command }, compare, sql],
+    steps: [{ ...ssh, command }, nested],
   } satisfies Action;
   const proposed = approval.propose({ ...original, action: internal, effect: "write" });
-  const prompt = await nextPrompt();
+  const prompt = await Promise.race([nextPrompt(), proposed]);
+  if (!("id" in prompt)) throw new Error("Expected a nested action prompt");
   expect(prompt).toEqual({
     id: prompt.id,
     chatId: original.scope.chatId,

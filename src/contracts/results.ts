@@ -8,6 +8,7 @@ interface Column {
 }
 
 export interface Table {
+  readonly truncated?: true;
   readonly columns: readonly Column[];
   readonly rows: readonly {
     readonly id: number;
@@ -60,5 +61,5 @@ export type ResultView =
   | ResultDenied
   | { kind: "page"; columns: Column[]; rows: { id: number; cells: string[] }[]; truncated: boolean }
   | ({ kind: "data" } & Projection)
-  | { kind: "status"; mode: "private" }
-  | { kind: "reference"; resultId: ResultId; mode: Mode; rowCount: number };
+  | { kind: "status"; mode: "private"; truncated?: true }
+  | { kind: "reference"; resultId: ResultId; mode: Mode; rowCount: number; truncated?: true };

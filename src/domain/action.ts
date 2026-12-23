@@ -1,4 +1,10 @@
 import type { PipelineLimits, Stage } from "./pipeline";
+interface DbDestination {
+  readonly engine: string;
+  readonly database: string;
+  readonly service: string;
+  readonly port: number;
+}
 
 export type Effect = "read" | "write" | "unknown";
 
@@ -90,7 +96,12 @@ export type Action = {
       readonly source: FileResource<"read">;
       readonly destination?: FileResource<"write">;
     }
-  | { readonly kind: "sql"; readonly connectionId: string; readonly text: string }
+  | {
+      readonly kind: "sql";
+      readonly connectionId: string;
+      readonly text: string;
+      readonly destination?: DbDestination;
+    }
   | { readonly kind: "chain"; readonly steps: readonly Action[] }
   | {
       readonly kind: "compare";

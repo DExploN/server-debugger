@@ -21,6 +21,11 @@ export const ide: Ide = {
     if (!isSessionIdentifier(id)) throw new Error("Invalid chat ID");
     return id;
   },
+  async connectDb(input) {
+    const id: unknown = await window.ide.connectDb(input);
+    if (!isSessionIdentifier(id)) throw new Error("Invalid database connection ID");
+    return id;
+  },
   async setServers(chatId, serverIds) {
     if ((await window.ide.setServers(chatId, serverIds)) !== undefined) {
       throw new Error("Invalid server selection response");

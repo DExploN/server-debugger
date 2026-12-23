@@ -1,4 +1,4 @@
-import { hasFields } from "./session";
+import { hasFields } from "./shape";
 
 export interface ToolSummary {
   readonly id: string;
@@ -24,7 +24,7 @@ export interface ToolSpec extends ToolSummary {
   readonly version: string;
   readonly sdkVersion: string;
   readonly input: Readonly<Record<string, InputField>>;
-  readonly capabilities: readonly ("ssh" | "sftp")[];
+  readonly capabilities: readonly ("ssh" | "sftp" | "sql")[];
   readonly templates: readonly SshTemplate[];
   readonly result: {
     readonly type: "text" | "json";
@@ -56,6 +56,7 @@ export class ManifestError extends Error {
   }
 }
 
+const sqlExecId = "sql-exec";
 const sdkVersion = "1.0.0";
 const manifestFields = [
   "id",
@@ -149,13 +150,17 @@ function parseInputField(raw: unknown): InputField {
   invalid("input");
 }
 
-function parseInput(raw: unknown): ToolSpec["input"] {
+function parseInput(raw: unknown, toolId: string): ToolSpec["input"] {
   if (raw === null || typeof raw !== "object") invalid("input");
   const keys = Reflect.ownKeys(raw);
   if (
     keys.length > 64 ||
     !keys.every((key) => typeof key === "string") ||
-    !keys.every((key) => identifier(key) && !Object.hasOwn(Object.prototype, key))
+    !keys.every(
+      (key) =>
+        (identifier(key) || (toolId === sqlExecId && key === "connectionId")) &&
+        !Object.hasOwn(Object.prototype, key),
+    )
   ) {
     invalid("input");
   }
@@ -217,11 +222,17 @@ export function parseManifest(raw: unknown): ToolSpec {
     throw new ManifestError("UNSUPPORTED", "Unsupported plugin SDK version");
   }
 
-  const input = parseInput(raw.input);
-  const capabilities = list<"ssh" | "sftp">(raw.capabilities, 1, "capabilities", (capability) => {
-    if (capability !== "ssh" && capability !== "sftp") invalid("capabilities");
-    return capability;
-  });
+  const input = parseInput(raw.input, id);
+  const capabilities = list<"ssh" | "sftp" | "sql">(
+    raw.capabilities,
+    1,
+    "capabilities",
+    (capability) => {
+      const expected = id === sqlExecId ? "sql" : id === "nginx-compare" ? "sftp" : "ssh";
+      if (capability !== expected) invalid("capabilities");
+      return expected;
+    },
+  );
   const templates = list(raw.templates, 16, "templates", (item) => parseTemplate(item, input, id));
   if (
     new Set(templates.map((item) => item.id)).size !== templates.length ||
@@ -265,6 +276,21 @@ export function parseManifest(raw: unknown): ToolSpec {
         return field?.type !== "string" || !field.required || field.minLength < 1;
       }) ||
       !hasFields(input, ...fields)
+    )
+      invalid("input");
+  } else if (id === sqlExecId) {
+    if (templates.length || capabilities.length !== 1 || streams.length) invalid("capabilities");
+    if (result.type !== "json" || !size(result.maxBytes, 128, 32_768)) invalid("result");
+    const { connectionId, sql } = input;
+    if (
+      !hasFields(input, "connectionId", "sql") ||
+      connectionId?.type !== "string" ||
+      !connectionId.required ||
+      connectionId.minLength < 1 ||
+      connectionId.maxLength > 128 ||
+      sql?.type !== "string" ||
+      !sql.required ||
+      sql.minLength < 1
     )
       invalid("input");
   } else if (id === "ssh-command") {

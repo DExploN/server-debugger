@@ -1,3 +1,4 @@
+import { isDbLogin } from "../contracts/database";
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
@@ -68,7 +69,9 @@ function currentBinding() {
 }
 
 type MutationChannel = (typeof sessionChannels)["setServers" | "decideContainer" | "closeChat"];
-type BoundChannel = (typeof sessionChannels)["snapshot" | "openChat"] | MutationChannel;
+type BoundChannel =
+  | (typeof sessionChannels)["snapshot" | "openChat" | "connectDb"]
+  | MutationChannel;
 
 async function invokeBound(
   channel: BoundChannel,
@@ -139,6 +142,22 @@ const ide: Ide = {
       // Electron errors are private to preload.
     }
     throw new Error("Unable to open the chat");
+  },
+  async connectDb(input) {
+    if (!isDbLogin(input)) throw new TypeError("Invalid database login");
+    try {
+      const reply = await invokeBound(sessionChannels.connectDb, { login: input });
+      if (
+        hasFields(reply, "ok", "value") &&
+        reply.ok === true &&
+        isSessionIdentifier(reply.value)
+      ) {
+        return reply.value;
+      }
+    } catch {
+      // Electron errors are private to preload.
+    }
+    throw new Error("Unable to open the database connection");
   },
   async setServers(chatId, serverIds) {
     if (!isSessionIdentifier(chatId) || !isServerSelection(serverIds)) {

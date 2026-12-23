@@ -28,7 +28,15 @@ test("exposes only the session bridge and blocks reading a file outside the docu
     };
   });
   expect(bridge).toEqual({
-    methods: ["closeChat", "decideContainer", "onChange", "openChat", "setServers", "snapshot"],
+    methods: [
+      "closeChat",
+      "connectDb",
+      "decideContainer",
+      "onChange",
+      "openChat",
+      "setServers",
+      "snapshot",
+    ],
     require: "undefined",
   });
   expect(

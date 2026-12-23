@@ -1,3 +1,5 @@
+import type { DbDestination } from "./database";
+
 type FileResource<Access extends "read" | "write" = "read" | "write"> = {
   readonly kind: "file";
   readonly targetId: string;
@@ -63,7 +65,12 @@ export type ApprovalAction = {
       readonly source: FileResource<"read">;
       readonly destination?: FileResource<"write">;
     }
-  | { readonly kind: "sql"; readonly connectionId: string; readonly text: string }
+  | {
+      readonly kind: "sql";
+      readonly connectionId: string;
+      readonly text: string;
+      readonly destination?: DbDestination;
+    }
   | { readonly kind: "chain"; readonly steps: readonly ApprovalAction[] }
   | {
       readonly kind: "compare";

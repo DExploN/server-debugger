@@ -13,6 +13,12 @@ import type {
 import { classify, truncateValue, utf8Size } from "../domain/disclosure";
 import type { Scope, Session } from "./session";
 
+export class ResultLimitError extends Error {
+  constructor() {
+    super("RESULT_LIMIT");
+  }
+}
+
 type StoredCell = { kind: "public" | "private"; value: string } | { kind: "secret" };
 
 interface StoredRow {
@@ -23,6 +29,7 @@ interface StoredRow {
 interface StoredResult {
   readonly mode: Mode;
   readonly hideDerivedMetadata?: true;
+  readonly truncated: boolean;
   readonly expiresAt: number;
   readonly columns: ReadonlyMap<number, { readonly heading: string; readonly index: number }>;
   readonly rows: readonly StoredRow[];
@@ -60,13 +67,13 @@ function snapshot(
   const rowCount = table.rows.length;
   const columnCount = table.columns.length;
   const cells = Math.max(rowCount, columnCount, rowCount * columnCount);
-  if (cells > maxCells) throw new Error("RESULT_LIMIT");
+  if (cells > maxCells) throw new ResultLimitError();
 
   let bytes = 0;
   function account(value: string): void {
-    if (value.length > maxStoredBytes - bytes) throw new Error("RESULT_LIMIT");
+    if (value.length > maxStoredBytes - bytes) throw new ResultLimitError();
     bytes += utf8Size(value);
-    if (bytes > maxStoredBytes) throw new Error("RESULT_LIMIT");
+    if (bytes > maxStoredBytes) throw new ResultLimitError();
   }
 
   const columns = new Map<number, { heading: string; index: number }>();
@@ -112,7 +119,16 @@ function snapshot(
     });
     return { id: row.id, cells };
   });
-  return { mode, expiresAt, columns, rows, bytes, cells, previews: new Map() };
+  return {
+    mode,
+    expiresAt,
+    columns,
+    rows,
+    bytes,
+    cells,
+    truncated: table.truncated === true,
+    previews: new Map(),
+  };
 }
 
 export function createResults(
@@ -181,7 +197,7 @@ export function createResults(
       result.bytes > maxStoredBytes - stored.bytes ||
       result.cells > maxCells - stored.cells
     ) {
-      throw new Error("RESULT_LIMIT");
+      throw new ResultLimitError();
     }
     if (!registeredScopes.has(scope)) {
       registeredScopes.add(scope);
@@ -256,7 +272,13 @@ export function createResults(
           cells.some((cell) => cell.kind !== "secret" && cell.value.includes(search)),
         )
       : result.rows;
-    return { kind: "page", columns, ...project(rows, indexes, offset, limit) };
+    const projection = project(rows, indexes, offset, limit);
+    return {
+      kind: "page",
+      columns,
+      ...projection,
+      truncated: result.truncated || projection.truncated,
+    };
   }
 
   function read(scope: Scope, id: ResultId, op: ReadOp): ResultView {
@@ -265,13 +287,14 @@ export function createResults(
     if (result.hideDerivedMetadata && (op?.kind === "plugin" || op?.kind === "agent")) {
       return { kind: "status", mode: "private" };
     }
+    const incomplete = result.truncated ? { truncated: true as const } : {};
     switch (op?.kind) {
       case "operator":
         return page(result, op);
       case "agent":
       case "plugin": {
         if (op.kind === "agent") {
-          if (result.mode === "private") return { kind: "status", mode: "private" };
+          if (result.mode === "private") return { kind: "status", mode: "private", ...incomplete };
           if (result.mode === "save") break;
         }
         const columnIds = [];
@@ -284,15 +307,26 @@ export function createResults(
         }
         if (!columnIds.length) {
           if (op.kind === "plugin") break;
-          return { kind: "data", columnIds, rows: [], truncated: false };
+          return { kind: "data", columnIds, rows: [], truncated: result.truncated };
         }
         const { rows, truncated } = project(result.rows, indexes);
-        return { kind: "data", columnIds, rows: rows.map(({ cells }) => cells), truncated };
+        return {
+          kind: "data",
+          columnIds,
+          rows: rows.map(({ cells }) => cells),
+          truncated: result.truncated || truncated,
+        };
       }
       default:
         return denied();
     }
-    return { kind: "reference", resultId: id, mode: result.mode, rowCount: result.rows.length };
+    return {
+      kind: "reference",
+      resultId: id,
+      mode: result.mode,
+      rowCount: result.rows.length,
+      ...incomplete,
+    };
   }
 
   // The application processes private values in the store and returns a scoped reference.
@@ -371,9 +405,13 @@ export function createResults(
     }
     const stored = usage(previewedAt);
     if (results.get(id) !== result) return denied();
-    if (stored.previews >= maxPreviews) throw new Error("RESULT_LIMIT");
+    if (stored.previews >= maxPreviews) throw new ResultLimitError();
     const { rows, truncated } = project(selected, indexes);
-    const projection = { columnIds, rows: rows.map(({ cells }) => cells), truncated };
+    const projection = {
+      columnIds,
+      rows: rows.map(({ cells }) => cells),
+      truncated: result.truncated || truncated,
+    };
     const previewId = `${id}${previewSeparator}${++nextPreviewId}`;
     result.previews.set(previewId, projection);
     return {
