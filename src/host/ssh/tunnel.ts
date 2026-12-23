@@ -21,18 +21,36 @@ const host = "127.0.0.1";
 const maxChannels = 32;
 const establishmentMs = 10_000;
 const drainMs = 2_000;
+const cancelMs = 2_000;
 const diagnosticsLimit = 64 * 1024;
+
+interface PostgresChannel {
+  reason?: Reason;
+  arm(pid: number, secret: number): void;
+  cancel(): Promise<void>;
+  release(): void;
+}
+
+const postgresChannels = new WeakMap<Tunnel["endpoint"], (socket: Socket) => PostgresChannel>();
+
+export function trackPostgresChannel(endpoint: Tunnel["endpoint"], socket: Socket) {
+  return postgresChannels.get(endpoint)?.(socket);
+}
 
 function failure(reason: Reason) {
   return Object.assign(new Error(reason), { code: reason, reason });
 }
 
+type ForwardRoute = Pick<PinnedTarget, "sshPath" | "args" | "alias" | "env">;
+
 function forward(
-  target: PinnedTarget,
+  target: ForwardRoute,
   destination: DbTarget,
   spawn: Spawn,
   current: () => boolean,
   socket?: Socket,
+  rejected?: (reason: Reason) => void,
+  cancellation?: Buffer,
 ) {
   let child: ChildProcessWithoutNullStreams | undefined;
   let reason: Reason | undefined;
@@ -41,7 +59,7 @@ function forward(
   let signalRequested = false;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   let writeTimer: ReturnType<typeof setTimeout> | undefined;
-  const timer = setTimeout(() => stop("TIMEOUT"), establishmentMs);
+  const timer = setTimeout(() => stop("TIMEOUT"), cancellation ? cancelMs : establishmentMs);
 
   function terminate() {
     if (
@@ -58,6 +76,7 @@ function forward(
   function stop(cause: Reason = "TUNNEL") {
     if (reason) return;
     reason = cause;
+    if (!confirmed) rejected?.(cause);
     clearTimeout(timer);
     clearTimeout(drainTimer);
     clearWriteDeadline();
@@ -163,7 +182,7 @@ function forward(
         }
         if (!sawConfirmation || confirmed || reason) return;
         confirmed = true;
-        clearTimeout(timer);
+        if (!cancellation) clearTimeout(timer);
         if (final) return;
         if (socket) {
           if (!current() || socket.destroyed) {
@@ -175,9 +194,8 @@ function forward(
           socket.on("data", checkWriteBackpressure);
           processChild.stdout.pipe(socket);
         } else {
-          // A probe sends no payload. Prefer its natural exit so failures remain visible.
-          beginDrain();
-          processChild.stdin.end();
+          if (!cancellation) beginDrain();
+          processChild.stdin.end(cancellation);
         }
       }
 
@@ -244,6 +262,7 @@ export function createTunnelAdapter({
 
     const sockets = new Set<Socket>();
     const channels = new Set<ReturnType<typeof forward>>();
+    const postgres = new Map<Socket, PostgresChannel>();
     let pinned: PinnedTarget | undefined;
     let ready = false;
     let closed = false;
@@ -254,14 +273,17 @@ export function createTunnelAdapter({
       await opening.catch(() => {});
       await close();
     });
-    const unsubscribe = scope.signal.subscribe(() => stopTraffic("DENIED"));
+    const unsubscribe = scope.signal.subscribe(() => {
+      if (ready) void close().catch(() => {});
+      else stopTraffic("DENIED");
+    });
 
     function stopTraffic(reason?: Reason) {
       for (const channel of channels) channel.stop(reason);
       for (const socket of sockets) socket.destroy();
     }
 
-    function start(route: PinnedTarget, socket?: Socket) {
+    function start(route: PinnedTarget, socket?: Socket, onReject?: (reason: Reason) => void) {
       if (closed || !session.current(scope)) throw failure("DENIED");
       const channel = forward(
         route,
@@ -269,6 +291,7 @@ export function createTunnelAdapter({
         spawn,
         () => !closed && session.current(scope),
         socket,
+        onReject,
       );
       channels.add(channel);
       const forget = () => {
@@ -287,7 +310,12 @@ export function createTunnelAdapter({
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
       try {
-        start(pinned, socket);
+        const tracked = [...postgres].find(
+          ([client]) => client.localPort === socket.remotePort,
+        )?.[1];
+        start(pinned, socket, (reason) => {
+          if (tracked) tracked.reason = reason;
+        });
       } catch {
         socket.destroy();
       }
@@ -319,8 +347,10 @@ export function createTunnelAdapter({
       if (reason) throw failure(reason);
       if (closed || !session.current(scope)) throw failure("DENIED");
       ready = true;
+      const endpoint = Object.freeze({ host, port: address.port });
+      if (destination.engine === "postgres") postgresChannels.set(endpoint, track);
       return Object.freeze({
-        endpoint: Object.freeze({ host, port: address.port }),
+        endpoint,
         get closed() {
           return closed;
         },
@@ -328,19 +358,75 @@ export function createTunnelAdapter({
       });
     }
 
+    function track(socket: Socket): PostgresChannel {
+      if (closed || !session.current(scope)) throw failure("DENIED");
+      let request: { route: ForwardRoute; packet: Buffer } | undefined;
+      let cancelling: Promise<void> | undefined;
+      const handle: PostgresChannel = {
+        arm(pid, secret) {
+          if (closed || !session.current(scope)) throw failure("DENIED");
+          if (
+            !pinned ||
+            request ||
+            cancelling ||
+            !Number.isInteger(pid) ||
+            !Number.isInteger(secret)
+          ) {
+            throw failure("TUNNEL");
+          }
+          // Capture the pinned route while authorised. Only this backend's
+          // fixed CancelRequest may use it once the scope has been revoked.
+          const { sshPath, args, alias, env } = pinned;
+          const packet = Buffer.alloc(16);
+          packet.writeInt32BE(16, 0);
+          packet.writeInt32BE(80877102, 4); // PostgreSQL CancelRequest
+          packet.writeInt32BE(pid, 8);
+          packet.writeInt32BE(secret, 12);
+          request = { route: { sshPath, args, alias, env }, packet };
+        },
+        cancel() {
+          if (!request) return cancelling ?? Promise.resolve();
+          const { route, packet } = request;
+          request = undefined;
+          const channel = forward(
+            route,
+            destination,
+            spawn,
+            () => true,
+            undefined,
+            undefined,
+            packet,
+          );
+          return (cancelling = channel.done.then(
+            () => {},
+            () => {},
+          ));
+        },
+        release() {
+          request = undefined;
+          postgres.delete(socket);
+        },
+      };
+      postgres.set(socket, handle);
+      return handle;
+    }
+
     function close() {
+      if (cleanup) return cleanup;
       closed = true;
-      return (cleanup ??= Promise.resolve().then(async () => {
-        unsubscribe();
+      unsubscribe();
+      const cancellations = [...postgres.values()].map((channel) => channel.cancel());
+      stopTraffic();
+      return (cleanup = Promise.resolve().then(async () => {
         const stopped = server.listening
           ? new Promise<void>((resolve, reject) => {
               server.close((error) => (error ? reject(error) : resolve()));
             })
           : Promise.resolve();
-        stopTraffic();
         try {
           const results = await Promise.allSettled([
             stopped,
+            ...cancellations,
             ...[...channels].map(({ done }) => done),
           ]);
           const errors = results.flatMap((result) =>

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { runExecCases } from "./break-ssh.mjs";
-import { preparePostgres, stopPostgres } from "./db.mjs";
+import { preparePostgres, runPostgresCases, stopPostgres } from "./db.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import {
@@ -64,7 +64,15 @@ export function createRuntime(root, engine, controller, signal) {
   const inspect = async (kind, ids) =>
     JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
 
-  async function test(scope, testCase, files, environment = [], nodeOptions = [], protectedMarker) {
+  async function test(
+    scope,
+    testCase,
+    files,
+    environment = [],
+    nodeOptions = [],
+    protectedMarker,
+    input,
+  ) {
     const started = performance.now();
     const report = (phase, code = "TEST") =>
       Object.assign(new Error(code), {
@@ -82,13 +90,21 @@ export function createRuntime(root, engine, controller, signal) {
           "-T",
           ...environment.flatMap((value) => ["-e", value]),
           runner,
+          ...(input === undefined
+            ? []
+            : [
+                "sh",
+                "-ec",
+                'IFS= read -r SD_DB_PASSWORD; export SD_DB_PASSWORD; exec "$@" 2>&1',
+                "sh",
+              ]),
           "node",
           ...nodeOptions,
           "--test",
           "--test-reporter=tap",
           ...files,
         ],
-        { timeout: 60_000, signal },
+        { timeout: 60_000, signal, input },
       );
     } catch (error) {
       const stdout = typeof error?.stdout === "string" ? error.stdout : "";
@@ -96,7 +112,11 @@ export function createRuntime(root, engine, controller, signal) {
       const phase = /^TAP version /m.test(stdout) ? "tap" : "exec";
       const disclosed =
         protectedMarker && (stdout.includes(protectedMarker) || stderr.includes(protectedMarker));
-      throw report(phase, disclosed ? "DISCLOSURE" : "TEST");
+      const dbDisclosure =
+        input === undefined
+          ? undefined
+          : /^ +code: '(DB_(?:REPLY|APPROVAL|AUDIT)_DISCLOSURE)'$/m.exec(stdout)?.[1];
+      throw report(phase, disclosed ? "DISCLOSURE" : (dbDisclosure ?? "TEST"));
     }
     if (protectedMarker && tap.includes(protectedMarker)) throw report("tap", "DISCLOSURE");
     const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
@@ -200,6 +220,10 @@ export function createRuntime(root, engine, controller, signal) {
       if (service === "postgres") {
         scope.postgresIp = NetworkSettings.Networks[config.networks.back.name]?.IPAddress;
         expect(isIPv4(scope.postgresIp ?? ""), "NETWORK");
+      }
+      if (service === "server-1" && config.services.postgres) {
+        scope.postgresJumpIp = NetworkSettings.Networks[config.networks.back.name]?.IPAddress;
+        expect(isIPv4(scope.postgresJumpIp ?? ""), "NETWORK");
       }
       const mounts = Mounts.filter(({ Type }) => Type !== "tmpfs");
       expect(
@@ -338,7 +362,11 @@ export function createRuntime(root, engine, controller, signal) {
           postgres ? postgresForwarding : [],
         );
         if (postgres) {
-          await preparePostgres(run, scope.postgresIp);
+          await preparePostgres(
+            run,
+            scope.postgresIp,
+            scenario === "db-postgres" ? scope.postgresJumpIp : undefined,
+          );
           return;
         }
         const config = await run.exec(runner, ["cat", configPath]);
@@ -432,6 +460,18 @@ export function createRuntime(root, engine, controller, signal) {
             sftpMarker,
           ),
         );
+      } else if (scenario === "db-postgres") {
+        await runPostgresCases({ exec: scope.exec }, scope.postgresIp, (name, password) =>
+          test(
+            scope,
+            scenario,
+            files,
+            [`SD_DB_CASE=${name}`],
+            ["--experimental-transform-types"],
+            password,
+            `${password}\n`,
+          ),
+        );
       } else if (scenario === "tunnel") {
         const flags = ["--experimental-transform-types"];
         await test(scope, scenario, files, ["SD_TUNNEL_CASE=allowed"], flags);
@@ -463,7 +503,8 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope, [scenario]) {
-      if (["ssh-trust", "ssh-exec", "sftp", "tunnel", "pipeline"].includes(scenario)) return;
+      if (["ssh-trust", "ssh-exec", "sftp", "tunnel", "pipeline", "db-postgres"].includes(scenario))
+        return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);
         return;
