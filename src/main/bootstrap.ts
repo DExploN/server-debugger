@@ -10,6 +10,7 @@ import { parseManifest } from "../contracts/plugin";
 import type { TargetRegistryReason } from "../contracts/session";
 import { isHostnameTemplate } from "../domain/action";
 import { createDbLogin } from "../host/db/credentials";
+import { postgres } from "../host/db/postgres";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { readPluginManifest } from "../host/plugins/read";
@@ -159,14 +160,14 @@ async function startDesktop() {
       ),
     audit,
   };
-  // Engine tasks supply the trusted registry and driver factories.
+  // Trusted database destinations must be provisioned separately from the SSH aliases.
   const dbTargets: readonly DbTarget[] = [];
   const connectDb =
     profile &&
     createDbLogin({
       session,
       targets: dbTargets,
-      drivers: {},
+      drivers: { postgres },
       connections: createConnections(
         session,
         createTunnelAdapter({
