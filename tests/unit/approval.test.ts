@@ -442,7 +442,11 @@ test.each([
   const { approval, plan, nextPrompt } = setup(undefined, {
     revise: (original, input) => (input === "change" ? { ...original, action: after } : undefined),
   });
-  const proposed = approval.propose({ ...plan("unused"), action: before });
+  const proposed = approval.propose({
+    ...plan("unused"),
+    action: before,
+    effect: before.kind === "sftp" ? "write" : "read",
+  });
   const first = await nextPrompt();
   expect(first.action).toEqual(before);
 

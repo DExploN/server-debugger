@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkEngine, createEngineController, readEngine } from "../tests/environment/control.mjs";
 import { createRuntime, images } from "../tests/environment/runtime.mjs";
+import { sftpCases } from "../tests/environment/sftp.mjs";
 import { scenarios } from "../tests/environment/scenarios.mjs";
 import { validateTopology } from "../tests/environment/topology.mjs";
 
@@ -99,6 +100,21 @@ export function createRun({
       report.stage = "complete";
     } catch (error) {
       report.error = signal?.aborted ? "INTERRUPTED" : safeCode(error, report.stage.toUpperCase());
+      if (
+        report.stage === "test" &&
+        ["exec", "tap"].includes(error?.testPhase) &&
+        typeof error?.testCase === "string" &&
+        (Object.hasOwn(scenarios, error.testCase) ||
+          sftpCases.some((name) => `sftp-${name}` === error?.testCase)) &&
+        Number.isSafeInteger(error?.elapsedMs) &&
+        error.elapsedMs >= 0
+      ) {
+        report.testFailure = {
+          caseId: error.testCase,
+          phase: error.testPhase,
+          elapsedMs: error.elapsedMs,
+        };
+      }
     } finally {
       if (release) {
         try {

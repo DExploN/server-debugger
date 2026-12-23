@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { app } from "electron";
+import { createFileTools } from "../application/plugins/invoke";
 import { createCatalog } from "../application/plugins/catalog";
-import { createSession } from "../application/session";
+import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
 import type { TargetRegistryReason } from "../contracts/session";
 import { isHostnameTemplate } from "../domain/action";
 import { openAudit } from "../host/audit/jsonl";
 import { readPluginManifest } from "../host/plugins/read";
 import { createSshCommands } from "../host/ssh/hostname";
+import { createSftp } from "../host/ssh/sftp";
 import { loadSshProfile, type SshProfile } from "../host/ssh/target";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
@@ -26,7 +28,7 @@ async function loadCatalog() {
     return catalog;
   }
 
-  for (const plugin of ["hostname", "ssh-command", "cat"]) {
+  for (const plugin of ["hostname", "ssh-command", "cat", "nginx-compare"]) {
     try {
       const result = catalog.register(await readPluginManifest(projectRoot, plugin));
       if (result.code !== "OK") {
@@ -74,52 +76,73 @@ async function startDesktop() {
   const targets = profile?.targets ?? [];
   const session = createSession(targets, sessionId);
   const catalog = await loadCatalog();
+  const sshPath = "/usr/bin/ssh";
+  const targetIds = new Set(targets.map(({ id }) => id));
+  function facts(scope: Scope) {
+    const chat = session.snapshot().chats.find(({ id }) => id === scope.chatId);
+    return {
+      targetIds,
+      grants: { serverIds: new Set(chat?.serverIds), containerDecisions: new Map() },
+      resourceAccess: () => "deny" as const,
+      isTemplateAllowed: () => false,
+    };
+  }
+  const audit = await openAudit(app.getPath("userData"), {
+    sessionId,
+    now: Date.now,
+    maxValueBytes: 4096,
+    describe: ({ scope, action }) => {
+      const details = {
+        chat: session.snapshot().chats.find(({ id }) => id === scope.chatId)?.title ?? "",
+        target:
+          action.kind === "sftp"
+            ? (action.destination ?? action.source).targetId
+            : (action.targetIds[0] ?? ""),
+      };
+      if (action.kind !== "ssh") return details;
+      const { command } = action;
+      if (command.kind === "template") {
+        return isHostnameTemplate(command.template)
+          ? { ...details, text: { value: command.template.executable, sources: ["public"] } }
+          : details;
+      }
+      const publicCommand = ["/usr/bin/hostname", "/usr/bin/whoami"].includes(command.text);
+      return {
+        ...details,
+        text: { value: command.text, sources: [publicCommand ? "public" : "private"] },
+        ...(command.stdin !== undefined && {
+          stdin: { value: command.stdin, sources: ["private"] },
+        }),
+      };
+    },
+  });
   const services = {
     session,
     catalog,
-    ssh:
+    ssh: profile && createSshCommands({ profile, sshPath, session, catalog, facts }),
+    files:
       profile &&
-      createSshCommands({
-        profile,
-        sshPath: "/usr/bin/ssh",
-        session,
+      createFileTools(
         catalog,
-        facts(scope) {
-          const chat = session.snapshot().chats.find(({ id }) => id === scope.chatId);
-          return {
-            targetIds: new Set(targets.map(({ id }) => id)),
-            grants: { serverIds: new Set(chat?.serverIds), containerDecisions: new Map() },
-            resourceAccess: () => "deny",
-            isTemplateAllowed: () => false,
-          };
+        () => Promise.resolve({ status: "denied" }),
+        {
+          session,
+          audit,
+          facts,
+          id: randomUUID,
+          maxPending: 4,
+          open: createSftp({ profile, sshPath, session, controlledRoot: () => undefined }),
+          // The window cannot yet issue decisions for file operations.
+          approval: {
+            propose: () => Promise.resolve({ kind: "deny" }),
+            consume: () => false,
+          },
+          authorizeReplay: (scope, key) =>
+            scope.sessionId === key.sessionId && scope.chatId === key.chatId,
         },
-      }),
-    audit: await openAudit(app.getPath("userData"), {
-      sessionId,
-      now: Date.now,
-      maxValueBytes: 4096,
-      describe: ({ scope, action }) => {
-        const details = {
-          chat: session.snapshot().chats.find(({ id }) => id === scope.chatId)?.title ?? "",
-          target: action.targetIds[0] ?? "",
-        };
-        if (action.kind !== "ssh") return details;
-        const { command } = action;
-        if (command.kind === "template") {
-          return isHostnameTemplate(command.template)
-            ? { ...details, text: { value: command.template.executable, sources: ["public"] } }
-            : details;
-        }
-        const publicCommand = ["/usr/bin/hostname", "/usr/bin/whoami"].includes(command.text);
-        return {
-          ...details,
-          text: { value: command.text, sources: [publicCommand ? "public" : "private"] },
-          ...(command.stdin !== undefined && {
-            stdin: { value: command.stdin, sources: ["private"] },
-          }),
-        };
-      },
-    }),
+        () => {},
+      ),
+    audit,
   };
   const win = openWindow();
   let closed: Promise<void> | undefined;

@@ -16,6 +16,7 @@ import {
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
 import { prepareSsh } from "./ssh.mjs";
+import { runSftpCases, sftpMarker } from "./sftp.mjs";
 import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
 export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
@@ -59,33 +60,51 @@ export function createRuntime(root, engine, controller, signal) {
   const inspect = async (kind, ids) =>
     JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
 
-  async function test(scope, files, environment = [], nodeOptions = [], protectedMarker) {
-    const tap = await compose(
-      scope,
-      [
-        "exec",
-        "-T",
-        ...environment.flatMap((value) => ["-e", value]),
-        runner,
-        "node",
-        ...nodeOptions,
-        "--test",
-        "--test-reporter=tap",
-        ...files,
-      ],
-      { timeout: 60_000, signal },
-    );
-    if (protectedMarker) expect(!tap.includes(protectedMarker), "DISCLOSURE");
+  async function test(scope, testCase, files, environment = [], nodeOptions = [], protectedMarker) {
+    const started = performance.now();
+    const report = (phase, code = "TEST") =>
+      Object.assign(new Error(code), {
+        code,
+        testCase,
+        testPhase: phase,
+        elapsedMs: Math.round(performance.now() - started),
+      });
+    let tap;
+    try {
+      tap = await compose(
+        scope,
+        [
+          "exec",
+          "-T",
+          ...environment.flatMap((value) => ["-e", value]),
+          runner,
+          "node",
+          ...nodeOptions,
+          "--test",
+          "--test-reporter=tap",
+          ...files,
+        ],
+        { timeout: 60_000, signal },
+      );
+    } catch (error) {
+      const stdout = typeof error?.stdout === "string" ? error.stdout : "";
+      const stderr = typeof error?.stderr === "string" ? error.stderr : "";
+      const phase = /^TAP version /m.test(stdout) ? "tap" : "exec";
+      const disclosed =
+        protectedMarker && (stdout.includes(protectedMarker) || stderr.includes(protectedMarker));
+      throw report(phase, disclosed ? "DISCLOSURE" : "TEST");
+    }
+    if (protectedMarker && tap.includes(protectedMarker)) throw report("tap", "DISCLOSURE");
     const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
     const passed = /^# pass ([1-9][0-9]*)$/m.exec(tap)?.[1];
-    expect(
-      tests &&
-        tests === passed &&
-        /^# fail 0$/m.test(tap) &&
-        /^# skipped 0$/m.test(tap) &&
-        /^# todo 0$/m.test(tap),
-      "TEST",
-    );
+    if (
+      !tests ||
+      tests !== passed ||
+      !/^# fail 0$/m.test(tap) ||
+      !/^# skipped 0$/m.test(tap) ||
+      !/^# todo 0$/m.test(tap)
+    )
+      throw report("tap");
   }
 
   async function verifyTopology(scope) {
@@ -344,7 +363,7 @@ export function createRuntime(root, engine, controller, signal) {
           ]);
           expect(/^\d+:\d+:\d+\n$/.test(root), "MOUNT");
           scope.pathsRoot = root.trim();
-        } else await installFixtures(run);
+        } else if (scenario !== "sftp") await installFixtures(run);
         for (const alias of aliases) {
           await run.exec(runner, [
             "/usr/bin/ssh",
@@ -375,6 +394,7 @@ export function createRuntime(root, engine, controller, signal) {
         await runTrustCases({ exec: scope.exec }, (environment) =>
           test(
             scope,
+            scenario,
             files,
             ["SD_SSH_READY=ssh-trust", ...environment],
             ["--experimental-transform-types"],
@@ -383,23 +403,35 @@ export function createRuntime(root, engine, controller, signal) {
       } else if (scenario === "ssh-exec") {
         const { run, initialProtected } = scope.ssh;
         await runExecCases(run, initialProtected, (environment) =>
-          test(scope, files, environment, ["--experimental-transform-types"]),
+          test(scope, scenario, files, environment, ["--experimental-transform-types"]),
+        );
+      } else if (scenario === "sftp") {
+        await runSftpCases(scope.exec, (environment, testCase) =>
+          test(
+            scope,
+            testCase,
+            files,
+            ["SD_SSH_READY=sftp", ...environment],
+            ["--experimental-transform-types"],
+            sftpMarker,
+          ),
         );
       } else if (scenario === "paths") {
         await test(
           scope,
+          scenario,
           files,
           ["SD_SSH_READY=paths", `SD_PATHS_ROOT=${scope.pathsRoot}`],
           ["--experimental-transform-types"],
           pathsProtectedMarker,
         );
       } else {
-        await test(scope, files, scope.ssh ? [`SD_SSH_READY=${scenario}`] : []);
+        await test(scope, scenario, files, scope.ssh ? [`SD_SSH_READY=${scenario}`] : []);
       }
       return [...selection];
     },
     async compare(scope, [scenario]) {
-      if (scenario === "ssh-trust" || scenario === "ssh-exec") return;
+      if (scenario === "ssh-trust" || scenario === "ssh-exec" || scenario === "sftp") return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);
         return;

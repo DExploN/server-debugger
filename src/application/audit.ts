@@ -50,7 +50,11 @@ export function snapshotInput(input: unknown): unknown {
 
 function conflictKeys({ action, effect }: Plan, store: AuditStore): Intent["resourceKeys"] {
   const resources = action.resources.filter(
-    (item) => effect === "read" || item.kind === "database" || item.access === "write",
+    (item) =>
+      effect === "read" ||
+      action.kind === "sftp" ||
+      item.kind === "database" ||
+      item.access === "write",
   );
   if (effect === "unknown" || (effect === "write" && !resources.length)) return null;
   return [
@@ -125,7 +129,10 @@ export function createAudit(options: AuditOptions, store: AuditStore): Audit {
       if (failed) throw auditIoError();
       const { sessionId: session, chatId } = plan.scope;
       const { kind, targetIds } = plan.action;
-      const serverId = targetIds[0];
+      const serverId =
+        plan.action.kind === "sftp"
+          ? (plan.action.destination ?? plan.action.source).targetId
+          : targetIds[0];
       if (session !== options.sessionId || !serverId || kind === "chain" || kind === "compare") {
         throw new Error("Invalid audit scope or action");
       }

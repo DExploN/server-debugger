@@ -24,7 +24,7 @@ export interface ToolSpec extends ToolSummary {
   readonly version: string;
   readonly sdkVersion: string;
   readonly input: Readonly<Record<string, InputField>>;
-  readonly capabilities: readonly "ssh"[];
+  readonly capabilities: readonly ("ssh" | "sftp")[];
   readonly templates: readonly SshTemplate[];
   readonly result: {
     readonly type: "text" | "json";
@@ -218,8 +218,8 @@ export function parseManifest(raw: unknown): ToolSpec {
   }
 
   const input = parseInput(raw.input);
-  const capabilities = list<"ssh">(raw.capabilities, 1, "capabilities", (capability) => {
-    if (capability !== "ssh") invalid("capabilities");
+  const capabilities = list<"ssh" | "sftp">(raw.capabilities, 1, "capabilities", (capability) => {
+    if (capability !== "ssh" && capability !== "sftp") invalid("capabilities");
     return capability;
   });
   const templates = list(raw.templates, 16, "templates", (item) => parseTemplate(item, input, id));
@@ -255,9 +255,21 @@ export function parseManifest(raw: unknown): ToolSpec {
     }
     throw new ManifestError("UNSUPPORTED", "TypeScript plugins are unavailable");
   }
-  if (id === "ssh-command") {
+  if (id === "nginx-compare") {
+    if (templates.length !== 0 || !capabilities.includes("sftp")) invalid("capabilities");
+    if (result.type !== "json" || streams.length !== 0) invalid("result");
+    const fields = ["from_server_id", "from_path", "to_server_id", "to_path"] as const;
+    if (
+      fields.some((name) => {
+        const field = input[name];
+        return field?.type !== "string" || !field.required || field.minLength < 1;
+      }) ||
+      !hasFields(input, ...fields)
+    )
+      invalid("input");
+  } else if (id === "ssh-command") {
     if (templates.length !== 0) invalid("templates");
-    if (capabilities.length !== 1) invalid("capabilities");
+    if (!capabilities.includes("ssh")) invalid("capabilities");
     if (result.type !== "text") invalid("result");
     const { target, command, stdin } = input;
     const validShape =

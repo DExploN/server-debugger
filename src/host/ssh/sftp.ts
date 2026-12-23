@@ -1,0 +1,418 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { posix } from "node:path";
+import type { FileAccess, FileRef, FileTransfer } from "../../application/files";
+import type { Outcome } from "../../application/audit-types";
+import type { Scope } from "../../application/session";
+import { permits } from "../../domain/resource";
+import { resolveResource, resourceFingerprint } from "./resource";
+import { createTargetResolver, type PinnedTarget } from "./target";
+
+export const maxFileBytes = 128 * 1024;
+const chunkSize = 32 * 1024;
+const renameExtension = "posix-rename@openssh.com";
+const statusPacket = 101;
+const eof = 1;
+const permissionDenied = 3;
+
+const u32 = (value: number) => {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(value);
+  return bytes;
+};
+
+const offset = (value: number) => Buffer.concat([u32(0), u32(value)]);
+const field = (value: string | Buffer) => {
+  const bytes = typeof value === "string" ? Buffer.from(value) : value;
+  return Buffer.concat([u32(bytes.length), bytes]);
+};
+
+class Rejected extends Error {
+  constructor(readonly status: number) {
+    super("SFTP request refused");
+  }
+}
+
+class FileLimit extends Error {}
+
+function stringAt(packet: Buffer, at: number) {
+  const start = at + 4;
+  const end = start + packet.readUInt32BE(at);
+  if (end > packet.length) throw new Error("Invalid SFTP string");
+  return packet.subarray(start, end);
+}
+
+async function withSftp<T>(
+  target: PinnedTarget,
+  signal: Scope["signal"],
+  run: (client: Awaited<ReturnType<typeof createSftpProtocol>>) => Promise<T>,
+  onStart?: () => void,
+): Promise<T> {
+  if (signal.revoked) throw new Error("SFTP scope revoked");
+  const child = spawn(
+    target.sshPath,
+    [...target.args, "-o", "ClearAllForwardings=yes", "-s", "--", target.alias, "sftp"],
+    { shell: false, env: target.env, stdio: ["pipe", "pipe", "ignore"] },
+  );
+  if (onStart) child.once("spawn", onStart);
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const stop = () => {
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.kill("SIGKILL");
+  };
+  child.on("error", stop);
+  child.stdin.on("error", stop);
+  const timer = setTimeout(stop, 30_000);
+  const unsubscribe = signal.subscribe(stop);
+  try {
+    return await run(await createSftpProtocol(child.stdin, child.stdout));
+  } finally {
+    clearTimeout(timer);
+    unsubscribe();
+    stop();
+    await closed;
+  }
+}
+
+export async function createSftpProtocol(
+  input: NodeJS.WritableStream,
+  output: AsyncIterable<Buffer>,
+) {
+  const stream = output[Symbol.asyncIterator]();
+  let tail = Buffer.alloc(0);
+  let nextId = 0;
+
+  async function receive(size: number) {
+    const bytes = Buffer.alloc(size);
+    for (let at = 0; at < size;) {
+      if (tail.length === 0) {
+        const chunk = await stream.next();
+        if (chunk.done) throw new Error("SFTP connection closed");
+        tail = Buffer.from(chunk.value);
+      }
+      const count = tail.copy(bytes, at, 0, size - at);
+      tail = tail.subarray(count);
+      at += count;
+    }
+    return bytes;
+  }
+
+  async function exchange(type: number, ...parts: Buffer[]) {
+    const body = Buffer.concat([Buffer.from([type]), ...parts]);
+    await new Promise<void>((resolve, reject) => {
+      input.write(Buffer.concat([u32(body.length), body]), (error?: Error | null) =>
+        error ? reject(error) : resolve(),
+      );
+    });
+    const length = (await receive(4)).readUInt32BE();
+    if (length < 5 || length > chunkSize + 4096) throw new Error("Invalid SFTP packet size");
+    return receive(length);
+  }
+
+  const version = await exchange(1, u32(3));
+  if (version[0] !== 2 || version.readUInt32BE(1) !== 3) throw new Error("SFTP version 3 required");
+  let canRename = false;
+  for (let at = 5; at < version.length;) {
+    const name = stringAt(version, at);
+    const value = stringAt(version, at + 4 + name.length);
+    at += 8 + name.length + value.length;
+    canRename ||= name.toString() === renameExtension && value.toString() === "1";
+  }
+
+  async function request(expected: number, type: number, ...parts: Buffer[]) {
+    const id = ++nextId;
+    const reply = await exchange(type, u32(id), ...parts);
+    if (reply.readUInt32BE(1) !== id) throw new Error("Invalid SFTP response ID");
+    if (reply[0] === statusPacket) {
+      const status = reply.readUInt32BE(5);
+      if (status !== 0) throw new Rejected(status);
+    }
+    if (reply[0] !== expected) throw new Error("Unexpected SFTP response");
+    return reply;
+  }
+
+  const status = (type: number, ...parts: Buffer[]) => request(statusPacket, type, ...parts);
+  const open = async (path: string, flags: number, ...attributes: Buffer[]) =>
+    field(stringAt(await request(102, 3, field(path), u32(flags), ...attributes), 5));
+
+  async function read(path: string, current: () => boolean, sent?: () => void) {
+    if (!current()) return undefined;
+    const handle = await open(path, 1, u32(0));
+    const chunks: Buffer[] = [];
+    let length = 0;
+    try {
+      for (;;) {
+        if (!current()) return undefined;
+        const limit = Math.min(chunkSize, maxFileBytes - length + 1);
+        try {
+          sent?.();
+          const bytes = stringAt(await request(103, 5, handle, offset(length), u32(limit)), 5);
+          if (!bytes.length || bytes.length > limit) throw new Error("Invalid SFTP data length");
+          length += bytes.length;
+          if (length > maxFileBytes) throw new FileLimit();
+          chunks.push(bytes);
+        } catch (error) {
+          if (error instanceof Rejected && error.status === eof) break;
+          throw error;
+        }
+      }
+    } finally {
+      await status(4, handle);
+    }
+    return current() ? Buffer.concat(chunks, length) : undefined;
+  }
+
+  return {
+    read,
+    canRename,
+    async checkWritable(path: string) {
+      const handle = await open(path, 2, u32(0));
+      await status(4, handle);
+    },
+    async create(path: string) {
+      // WRITE | CREAT | EXCL, with a private permissions attribute.
+      return open(path, 2 | 8 | 32, u32(4), u32(0o600));
+    },
+    close: (handle: Buffer) => status(4, handle),
+    async write(handle: Buffer, bytes: Uint8Array, admit: () => boolean) {
+      try {
+        for (let at = 0; at < bytes.length; at += chunkSize) {
+          if (!admit()) return false;
+          await status(
+            6,
+            handle,
+            offset(at),
+            field(Buffer.from(bytes.subarray(at, at + chunkSize))),
+          );
+        }
+        return true;
+      } finally {
+        await status(4, handle);
+      }
+    },
+    remove: (path: string) => status(13, field(path)),
+    rename: (from: string, to: string) =>
+      status(200, field(renameExtension), field(from), field(to)),
+  };
+}
+
+function failure(error: unknown): Outcome {
+  if (error instanceof Rejected && error.status === permissionDenied)
+    return { status: "error", reason: "PERMISSION" };
+  if (error instanceof FileLimit) return { status: "error", truncated: true };
+  return { status: "error" };
+}
+
+export async function replaceSftpFile(
+  client: Pick<
+    Awaited<ReturnType<typeof createSftpProtocol>>,
+    "checkWritable" | "create" | "close" | "write" | "read" | "rename" | "remove"
+  >,
+  temporary: string,
+  destination: string,
+  operation: { bytes: Uint8Array; current(): boolean },
+  recheck: () => Promise<boolean>,
+): Promise<Outcome> {
+  let created = false;
+  let sentBytes = false;
+  let creating = false;
+  let renaming = false;
+  let result: Outcome;
+  try {
+    if (!(await recheck()) || !operation.current()) return { status: "notSent" };
+    await client.checkWritable(destination);
+    if (!operation.current()) return { status: "notSent" };
+    creating = true;
+    const handle = await client.create(temporary);
+    created = true;
+    if (!operation.current()) {
+      await client.close(handle);
+      result = { status: "notSent" };
+    } else {
+      const complete = await client.write(handle, operation.bytes, () => {
+        if (!operation.current()) return false;
+        sentBytes = true;
+        return true;
+      });
+      if (!complete || !operation.current()) {
+        result = sentBytes ? { status: "partial" } : { status: "notSent" };
+      } else {
+        const staged = await client.read(temporary, () => operation.current());
+        if (staged && !staged.equals(operation.bytes))
+          throw new Error("SFTP staging verification failed");
+        if (!staged || !(await recheck()) || !operation.current()) {
+          result = sentBytes ? { status: "partial" } : { status: "notSent" };
+        } else {
+          renaming = true;
+          await client.rename(temporary, destination);
+          return { status: "ok" };
+        }
+      }
+    }
+  } catch (error) {
+    if (renaming && !(error instanceof Rejected)) {
+      result = { status: "unknown", reason: "STATUS_LOST" };
+    } else if (!renaming && (sentBytes || (creating && !created && !(error instanceof Rejected)))) {
+      result = { status: "partial" };
+    } else {
+      result = failure(error);
+    }
+  }
+  if (created) {
+    try {
+      await client.remove(temporary);
+    } catch {
+      if (result.status !== "unknown") result = { status: "partial" };
+    }
+  }
+  return result;
+}
+
+export function sftpAdmission(
+  roots: readonly (readonly [string, string])[],
+  controlledRoot: (serverId: string) => string | undefined,
+  current: () => boolean,
+): () => boolean {
+  return () => current() && roots.every(([id, root]) => controlledRoot(id) === root);
+}
+
+export async function transferSftpRead(
+  read: (sent: () => void) => Promise<Buffer | undefined>,
+  operation: { current(): boolean; receive(bytes: Uint8Array): void },
+): Promise<Outcome> {
+  let sent = false;
+  const bytes = await read(() => {
+    sent = true;
+  });
+  if (!bytes || !operation.current()) return { status: sent ? "partial" : "notSent" };
+  operation.receive(bytes);
+  return { status: "ok" };
+}
+
+/** The trusted host may attest a dedicated directory, its stable ancestry and sole-writer access.
+ * Standard desktop composition supplies no such directories.
+ */
+export function createSftp(
+  options: Parameters<typeof createTargetResolver>[0] & {
+    controlledRoot(serverId: string): string | undefined;
+    readonly onSftpStart?: () => void;
+  },
+): FileAccess {
+  const resolveTarget = createTargetResolver(options);
+  return async (scope, refs) => {
+    const targets = new Map<string, PinnedTarget>();
+    const entries = new Map<string, { target: PinnedTarget; root: string }>();
+    const release = async () => {
+      await Promise.all([...targets.values()].map((target) => target.release()));
+    };
+    const key = ({ serverId, path }: FileRef) => JSON.stringify([serverId, path]);
+    const fingerprints: string[] = [];
+    try {
+      for (const ref of refs) {
+        const root = options.controlledRoot(ref.serverId);
+        if (
+          !root ||
+          posix.dirname(ref.path) !== root ||
+          posix.basename(ref.path).startsWith(".sd-")
+        )
+          throw new Error("No controlled SFTP directory");
+        let target = targets.get(ref.serverId);
+        if (!target) {
+          target = await resolveTarget(scope, ref.serverId);
+          targets.set(ref.serverId, target);
+        }
+        const proof = await resolveResource(target, ref.path, "read", {
+          signal: scope.signal,
+          boundary: {
+            targetId: target.id,
+            namespace: { kind: "host", id: target.id },
+            root,
+            exclusions: [],
+          },
+        });
+        const identity = resourceFingerprint(proof);
+        if (!identity || !permits(proof, "read")) throw new Error("Unproven SFTP file");
+        entries.set(key(ref), { root, target });
+        fingerprints.push(JSON.stringify([target.fingerprint, root, identity]));
+      }
+      const roots = [...entries.values()].map(({ target, root }) => [target.id, root] as const);
+      const entry = (ref: FileRef) => {
+        const prepared = entries.get(key(ref));
+        if (!prepared) throw new Error("Unprepared SFTP file");
+        return prepared;
+      };
+      const transfer: FileTransfer = async (plan, operation) => {
+        if (plan.scope !== scope || plan.action.kind !== "sftp" || scope.signal.revoked)
+          return { status: "notSent" };
+        const { source, destination } = plan.action;
+        const current = sftpAdmission(
+          roots,
+          (id) => options.controlledRoot(id),
+          () => !scope.signal.revoked && operation.current(),
+        );
+        try {
+          if (!current()) return { status: "notSent" };
+          if (operation.kind === "read" && !destination && plan.effect === "read") {
+            const { target } = entry({ serverId: source.targetId, path: source.path });
+            return await transferSftpRead(
+              (sent) =>
+                withSftp(
+                  target,
+                  scope.signal,
+                  (client) => client.read(source.path, current, sent),
+                  options.onSftpStart,
+                ),
+              { current, receive: (bytes) => operation.receive(bytes) },
+            );
+          }
+          if (
+            operation.kind !== "replace" ||
+            !destination ||
+            plan.effect !== "write" ||
+            operation.bytes.length > maxFileBytes
+          )
+            return { status: "notSent" };
+          const { target, root } = entry({
+            serverId: destination.targetId,
+            path: destination.path,
+          });
+          const { target: origin } = entry({ serverId: source.targetId, path: source.path });
+          return withSftp(
+            target,
+            scope.signal,
+            async (client): Promise<Outcome> => {
+              if (!client.canRename || !current()) return { status: "notSent" };
+              const temporary = posix.join(root, `.sd-${randomUUID()}`);
+              const recheck = async () => {
+                const from = await withSftp(
+                  origin,
+                  scope.signal,
+                  (reader) => reader.read(source.path, current),
+                  options.onSftpStart,
+                );
+                if (!from || !current()) return false;
+                const to = await client.read(destination.path, current);
+                return to !== undefined && current() && operation.matches(from, to);
+              };
+              return replaceSftpFile(
+                client,
+                temporary,
+                destination.path,
+                { bytes: operation.bytes, current },
+                recheck,
+              );
+            },
+            options.onSftpStart,
+          ).catch(failure);
+        } catch (error) {
+          return failure(error);
+        }
+      };
+      return { fingerprint: JSON.stringify(fingerprints), transfer, release };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  };
+}

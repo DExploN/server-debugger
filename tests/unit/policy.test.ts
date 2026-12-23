@@ -304,6 +304,21 @@ test("template approval is independent", async () => {
     );
     expect(evaluate(plan(select), facts)).toBe("confirm");
     expect(evaluate(plan(restart, "write"), facts)).toBe("confirm");
+    const download = {
+      kind: "sftp",
+      source,
+      targetIds: [stage.id],
+      resources: [source],
+    } as const satisfies Action;
+    const upload = {
+      ...download,
+      destination,
+      resources: [source, destination],
+    } satisfies Action;
+    expect(evaluate(plan(download), facts)).toBe("confirm");
+    expect(evaluate(plan(download, "write"), facts)).toBe("deny");
+    expect(evaluate(plan(upload), facts)).toBe("deny");
+    expect(evaluate(plan(upload, "write"), facts)).toBe("confirm");
 
     const restored = await openTemplateGrants(grantsFile);
     const restoredFacts = {

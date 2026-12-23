@@ -1,0 +1,17 @@
+{
+  "id": "nginx-compare",
+  "name": "Compare nginx configurations",
+  "description": "Compare two files and show the operator the direction of a possible replacement",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "from_server_id": { "type": "string", "required": true, "minLength": 1, "maxLength": 128 },
+    "from_path": { "type": "string", "required": true, "minLength": 1, "maxLength": 4096 },
+    "to_server_id": { "type": "string", "required": true, "minLength": 1, "maxLength": 128 },
+    "to_path": { "type": "string", "required": true, "minLength": 1, "maxLength": 4096 }
+  },
+  "capabilities": ["sftp"],
+  "templates": [],
+  "result": { "type": "json", "maxBytes": 1024 },
+  "streams": []
+}

@@ -95,7 +95,8 @@ function fakeRun(root, options = {}) {
       },
       async waitReady() {},
       async verifyInitial() {},
-      async runTests(_scope, selection) {
+      async runTests(scope, selection) {
+        if (options.testFailure) return options.testFailure(scope, selection);
         if (options.interrupt) abort.abort();
         return options.skip ? [] : [...selection];
       },
@@ -184,6 +185,27 @@ await test("fail closed and preserve both failures", { timeout: 5000 }, async (t
       extraMount ? ["config", "MOUNT", 1] : ["complete", null, 0],
     );
     assert.deepEqual(prepared.calls.mutations, extraMount ? [] : ["create", "cleanup"]);
+  }
+
+  for (const [stdout, stderr, phase, code] of [
+    ["", "PRIVATE_DIAGNOSTICS", "exec", "TEST"],
+    ["TAP version 13", "PRIVATE_DIAGNOSTICS", "tap", "TEST"],
+    ["TAP version 13\nt15-protected-marker", "", "tap", "DISCLOSURE"],
+    ["", "t15-protected-marker", "exec", "DISCLOSURE"],
+  ]) {
+    const runtime = createRuntime(root, localEngine, {
+      async docker() {
+        throw Object.assign(new Error("PRIVATE_DIAGNOSTICS"), { stdout, stderr });
+      },
+    });
+    const failure = await fakeRun(root, {
+      testFailure: (scope) => runtime.runTests(scope, ["paths"]),
+    }).run(selection);
+    assert.equal(failure.error, code);
+    assert.equal(failure.testFailure.caseId, "paths");
+    assert.equal(failure.testFailure.phase, phase);
+    assert.ok(Number.isSafeInteger(failure.testFailure.elapsedMs));
+    assert.ok(!/PRIVATE_DIAGNOSTICS|t15-protected-marker/.test(JSON.stringify(failure)));
   }
 
   const failing = fakeRun(root, { assertionFailure: true, cleanupFailure: true });

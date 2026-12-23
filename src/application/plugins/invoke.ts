@@ -2,9 +2,10 @@ import type { ToolCall, ToolSpec } from "../../contracts/plugin";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
 import { publicValue } from "../audit-fields";
+import { createFiles, type DiffView, type FileRef } from "../files";
 import type { ActionReply, ActionRequest, DeliveredOutput, ExecutionPorts } from "../ports";
 import type { Scope, Target } from "../session";
-import { catId, sshCommandId } from "./catalog";
+import { catId, compareId, sshCommandId } from "./catalog";
 import type { createCatalog } from "./catalog";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe">;
@@ -41,6 +42,26 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
   const tool = catalog.describe(scope, id);
   if (!tool) return { status: "denied", code: "UNAVAILABLE" } as const;
   if (revision !== tool.revision) return { status: "denied", code: "STALE" } as const;
+
+  if (tool.id === compareId) {
+    if (
+      !hasFields(args, "from_server_id", "from_path", "to_server_id", "to_path") ||
+      !validString(args.from_server_id, tool.input.from_server_id) ||
+      !validString(args.from_path, tool.input.from_path) ||
+      !validString(args.to_server_id, tool.input.to_server_id) ||
+      !validString(args.to_path, tool.input.to_path) ||
+      !args.from_path.startsWith("/") ||
+      !args.to_path.startsWith("/")
+    )
+      return { status: "denied", code: "INVALID" } as const;
+    return {
+      tool,
+      pair: [
+        { serverId: args.from_server_id, path: args.from_path },
+        { serverId: args.to_server_id, path: args.to_path },
+      ],
+    } as const;
+  }
 
   if (tool.id === sshCommandId) {
     const withStdin = hasFields(args, "target", "command", "stdin");
@@ -127,10 +148,25 @@ function limitOutput(output: DeliveredOutput, tool: ToolSpec): DeliveredOutput {
 export function createToolInvoker(
   catalog: Catalog,
   execute: (scope: Scope, request: ActionRequest) => Promise<ActionReply>,
+  files?: {
+    compare(
+      scope: Scope,
+      pair: readonly [FileRef, FileRef],
+      request: ActionRequest,
+    ): Promise<ActionReply>;
+  },
 ) {
   return async (scope: Scope, call: ToolCall): Promise<ActionReply> => {
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if ("code" in checked) return checked;
+    if ("pair" in checked) {
+      if (!files) return { status: "denied", code: "UNAVAILABLE" };
+      return files.compare(scope, checked.pair, {
+        key: { ...call.key, actionId },
+        utilityVersion: checked.tool.version,
+        input: JSON.stringify([checked.tool.id, call.revision, checked.pair]),
+      });
+    }
     const { tool, args } = checked;
     const reply = await execute(scope, {
       key: { ...call.key, actionId },
@@ -141,6 +177,22 @@ export function createToolInvoker(
 
     const { output, result: _result, ...status } = reply;
     return output ? { ...status, output: limitOutput(output, tool) } : status;
+  };
+}
+
+export function createFileTools(
+  catalog: Catalog,
+  execute: Parameters<typeof createToolInvoker>[1],
+  ports: Parameters<typeof createFiles>[0],
+  publish: (scope: Scope, view: DiffView) => void,
+) {
+  const files = createFiles(ports);
+  return {
+    ...files,
+    invoke: createToolInvoker(catalog, execute, {
+      compare: (scope, pair, request) =>
+        files.invokeCompare(scope, pair, request, (view) => publish(scope, view)),
+    }),
   };
 }
 
@@ -167,7 +219,7 @@ export function createToolPreparation(
       request.input.revision,
       request.input.args,
     );
-    if ("code" in checked || checked.tool.version !== request.utilityVersion) {
+    if ("code" in checked || "pair" in checked || checked.tool.version !== request.utilityVersion) {
       throw new TypeError("Unavailable tool action");
     }
     const { tool, alias } = checked;

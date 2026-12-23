@@ -4,6 +4,7 @@ import type { Scope } from "../session";
 
 export const sshCommandId = "ssh-command";
 export const catId = "cat";
+export const compareId = "nginx-compare";
 
 type PublishedTool = ToolSpec & { readonly revision: string };
 
@@ -24,7 +25,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
 
         const [template] = spec.templates;
         const supported =
-          spec.id === sshCommandId
+          spec.id === sshCommandId || spec.id === compareId
             ? spec.templates.length === 0
             : template &&
               spec.templates.length === 1 &&
