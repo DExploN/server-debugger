@@ -4,6 +4,7 @@ import type { Facts } from "../../domain/policy";
 import { publicValue } from "../audit-fields";
 import type { ActionReply, ActionRequest, DeliveredOutput, ExecutionPorts } from "../ports";
 import type { Scope, Target } from "../session";
+import { sshCommandId } from "./catalog";
 import type { createCatalog } from "./catalog";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe">;
@@ -22,28 +23,66 @@ function hasFields<K extends string>(value: unknown, ...keys: K[]): value is Rec
   );
 }
 
+function validString(
+  value: unknown,
+  field: ToolSpec["input"][string] | undefined,
+): value is string {
+  return (
+    field?.type === "string" &&
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    !value.includes("\0") &&
+    value.length >= field.minLength &&
+    value.length <= field.maxLength
+  );
+}
+
 function validate(catalog: Catalog, scope: Scope, id: string, revision: string, args: unknown) {
   const tool = catalog.describe(scope, id);
   if (!tool) return { status: "denied", code: "UNAVAILABLE" } as const;
   if (revision !== tool.revision) return { status: "denied", code: "STALE" } as const;
 
+  if (tool.id === sshCommandId) {
+    const withStdin = hasFields(args, "target", "command", "stdin");
+    if (
+      (!withStdin && !hasFields(args, "target", "command")) ||
+      !validString(args.target, tool.input.target) ||
+      !validString(args.command, tool.input.command)
+    ) {
+      return { status: "denied", code: "INVALID" } as const;
+    }
+    const { target, command } = args;
+    let stdin: string | undefined;
+    if (withStdin) {
+      const field = tool.input.stdin;
+      if (
+        field?.type !== "string" ||
+        typeof args.stdin !== "string" ||
+        args.stdin.length > field.maxLength ||
+        args.stdin.includes("\0") ||
+        utf8Size(args.stdin) > field.maxLength
+      ) {
+        return { status: "denied", code: "INVALID" } as const;
+      }
+      stdin = args.stdin;
+    }
+    const payload = stdin === undefined ? {} : { stdin };
+    return {
+      tool,
+      alias: target,
+      args: { target, command, ...payload },
+      command: { kind: "text", text: command, ...payload },
+    } as const;
+  }
+
   const [template] = tool.templates;
   if (!template) return { status: "denied", code: "UNAVAILABLE" } as const;
-  const field = tool.input[template.target];
   const alias = hasFields(args, template.target) ? args[template.target] : undefined;
-  // The catalog only publishes one required string field, used to resolve the logical target.
-  if (
-    field?.type !== "string" ||
-    typeof alias !== "string" ||
-    alias.trim().length === 0 ||
-    alias.includes("\0") ||
-    alias.length < field.minLength ||
-    alias.length > field.maxLength
-  ) {
+  if (!validString(alias, tool.input[template.target])) {
     return { status: "denied", code: "INVALID" } as const;
   }
 
-  return { tool, template, alias };
+  return { tool, alias, args: { [template.target]: alias }, template } as const;
 }
 
 function limitOutput(output: DeliveredOutput, tool: ToolSpec): DeliveredOutput {
@@ -79,11 +118,11 @@ export function createToolInvoker(
   return async (scope: Scope, call: ToolCall): Promise<ActionReply> => {
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if ("code" in checked) return checked;
-    const { tool, template, alias } = checked;
+    const { tool, args } = checked;
     const reply = await execute(scope, {
       key: { ...call.key, actionId },
       utilityVersion: tool.version,
-      input: { toolId: tool.id, revision: tool.revision, args: { [template.target]: alias } },
+      input: { toolId: tool.id, revision: tool.revision, args },
     });
     if (reply.status === "denied") return reply;
 
@@ -118,31 +157,35 @@ export function createToolPreparation(
     if ("code" in checked || checked.tool.version !== request.utilityVersion) {
       throw new TypeError("Unavailable tool action");
     }
-    const { tool, template, alias } = checked;
+    const { tool, alias } = checked;
     const target = ports.resolveTarget(alias);
+    if ("command" in checked && !target) throw new TypeError("Unavailable tool target");
     return {
       facts: ports.facts(scope),
       plan: {
         scope,
         callId: request.key.callId,
         utilityVersion: tool.version,
-        effect: "read",
-        delivery: "agent",
+        effect: "command" in checked ? "unknown" : "read",
+        delivery: "command" in checked ? "private" : "agent",
         action: {
           kind: "ssh",
           targetIds: target ? [target.id] : [],
           resources: [],
-          command: {
-            kind: "template",
-            template: {
-              utilityId: tool.id,
-              executable: template.executable,
-              args: template.args,
-              description: tool.description,
-              effect: "read",
-            },
-            parameters: {},
-          },
+          command:
+            "command" in checked
+              ? checked.command
+              : {
+                  kind: "template",
+                  template: {
+                    utilityId: tool.id,
+                    executable: checked.template.executable,
+                    args: checked.template.args,
+                    description: tool.description,
+                    effect: "read",
+                  },
+                  parameters: {},
+                },
         },
       },
     };

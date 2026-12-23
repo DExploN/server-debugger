@@ -37,6 +37,7 @@ export type ActionReply =
   | {
       readonly status: Outcome["status"];
       readonly code?: "AUDIT_IO";
+      readonly reason?: NonNullable<Outcome["reason"]>;
       readonly output?: DeliveredOutput;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;
@@ -54,8 +55,8 @@ type CompletedOutcome = Extract<Outcome, { status: "ok" | "error" | "partial" | 
 
 export type DeliveredOutput = Pick<
   CompletedOutcome,
-  "status" | "stdout" | "stderr" | "errorText" | "code"
-> & { readonly truncated?: true };
+  "status" | "stdout" | "stderr" | "errorText" | "code" | "truncated"
+>;
 
 export interface Executor {
   /** Hands off synchronously or throws before handoff. The promise reports the outcome. */

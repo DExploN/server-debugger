@@ -70,12 +70,14 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
   ];
   if (services.includes("server-2")) args.push("--profile", "two");
   args.push("config", "--no-env-resolution", "--format", "json");
+  const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
+  if (selection.includes("ssh-exec")) overrides["server-1"] = { init: true };
 
   return JSON.parse(
     execFileSync("docker", args, {
       cwd,
       env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/nonexistent" },
-      input: JSON.stringify({ services: { "test-runner": { volumes: workspaceMounts(cwd) } } }),
+      input: JSON.stringify({ services: overrides }),
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 30_000,
@@ -208,6 +210,7 @@ export function validateTopology(config, selection, root = process.cwd()) {
           ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
           : {}),
         ...(service === "server-2" ? { profiles: ["two"] } : {}),
+        ...(service === "server-1" && selection.includes("ssh-exec") ? { init: true } : {}),
       }),
       "CONFIG",
       `unexpected service options for ${service}`,

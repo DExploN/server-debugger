@@ -3,4 +3,5 @@ export const scenarios = {
   "ready-one": { nodes: 1, tests: ["tests/integration/ssh-ready.test.ts"] },
   "ready-two": { nodes: 2, tests: ["tests/integration/ssh-ready.test.ts"] },
   "ssh-trust": { nodes: 1, tests: ["tests/integration/ssh-trust.test.ts"] },
+  "ssh-exec": { nodes: 1, tests: ["tests/integration/ssh-exec.test.ts"] },
 };

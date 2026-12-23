@@ -86,7 +86,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       isTemplateAllowed: () => true,
     });
     const approval = createApproval({
-      current: session.current,
+      current: (scope) => session.current(scope),
       binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
       evaluate: (plan) => evaluate(plan, facts()),
       revise: () => undefined,

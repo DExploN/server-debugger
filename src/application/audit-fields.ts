@@ -101,6 +101,6 @@ export const safeOutcome: SafeOutcome = (intent, outcome, options) => {
     ...(error !== undefined && { error }),
     ...(code !== undefined && Number.isSafeInteger(code) && { code }),
     ...(rowCount !== undefined && { rowCount }),
-    truncated: fields.truncated,
+    truncated: outcome.truncated === true || fields.truncated,
   };
 };

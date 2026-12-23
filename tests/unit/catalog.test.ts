@@ -293,6 +293,85 @@ test("catalog is not authority", async ({ profile }) => {
   }
 });
 
+test("ssh-command validates input and warns before running approved text", async ({ profile }) => {
+  const { a, session, executor, audit, approval, catalog, invokeTool, publish } =
+    await openCatalogFixture(profile);
+  try {
+    const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+    const raw = await readPluginManifest(projectRoot, "ssh-command");
+    expect(catalog.register(raw)).toMatchObject({ code: "OK" });
+    const tool = catalog.describe(a, "ssh-command");
+    if (!tool) throw new Error("SSH Command was not published");
+    expect(tool).toMatchObject({
+      capabilities: ["ssh"],
+      templates: [],
+      streams: ["stdout", "stderr"],
+      result: { type: "text", maxBytes: 131072 },
+    });
+    expect(tool.input).toEqual({
+      target: { type: "string", required: true, minLength: 1, maxLength: 128 },
+      command: { type: "string", required: true, minLength: 1, maxLength: 65536 },
+      stdin: { type: "string", required: false, minLength: 0, maxLength: 65536 },
+    });
+
+    const args = {
+      target: prod.alias,
+      command: "  /usr/bin/hostname  ",
+      stdin: "approved input\n",
+    };
+    for (const [name, invalid] of Object.entries({
+      "target-id": { targetId: prod.id, command: args.command },
+      text: { target: prod.alias, text: args.command },
+      "command-type": { ...args, command: [args.command] },
+      effect: { ...args, effect: "read" },
+      delivery: { ...args, delivery: "private" },
+      "stdin-type": { ...args, stdin: 7 },
+      "stdin-nul": { ...args, stdin: "\0" },
+      "stdin-byte-limit": { ...args, stdin: "😀".repeat(16_385) },
+    })) {
+      expect(await invokeTool(a, call(a, tool.id, tool.revision, name, invalid))).toEqual({
+        status: "denied",
+        code: "INVALID",
+      });
+    }
+    expect(publish).not.toHaveBeenCalled();
+    expect(executor.starts).toHaveLength(0);
+    expect(await audit.entries({})).toEqual([]);
+
+    const consent = Promise.withResolvers<ApprovalPrompt>();
+    publish.mockImplementationOnce(consent.resolve);
+    const result = invokeTool(a, call(a, tool.id, tool.revision, "approved-text", args));
+    const prompt = await Promise.race([consent.promise, result.then(() => undefined)]);
+    if (!prompt) throw new Error("SSH Command completed without asking for consent");
+    const action = {
+      kind: "ssh",
+      targetIds: [prod.id],
+      resources: [],
+      command: { kind: "text", text: args.command },
+    };
+    expect(prompt).toMatchObject({
+      action,
+      text: args.command,
+      effect: "unknown",
+      delivery: "private",
+      warning: expect.stringMatching(/\S/),
+    });
+    expect(executor.starts).toHaveLength(0);
+    approval.decide(prompt.id, { kind: "allow" });
+    expect(await result).toMatchObject({ status: "ok" });
+    expect(executor.starts).toEqual([
+      expect.objectContaining({
+        action: { ...action, command: { ...action.command, stdin: args.stdin } },
+        effect: "unknown",
+        delivery: "private",
+      }),
+    ]);
+    expect(publish).toHaveBeenCalledTimes(1);
+  } finally {
+    await session.close();
+  }
+});
+
 for (const { streams, output } of [
   { streams: ["stdout"], output: { stdout: { value: "é", sources: ["public"] }, truncated: true } },
   { streams: ["stderr"], output: { stderr: { value: "é界", sources: ["public"] } } },

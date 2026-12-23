@@ -24,7 +24,7 @@ type TemplateArgument =
   | { readonly type: "path"; readonly parameter: string };
 
 type Command =
-  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "text"; readonly text: string; readonly stdin?: string }
   | {
       readonly kind: "template";
       readonly template: {

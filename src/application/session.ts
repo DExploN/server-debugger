@@ -42,7 +42,7 @@ export interface Session {
   setServers(id: ChatId, ids: readonly string[]): void;
   scope(id: ChatId): Scope;
   current(scope: Scope): boolean;
-  own(scope: Scope, release: Release): void;
+  own(scope: Scope, release: Release): () => void;
   requestContainer(scope: Scope, serverId: string, containerId: string): Promise<boolean>;
   decideContainer(requestId: string, allow: boolean): void;
   snapshot(): SessionSnapshot;
@@ -328,10 +328,13 @@ export function createSession(
     },
     own(scope, release) {
       const owner = scopes.get(scope);
-      if (!owner || owner.state.registered.has(release)) return;
+      if (!owner || owner.state.registered.has(release)) return () => {};
       owner.state.registered.add(release);
       if (owner.state.revoked) releaseResource(owner.chat, release);
       else owner.state.resources.add(release);
+      return () => {
+        owner.state.resources.delete(release);
+      };
     },
     requestContainer: requests.requestContainer,
     decideContainer: requests.decideContainer,

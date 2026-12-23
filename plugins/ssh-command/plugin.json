@@ -1,0 +1,31 @@
+{
+  "id": "ssh-command",
+  "name": "SSH Command",
+  "description": "Run a command on the selected server after one-time approval",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "command": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 65536
+    },
+    "stdin": {
+      "type": "string",
+      "required": false,
+      "minLength": 0,
+      "maxLength": 65536
+    }
+  },
+  "capabilities": ["ssh"],
+  "templates": [],
+  "result": { "type": "text", "maxBytes": 131072 },
+  "streams": ["stdout", "stderr"]
+}

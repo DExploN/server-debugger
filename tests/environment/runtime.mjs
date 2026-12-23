@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { runExecCases } from "./break-ssh.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import { checkEvidence, installFixtures } from "./observe.mjs";
@@ -358,13 +359,18 @@ export function createRuntime(root, engine, controller, signal) {
             ["--experimental-transform-types"],
           ),
         );
+      } else if (scenario === "ssh-exec") {
+        const { run, initialProtected } = scope.ssh;
+        await runExecCases(run, initialProtected, (environment) =>
+          test(scope, files, environment, ["--experimental-transform-types"]),
+        );
       } else {
         await test(scope, files, scope.ssh ? [`SD_SSH_READY=${scenario}`] : []);
       }
       return [...selection];
     },
     async compare(scope, [scenario]) {
-      if (scenario === "ssh-trust") return;
+      if (scenario === "ssh-trust" || scenario === "ssh-exec") return;
       if (scope.ssh) {
         const { run, initialProtected } = scope.ssh;
         await checkEvidence(run, initialProtected);

@@ -9,9 +9,11 @@ interface ClassifiedText {
 }
 
 export type Outcome =
-  | { readonly status: "notSent" }
+  | { readonly status: "notSent"; readonly reason?: "SPAWN" | "CANCELLED" | "PERMISSION" }
   | {
       readonly status: AuditEntry["status"];
+      readonly reason?: "TIMEOUT" | "CANCELLED" | "STATUS_LOST" | "PERMISSION";
+      readonly truncated?: true;
       readonly stdout?: ClassifiedText;
       readonly stderr?: ClassifiedText;
       /** Raw executor failure. Only classified errorText is eligible for the audit entry. */

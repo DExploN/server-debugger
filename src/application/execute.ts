@@ -244,14 +244,16 @@ export function createExecution(ports: ExecutionPorts) {
         };
 
     function deliver(outcome: Outcome): ActionReply {
-      const { status } = outcome;
-      if (!current() || status === "notSent" || status === "unknown") return { status };
+      const { status, reason } = outcome;
+      if (!current()) return { status };
+      const reply = { status, ...(reason !== undefined && { reason }) };
+      if (status === "notSent" || status === "unknown") return reply;
       if (outcome.table !== undefined) {
         const id = results.save(scope, outcome.table, plan.delivery);
         const result = results.read(scope, id, { kind: "agent" });
-        return result.kind === "denied" || result.kind === "page" ? { status } : { status, result };
+        return result.kind === "denied" || result.kind === "page" ? reply : { ...reply, result };
       }
-      if (plan.delivery !== "agent") return { status };
+      if (plan.delivery !== "agent") return reply;
 
       const stdout = publicText(outcome.stdout);
       const stderr = publicText(outcome.stderr);
@@ -262,12 +264,15 @@ export function createExecution(ports: ExecutionPorts) {
         ...(stdout && { stdout: stdout.text }),
         ...(stderr && { stderr: stderr.text }),
         ...(errorText && { errorText: errorText.text }),
-        ...((stdout?.truncated || stderr?.truncated || errorText?.truncated) && {
+        ...((outcome.truncated ||
+          stdout?.truncated ||
+          stderr?.truncated ||
+          errorText?.truncated) && {
           truncated: true as const,
         }),
         ...(code !== undefined && { code }),
       };
-      return Object.keys(fields).length ? { status, output: { status, ...fields } } : { status };
+      return Object.keys(fields).length ? { ...reply, output: { status, ...fields } } : reply;
     }
 
     async function dispatch(candidate: ActionRequest): Promise<ActionReply> {
@@ -276,6 +281,20 @@ export function createExecution(ports: ExecutionPorts) {
         const unresolved = await audit.unresolved();
         if (!ownsPlan(plan) || !permitsMutation(plan, unresolved)) return denied;
       }
+      if (plan.action.kind !== "ssh") return dispatchApproved(candidate);
+
+      // SSH final preparation can acquire resources before it returns an executor.
+      const finished = Promise.withResolvers<void>();
+      const unregister = session.own(scope, () => finished.promise);
+      try {
+        return await dispatchApproved(candidate);
+      } finally {
+        unregister();
+        finished.resolve();
+      }
+    }
+
+    async function dispatchApproved(candidate: ActionRequest): Promise<ActionReply> {
       const intent = await audit.prepare(plan, identity);
       let outcome: Outcome = notSent;
       let reply: ActionReply = denied;
@@ -311,6 +330,12 @@ export function createExecution(ports: ExecutionPorts) {
                       case "partial":
                       case "notSent":
                         return value;
+                      case "unknown":
+                        return {
+                          ...unknown,
+                          ...(value.reason !== undefined && { reason: value.reason }),
+                          ...(value.truncated === true && { truncated: true as const }),
+                        };
                       default:
                         return unknown;
                     }

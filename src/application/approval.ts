@@ -158,7 +158,10 @@ function describeFile<Access extends "read" | "write">({
 function describeCommand(
   command: Extract<Action, { kind: "ssh" }>["command"],
 ): Extract<ApprovalAction, { kind: "ssh" }>["command"] {
-  if (command.kind === "text") return { kind: "text", text: command.text };
+  if (command.kind === "text") {
+    const { kind, text, stdin } = command;
+    return { kind, text, ...(stdin !== undefined && { stdin }) };
+  }
   const { utilityId, executable, description, effect } = command.template;
   const parameters: Record<string, string | number> = Object.create(null);
   const args = command.template.args.map((arg) => {

@@ -236,7 +236,28 @@ export function parseManifest(raw: unknown): ToolSpec {
     }
     throw new ManifestError("UNSUPPORTED", "TypeScript plugins are unavailable");
   }
-  if (templates.length === 0) invalid("templates");
+  if (id === "ssh-command") {
+    if (templates.length !== 0) invalid("templates");
+    if (capabilities.length !== 1) invalid("capabilities");
+    if (result.type !== "text") invalid("result");
+    const { target, command, stdin } = input;
+    const validShape =
+      hasFields(input, "target", "command") || hasFields(input, "target", "command", "stdin");
+    if (
+      !validShape ||
+      target?.type !== "string" ||
+      !target.required ||
+      target.minLength < 1 ||
+      command?.type !== "string" ||
+      !command.required ||
+      command.minLength < 1 ||
+      (stdin !== undefined && (stdin.type !== "string" || stdin.required || stdin.minLength !== 0))
+    ) {
+      invalid("input");
+    }
+  } else if (templates.length === 0) {
+    invalid("templates");
+  }
 
   return {
     id,

@@ -585,11 +585,15 @@ test("public output truncates at the configured UTF-8 byte limit", async ({ prof
   const extra = await audit.prepare(plan(a, "extra"));
   audit.sent(extra);
   await audit.finish(extra, { status: "ok", stdout: publicText("💡💡x") });
+  const clipped = await audit.prepare(plan(a, "already-clipped"));
+  audit.sent(clipped);
+  await audit.finish(clipped, { status: "ok", stdout: publicText("ok"), truncated: true });
 
   expect(await readFile(file(a, prod.id), "utf8")).not.toContain("💡💡x");
   expect(await (await open()).entries({})).toMatchObject([
     { seq: 1, stdout: "💡💡", truncated: false },
     { seq: 2, stdout: "💡💡", truncated: true },
+    { seq: 3, stdout: "ok", truncated: true },
   ]);
 });
 

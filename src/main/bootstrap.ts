@@ -3,56 +3,62 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { app } from "electron";
 import { createCatalog } from "../application/plugins/catalog";
-import type { Target } from "../application/session";
 import { createSession } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
 import type { TargetRegistryReason } from "../contracts/session";
+import { isHostnameTemplate } from "../domain/action";
 import { openAudit } from "../host/audit/jsonl";
 import { readPluginManifest } from "../host/plugins/read";
-import { loadSshProfile } from "../host/ssh/target";
+import { createSshCommands } from "../host/ssh/hostname";
+import { loadSshProfile, type SshProfile } from "../host/ssh/target";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 
 async function loadCatalog() {
   const catalog = createCatalog(parseManifest);
-  try {
-    // The launchers run from the checkout even when the main bundle is outside it.
-    const projectRoot = process.cwd();
-    const launcher = await lstat(join(projectRoot, "scripts", "start-isolated.mjs"));
-    if (!launcher.isFile()) {
-      console.warn("Hostname plugin unavailable: expected the application project root");
-      return catalog;
-    }
+  // The launchers run from the checkout even when the main bundle is outside it.
+  const projectRoot = process.cwd();
+  const launcher = await lstat(join(projectRoot, "scripts", "start-isolated.mjs")).catch(
+    () => undefined,
+  );
+  if (!launcher?.isFile()) {
+    console.warn("SSH plugins unavailable: expected the application project root");
+    return catalog;
+  }
 
-    const result = catalog.register(await readPluginManifest(projectRoot, "hostname"));
-    if (result.code !== "OK") {
-      // Allow only fixed parser messages through the startup log.
+  for (const plugin of ["hostname", "ssh-command"]) {
+    try {
+      const result = catalog.register(await readPluginManifest(projectRoot, plugin));
+      if (result.code !== "OK") {
+        // Allow only fixed parser messages through the startup log.
+        const reason =
+          result.code === "UNSUPPORTED" &&
+          (result.message === "Unsupported plugin SDK version" ||
+            result.message === "TypeScript plugins are unavailable")
+            ? result.message
+            : result.code;
+        console.warn(`Plugin ${plugin} unavailable: ${reason}`);
+      }
+    } catch (error) {
+      // Parser and filesystem errors may include manifest text or local paths.
       const reason =
-        result.code === "UNSUPPORTED" &&
-        (result.message === "Unsupported plugin SDK version" ||
-          result.message === "TypeScript plugins are unavailable")
-          ? result.message
-          : result.code;
-      console.warn(`Hostname plugin unavailable: ${reason}`);
+        error instanceof SyntaxError ? "invalid manifest JSON" : "manifest unavailable";
+      console.warn(`Plugin ${plugin} unavailable: ${reason}`);
     }
-  } catch (error) {
-    // Parser and filesystem errors may include manifest text or local paths.
-    const reason = error instanceof SyntaxError ? "invalid manifest JSON" : "manifest unavailable";
-    console.warn(`Hostname plugin unavailable: ${reason}`);
   }
   return catalog;
 }
 
 async function loadTargetRegistry(directory: string): Promise<{
-  targets: readonly Target[];
+  profile?: SshProfile;
   reason?: TargetRegistryReason;
 }> {
   try {
-    const { targets } = await loadSshProfile(directory);
-    return targets.length ? { targets } : { targets, reason: "empty-list" };
+    const profile = await loadSshProfile(directory);
+    return profile.targets.length ? { profile } : { reason: "empty-list" };
   } catch (error) {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
-    return { targets: [], reason: missing ? "missing-profile-files" : "invalid-profile" };
+    return { reason: missing ? "missing-profile-files" : "invalid-profile" };
   }
 }
 
@@ -64,19 +70,55 @@ async function startDesktop() {
   }
   await app.whenReady();
   const sessionId = randomUUID();
-  const { targets, reason } = await loadTargetRegistry(app.getPath("userData"));
+  const { profile, reason } = await loadTargetRegistry(app.getPath("userData"));
+  const targets = profile?.targets ?? [];
   const session = createSession(targets, sessionId);
+  const catalog = await loadCatalog();
   const services = {
     session,
-    catalog: await loadCatalog(),
+    catalog,
+    ssh:
+      profile &&
+      createSshCommands({
+        profile,
+        sshPath: "/usr/bin/ssh",
+        session,
+        catalog,
+        facts(scope) {
+          const chat = session.snapshot().chats.find(({ id }) => id === scope.chatId);
+          return {
+            targetIds: new Set(targets.map(({ id }) => id)),
+            grants: { serverIds: new Set(chat?.serverIds), containerDecisions: new Map() },
+            resourceAccess: () => "deny",
+            isTemplateAllowed: () => false,
+          };
+        },
+      }),
     audit: await openAudit(app.getPath("userData"), {
       sessionId,
       now: Date.now,
       maxValueBytes: 4096,
-      describe: ({ scope, action }) => ({
-        chat: session.snapshot().chats.find(({ id }) => id === scope.chatId)?.title ?? "",
-        target: action.targetIds[0] ?? "",
-      }),
+      describe: ({ scope, action }) => {
+        const details = {
+          chat: session.snapshot().chats.find(({ id }) => id === scope.chatId)?.title ?? "",
+          target: action.targetIds[0] ?? "",
+        };
+        if (action.kind !== "ssh") return details;
+        const { command } = action;
+        if (command.kind === "template") {
+          return isHostnameTemplate(command.template)
+            ? { ...details, text: { value: command.template.executable, sources: ["public"] } }
+            : details;
+        }
+        const publicCommand = ["/usr/bin/hostname", "/usr/bin/whoami"].includes(command.text);
+        return {
+          ...details,
+          text: { value: command.text, sources: [publicCommand ? "public" : "private"] },
+          ...(command.stdin !== undefined && {
+            stdin: { value: command.stdin, sources: ["private"] },
+          }),
+        };
+      },
     }),
   };
   const win = openWindow();

@@ -113,7 +113,7 @@ function fixture(
     };
     return { plan, facts };
   }
-  const prepareAction = vi.fn(async (scope: Scope, action: ActionRequest) =>
+  const prepareAction = vi.fn<ExecutionPorts["prepareAction"]>(async (scope, action) =>
     prepareCopy(scope, action),
   );
   const firstPrompt = Promise.withResolvers<ApprovalPrompt>();
@@ -696,6 +696,108 @@ test("two execution services sharing an audit serialize overlapping writes", asy
     await run.session.close();
   }
 });
+
+test.for(["final preparation", "audit finish"] as const)(
+  "SSH session close waits for %s and records the outcome",
+  async (phase, { profile }) => {
+    const journal = await openJournal(profile, "ssh-lifetime");
+    const prepareGate = gate();
+    const releaseGate = gate();
+    const finishGate = gate();
+    const finish = vi.fn<Audit["finish"]>(async (intent, outcome) => {
+      await finishGate.wait();
+      await journal.finish(intent, outcome);
+    });
+    const fallback = vi.fn(async (_plan: Plan) => output);
+    const run = fixture("ssh-lifetime", { ...journal, finish }, { start: fallback });
+    const call = request(run.a);
+    const { plan, facts } = run.prepareCopy(run.a, call);
+    const command: Plan = {
+      ...plan,
+      action: {
+        kind: "ssh",
+        targetIds: [prod.id],
+        resources: [],
+        command: { kind: "text", text: "uptime" },
+      },
+      effect: "unknown",
+    };
+    const local = {
+      start: vi.fn(async (_plan: Plan) => output),
+      release: vi.fn(() => releaseGate.wait()),
+    };
+    run.prepareAction.mockImplementation(async (_scope, _action, final) => {
+      if (!final) return { plan: command, facts };
+      await prepareGate.wait();
+      return { plan: command, facts, local };
+    });
+
+    const pending = run.execute(run.a, call);
+    const duplicate = run.execute(run.a, call);
+    try {
+      await beforeDeadline(run.allow(), "SSH approval");
+      await beforeDeadline(prepareGate.entered, "final SSH preparation");
+      expect(run.prepareAction.mock.calls).toEqual([
+        [run.a, call],
+        [run.a, call, true],
+      ]);
+
+      if (phase === "audit finish") {
+        prepareGate.release();
+        await beforeDeadline(releaseGate.entered, "SSH release");
+        releaseGate.release();
+        await beforeDeadline(finishGate.entered, "SSH audit finish");
+      }
+
+      const closed = vi.fn();
+      const closing = run.session.close().then(closed);
+      await nextTurn();
+      expect(closed).not.toHaveBeenCalled();
+
+      if (phase === "final preparation") {
+        prepareGate.release();
+        await beforeDeadline(releaseGate.entered, "late SSH release");
+        await nextTurn();
+        expect(closed).not.toHaveBeenCalled();
+        expect(finish).not.toHaveBeenCalled();
+        releaseGate.release();
+        await beforeDeadline(finishGate.entered, "SSH cancellation audit finish");
+        await nextTurn();
+        expect(closed).not.toHaveBeenCalled();
+      }
+
+      const status = phase === "final preparation" ? "notSent" : "ok";
+      expect(finish).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({ status }),
+      );
+      const [intent] = finish.mock.calls[0]!;
+      const before = await openJournal(profile, "ssh-lifetime");
+      expect(await before.lookup(intent.key)).toMatchObject({ kind: "intent" });
+      finishGate.release();
+      await beforeDeadline(closing, "SSH session close");
+
+      const after = await openJournal(profile, "ssh-lifetime");
+      expect(await after.lookup(intent.key)).toMatchObject({ kind: "final", status });
+      expect(await after.unresolved()).toEqual([]);
+      expect(await beforeDeadline(Promise.all([pending, duplicate]), "SSH replies")).toEqual([
+        { status: "denied" },
+        { status: "denied" },
+      ]);
+      expect(local.release).toHaveBeenCalledTimes(1);
+      expect(local.start).toHaveBeenCalledTimes(phase === "final preparation" ? 0 : 1);
+      expect(fallback).not.toHaveBeenCalled();
+    } finally {
+      prepareGate.release();
+      releaseGate.release();
+      finishGate.release();
+      await beforeDeadline(
+        Promise.all([pending, duplicate, run.session.close()]),
+        "SSH test cleanup",
+      );
+    }
+  },
+);
 
 test("a lost effect remains unknown and blocks another write after reopening", async ({
   profile,

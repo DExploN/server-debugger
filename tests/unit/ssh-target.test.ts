@@ -64,7 +64,7 @@ async function fixture(directory: string, config: string) {
   const shown = Promise.withResolvers<ApprovalPrompt>();
   const publish = vi.fn(shown.resolve);
   const approval = createApproval({
-    current: session.current,
+    current: (scope) => session.current(scope),
     binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
     evaluate: (plan) => evaluate(plan, facts()),
     revise: () => undefined,

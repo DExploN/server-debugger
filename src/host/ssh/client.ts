@@ -7,22 +7,26 @@ import {
 import { constants, readSync } from "node:fs";
 import { mkdtemp, open, rm, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import type { Scope } from "../../application/session";
 import type { PinnedTarget } from "./target";
 
 type Spawn = (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+type StopReason = "TIMEOUT" | "CANCELLED" | "STATUS_LOST";
 
 export type SshResult =
-  | { status: "exited"; code: number; stdout: string; stderr: string }
+  | { status: "exited"; code: number; stdout: string; stderr: string; truncated: boolean }
   | { status: "refused"; code: "HOST_KEY" | "AUTH" }
-  | { status: "notStarted" }
-  | { status: "unknown" };
+  | { status: "notStarted"; code: "SPAWN" | "PERMISSION" }
+  | { status: "unknown"; reason: StopReason };
 
 const timeoutMs = 30_000;
+const maxInput = 64 * 1024;
 const maxOutput = 128 * 1024;
 const maxDiagnostics = 16 * 1024;
 const exec = promisify(execFile);
+const statusLost = { status: "unknown", reason: "STATUS_LOST" } as const;
 const changedKeyWarning = (target: PinnedTarget) => [
   "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
   "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
@@ -66,9 +70,17 @@ export async function prepareSshDiagnostics(): Promise<FileHandle> {
   }
 }
 
+function spawnFailure(error: unknown) {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  return {
+    status: "notStarted",
+    code: code === "EACCES" || code === "EPERM" ? "PERMISSION" : "SPAWN",
+  } as const;
+}
+
 function refusal(diagnostics: Buffer, target: PinnedTarget): SshResult {
   const lines = diagnostics.toString("utf8").split(/\r?\n/);
-  if (lines.pop() !== "") return { status: "unknown" };
+  if (lines.pop() !== "") return statusLost;
   const first = lines[0];
   const last = lines.at(-1);
   const warning = changedKeyWarning(target);
@@ -96,22 +108,29 @@ function refusal(diagnostics: Buffer, target: PinnedTarget): SshResult {
   ) {
     return { status: "refused", code: "AUTH" };
   }
-  return { status: "unknown" };
+  return statusLost;
 }
 
-/** Start a fixed host-owned command. The caller holds target until the promise settles. */
+/** Start a host-authorized command with optional approved input. Keep target pinned until settled. */
 export function openSsh(
   target: PinnedTarget,
   command: string,
   diagnostics: FileHandle,
   spawn: Spawn = spawnProcess,
   cancellation?: Scope["signal"],
+  stdin?: string,
 ): Promise<SshResult> {
+  if (
+    cancellation?.revoked ||
+    !isAbsolute(target.sshPath) ||
+    diagnostics.fd < 0 ||
+    (stdin !== undefined && (typeof stdin !== "string" || Buffer.byteLength(stdin) > maxInput))
+  ) {
+    diagnostics.close().catch(() => {});
+    throw new Error("Invalid SSH launch");
+  }
   let child: ChildProcess;
   try {
-    if (cancellation?.revoked || !isAbsolute(target.sshPath) || diagnostics.fd < 0) {
-      throw new Error("Invalid SSH launch");
-    }
     // OpenSSH reopens the unlinked FIFO through procfs. Remote stderr stays on its own pipe.
     child = spawn(
       target.sshPath,
@@ -130,28 +149,28 @@ export function openSsh(
       {
         shell: false,
         env: target.env,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       },
     );
   } catch (error) {
-    diagnostics.close().catch(() => {});
-    throw error;
+    return diagnostics.close().then(() => spawnFailure(error));
   }
 
   let unsubscribe: (() => void) | undefined;
   return new Promise<SshResult>((resolve) => {
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
     const log = Buffer.alloc(maxDiagnostics + 1);
     let logBytes = 0;
     let outputBytes = 0;
-    let interrupted = false;
-    let spawnFailed = false;
+    let remainingTextBytes = maxOutput;
+    let sawStdout = false;
+    let exited = false;
+    let interrupted: StopReason | undefined;
+    let failedLaunch: ReturnType<typeof spawnFailure> | undefined;
 
-    function interrupt() {
+    function interrupt(reason: StopReason = "STATUS_LOST") {
       if (interrupted) return;
-      interrupted = true;
-      child.kill("SIGKILL");
+      interrupted = reason;
+      if (!exited) child.kill("SIGKILL");
     }
 
     function readDiagnostics() {
@@ -167,41 +186,90 @@ export function openSsh(
       }
     }
 
-    function collect(chunks: Buffer[], chunk: Buffer) {
-      if (interrupted) return;
-      outputBytes += chunk.length;
-      if (outputBytes > maxOutput) interrupt();
-      else chunks.push(chunk);
+    function capture() {
+      const decoder = new StringDecoder("utf8");
+      let text = "";
+      let truncated = false;
+      return {
+        collect: (chunk: Buffer) => {
+          if (interrupted) return;
+          const retained = Math.min(chunk.length, maxOutput - outputBytes);
+          outputBytes += retained;
+          if (retained > 0) text += decoder.write(chunk.subarray(0, retained));
+          truncated ||= retained < chunk.length;
+        },
+        get truncated() {
+          return truncated;
+        },
+        finish() {
+          // The decoder may be holding the start of a character at the byte limit.
+          if (!truncated) text += decoder.end();
+          // Replacement characters for malformed input can expand the decoded output.
+          if (Buffer.byteLength(text) > remainingTextBytes) {
+            text = new StringDecoder("utf8").write(
+              Buffer.from(text).subarray(0, remainingTextBytes),
+            );
+            truncated = true;
+          }
+          remainingTextBytes -= Buffer.byteLength(text);
+          return text;
+        },
+      };
     }
 
-    const timer = setTimeout(interrupt, timeoutMs);
+    const stdout = capture();
+    const stderr = capture();
+    const timer = setTimeout(() => interrupt("TIMEOUT"), timeoutMs);
     const poll = setInterval(readDiagnostics, 25);
-    child.stdout?.on("data", (chunk: Buffer) => collect(stdout, chunk)).on("error", interrupt);
-    child.stderr?.on("data", (chunk: Buffer) => collect(stderr, chunk)).on("error", interrupt);
-    child.on("error", () => {
-      spawnFailed = child.pid === undefined;
+    function onExit() {
+      exited = true;
+      clearTimeout(timer);
+    }
+
+    child.once("exit", onExit);
+    child.stdout
+      ?.on("data", (chunk: Buffer) => {
+        sawStdout ||= chunk.length > 0;
+        stdout.collect(chunk);
+      })
+      .on("error", () => interrupt());
+    child.stderr?.on("data", stderr.collect).on("error", () => interrupt());
+    child.on("error", (error) => {
+      if (child.pid === undefined) failedLaunch ??= spawnFailure(error);
       interrupt();
     });
     child.once("close", (code, signal) => {
+      child.off("exit", onExit);
       clearInterval(poll);
       clearTimeout(timer);
       readDiagnostics();
-      if (spawnFailed) resolve({ status: "notStarted" });
-      else if (interrupted || signal || code === null) resolve({ status: "unknown" });
-      else if (code === 255) {
-        resolve(
-          stdout.length === 0 ? refusal(log.subarray(0, logBytes), target) : { status: "unknown" },
-        );
+      if (failedLaunch) resolve(failedLaunch);
+      else if (interrupted || signal || code === null) {
+        resolve(interrupted ? { status: "unknown", reason: interrupted } : statusLost);
+      } else if (code === 255) {
+        resolve(sawStdout ? statusLost : refusal(log.subarray(0, logBytes), target));
       } else {
         resolve({
           status: "exited",
           code,
-          stdout: Buffer.concat(stdout).toString("utf8"),
-          stderr: Buffer.concat(stderr).toString("utf8"),
+          stdout: stdout.finish(),
+          stderr: stderr.finish(),
+          truncated: stdout.truncated || stderr.truncated,
         });
       }
     });
-    unsubscribe = cancellation?.subscribe(interrupt);
+    unsubscribe = cancellation?.subscribe(() => {
+      if (!exited) interrupt("CANCELLED");
+    });
+    if (stdin !== undefined && !interrupted) {
+      if (!child.stdin) interrupt();
+      else {
+        child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EPIPE") interrupt();
+        });
+        child.stdin.end(stdin, "utf8");
+      }
+    }
   }).finally(() => {
     unsubscribe?.();
     return diagnostics.close();
