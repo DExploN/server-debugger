@@ -27,6 +27,10 @@ export type AuditEntry = AuditEntryFields &
         readonly args?: string;
         readonly stdin?: string;
         readonly code?: number;
+        readonly container?: {
+          readonly id: string;
+          readonly operation: "logs" | "restart";
+        };
       }
     | {
         readonly type: "SFTP";

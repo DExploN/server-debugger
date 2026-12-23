@@ -6,15 +6,15 @@ import { PassThrough } from "node:stream";
 import { expect, test as base, vi } from "vitest";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
-import { createCatalog } from "../../src/application/plugins/catalog";
+import { createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
 import { createToolInvoker } from "../../src/application/plugins/invoke";
 import { createSession } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
-import { createSshHostname } from "../../src/host/ssh/hostname";
-import { loadSshProfile } from "../../src/host/ssh/target";
+import { createSshCommands, createSshHostname } from "../../src/host/ssh/hostname";
+import { createTargetResolver, loadSshProfile } from "../../src/host/ssh/target";
 
 const target = { id: "server-1", alias: "test-prod" };
 const test = base.extend<{ directory: string }>({
@@ -148,6 +148,9 @@ updatehostkeys false
         revision: registered.tool.revision,
         args: { target: alias },
       }),
+    profile,
+    facts,
+    catalog,
     approval,
     shown: shown.promise,
     publish,
@@ -366,5 +369,69 @@ test("rejects an executable directive in a nested Include before ssh -G", async 
     await ssh.expectNoExecution();
   } finally {
     await ssh.session.close();
+  }
+});
+
+test("free-form SSH does not offer an override for a denied container ID", async ({
+  directory,
+}) => {
+  const run = await fixture(directory, "Host test-prod\n");
+  try {
+    const scope = run.session.scope(run.chat);
+    const { id, alias } = target;
+    const containerId = "1".repeat(64);
+    const ports = {
+      profile: run.profile,
+      sshPath: "/usr/bin/true",
+      session: run.session,
+      catalog: run.catalog,
+      facts: run.facts,
+      readConfig: run.readConfig,
+      spawn: run.spawnWork,
+    };
+    const pinned = await createTargetResolver(ports)(scope, id);
+    const fingerprint = pinned.nodeFingerprint ?? pinned.fingerprint;
+    await pinned.release();
+    const binding = run.session.bindContainerRoute(scope, id, fingerprint);
+    if (!binding) throw new Error("Missing binding");
+    const deny = run.session.requestContainer(scope, id, containerId, undefined, binding);
+    const request = run.session.snapshot().chats[0]?.containerRequests[0];
+    if (!request) throw new Error("Missing request");
+    run.session.decideContainer(request.requestId, false);
+    expect(await deny).toBe(false);
+
+    const manifest: unknown = JSON.parse(
+      await readFile(new URL("../../plugins/ssh-command/plugin.json", import.meta.url), "utf8"),
+    );
+    const tool = run.catalog.register(manifest);
+    if (tool.code !== "OK" || !tool.tool.revision) throw new Error("Missing shell tool");
+    const execution = createExecution({
+      ...createSshCommands(ports),
+      session: run.session,
+      audit: run.audit,
+      approval: run.approval,
+      maxPending: 1,
+      authorizeReplay: () => true,
+    });
+    const invokeTool = createToolInvoker(run.catalog, execution);
+    expect(
+      await invokeTool(scope, {
+        toolId: sshCommandId,
+        revision: tool.tool.revision,
+        key: {
+          profileId: "fixture",
+          sessionId: scope.sessionId,
+          chatId: scope.chatId,
+          dialogId: "test",
+          turnId: "1",
+          callId: "text",
+        },
+        args: { target: alias, command: `/usr/bin/docker container logs -- "${containerId}"` },
+      }),
+    ).toMatchObject({ status: "denied" });
+    expect(run.publish).not.toHaveBeenCalled();
+    await run.expectNoExecution();
+  } finally {
+    await run.session.close();
   }
 });

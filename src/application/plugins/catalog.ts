@@ -1,6 +1,7 @@
 import type { ToolSpec, ToolSummary } from "../../contracts/plugin";
 import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
+import { isNginxLogsTemplate, nginxLogsId } from "../../domain/container";
 import type { Scope } from "../session";
 
 export const sshCommandId = "ssh-command";
@@ -25,6 +26,14 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         }
 
         const [template] = spec.templates;
+        const isNginxLogs =
+          template?.target === "target" &&
+          isNginxLogsTemplate(template) &&
+          Object.keys(spec.input).length === 2 &&
+          spec.input.target?.type === "string" &&
+          spec.input.target.required &&
+          spec.input.container?.type === "string" &&
+          spec.input.container.required;
         const supported =
           spec.id === sshCommandId || spec.id === compareId
             ? spec.templates.length === 0
@@ -35,7 +44,9 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
                 ? isCatTemplate(template)
                 : spec.id === "grep" || spec.id === "tail"
                   ? pipelineInput(spec, spec.id) !== undefined
-                  : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
+                  : spec.id === nginxLogsId
+                    ? isNginxLogs
+                    : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
         if (!supported) {
           return { code: "UNSUPPORTED", message: "Unsupported declarative tool" } as const;
         }

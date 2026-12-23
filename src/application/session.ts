@@ -17,10 +17,17 @@ export interface Scope {
   };
 }
 
+interface ContainerRequestDetails {
+  readonly containerName: string;
+  readonly reason: string;
+}
+
 interface ContainerRequest {
   readonly requestId: string;
   readonly serverId: string;
   readonly containerId: string;
+  readonly containerName?: string;
+  readonly reason?: string;
 }
 
 interface SessionSnapshot {
@@ -34,6 +41,11 @@ interface SessionSnapshot {
   }[];
 }
 
+export interface ContainerRouteBinding {
+  readonly fingerprint: string;
+  readonly generation: number;
+}
+
 type Listener = () => void;
 type Release = () => Promise<void>;
 
@@ -43,7 +55,23 @@ export interface Session {
   scope(id: ChatId): Scope;
   current(scope: Scope): boolean;
   own(scope: Scope, release: Release): () => void;
-  requestContainer(scope: Scope, serverId: string, containerId: string): Promise<boolean>;
+  bindContainerRoute(
+    scope: Scope,
+    serverId: string,
+    fingerprint: string,
+  ): ContainerRouteBinding | undefined;
+  containerDecisions(
+    scope: Scope,
+    serverId: string,
+    route: string | ContainerRouteBinding,
+  ): ReadonlyMap<string, boolean>;
+  requestContainer(
+    scope: Scope,
+    serverId: string,
+    containerId: string,
+    details?: ContainerRequestDetails,
+    binding?: ContainerRouteBinding,
+  ): Promise<boolean>;
   decideContainer(requestId: string, allow: boolean): void;
   snapshot(): SessionSnapshot;
   onChange(callback: Listener): () => void;
@@ -55,6 +83,7 @@ interface PendingRequest {
   readonly view: ContainerRequest;
   readonly scope: Scope;
   readonly grants: Grants;
+  readonly binding: ContainerRouteBinding | undefined;
   readonly decision: PromiseWithResolvers<boolean>;
 }
 
@@ -64,18 +93,57 @@ export function createContainerRequests(
   changed: () => void,
 ) {
   const pending = new Map<string, PendingRequest>();
+  const routes = new WeakMap<Grants, Map<string, ContainerRouteBinding>>();
+  const bindingFor = (grants: Grants, serverId: string) => routes.get(grants)?.get(serverId);
+  let nextBindingGeneration = 0;
+
+  function bindContainerRoute(scope: Scope, serverId: string, fingerprint: string) {
+    const grants = currentGrants(scope);
+    if (!fingerprint || !grants?.serverIds.has(serverId)) return undefined;
+    const existing = bindingFor(grants, serverId);
+    if (existing?.fingerprint === fingerprint) return existing;
+
+    const binding = Object.freeze({ fingerprint, generation: ++nextBindingGeneration });
+    const bound = routes.get(grants) ?? new Map<string, ContainerRouteBinding>();
+    bound.set(serverId, binding);
+    routes.set(grants, bound);
+    grants.containerDecisions.delete(serverId);
+    let cancelled = false;
+    for (const [id, request] of pending) {
+      if (request.grants !== grants || request.view.serverId !== serverId) continue;
+      pending.delete(id);
+      request.decision.resolve(false);
+      cancelled = true;
+    }
+    if (cancelled) changed();
+    if (currentGrants(scope) === grants && bindingFor(grants, serverId) === binding) return binding;
+  }
+
+  function containerDecisions(
+    scope: Scope,
+    serverId: string,
+    route: string | ContainerRouteBinding,
+  ) {
+    const grants = currentGrants(scope);
+    if (!grants) return new Map<string, boolean>();
+    const binding = bindingFor(grants, serverId);
+    const matches = typeof route === "string" ? binding?.fingerprint === route : binding === route;
+    return new Map(matches ? grants.containerDecisions.get(serverId) : undefined);
+  }
   let nextRequestId = 0;
 
   async function requestContainer(
     scope: Scope,
     serverId: string,
     containerId: string,
+    details?: ContainerRequestDetails,
+    binding?: ContainerRouteBinding,
   ): Promise<boolean> {
     if (typeof containerId !== "string" || containerId.length > 256 || !containerId.trim()) {
       return false;
     }
     const grants = currentGrants(scope);
-    if (!grants?.serverIds.has(serverId)) return false;
+    if (!grants?.serverIds.has(serverId) || bindingFor(grants, serverId) !== binding) return false;
 
     const saved = grants.containerDecisions.get(serverId)?.get(containerId);
     if (saved === false) return false;
@@ -88,9 +156,10 @@ export function createContainerRequests(
       if (!request) {
         const requestId = `${sessionId}:container:${++nextRequestId}`;
         request = {
-          view: { requestId, serverId, containerId },
+          view: { requestId, serverId, containerId, ...details },
           scope,
           grants,
+          binding,
           decision: Promise.withResolvers<boolean>(),
         };
         pending.set(requestId, request);
@@ -98,7 +167,13 @@ export function createContainerRequests(
       }
       answer = request.decision.promise;
     }
-    return (await answer) && currentGrants(scope) === grants && grants.serverIds.has(serverId);
+    return (
+      (await answer) &&
+      currentGrants(scope) === grants &&
+      grants.serverIds.has(serverId) &&
+      bindingFor(grants, serverId) === binding &&
+      grants.containerDecisions.get(serverId)?.get(containerId) === true
+    );
   }
 
   function decideContainer(requestId: string, allow: boolean): void {
@@ -106,9 +181,12 @@ export function createContainerRequests(
     if (!request) throw new Error("Container request is no longer active");
     pending.delete(requestId);
 
-    const { grants, scope, view, decision } = request;
+    const { grants, scope, view, binding, decision } = request;
     const { serverId, containerId } = view;
-    const current = currentGrants(scope) === grants && grants.serverIds.has(serverId);
+    const current =
+      currentGrants(scope) === grants &&
+      grants.serverIds.has(serverId) &&
+      bindingFor(grants, serverId) === binding;
     if (current) {
       let decisions = grants.containerDecisions.get(serverId);
       if (!decisions) {
@@ -124,6 +202,10 @@ export function createContainerRequests(
 
   // Call before publishing a scope revocation, after updating the server selection.
   function revoke(grants: Grants): void {
+    const bound = routes.get(grants);
+    for (const serverId of bound?.keys() ?? []) {
+      if (!grants.serverIds.has(serverId)) bound?.delete(serverId);
+    }
     for (const serverId of grants.containerDecisions.keys()) {
       if (!grants.serverIds.has(serverId)) grants.containerDecisions.delete(serverId);
     }
@@ -141,7 +223,14 @@ export function createContainerRequests(
       .map(({ view }) => ({ ...view }));
   }
 
-  return { requestContainer, decideContainer, revoke, snapshot };
+  return {
+    requestContainer,
+    decideContainer,
+    bindContainerRoute,
+    containerDecisions,
+    revoke,
+    snapshot,
+  };
 }
 
 interface Chat {
@@ -336,6 +425,8 @@ export function createSession(
         owner.state.resources.delete(release);
       };
     },
+    bindContainerRoute: requests.bindContainerRoute,
+    containerDecisions: requests.containerDecisions,
     requestContainer: requests.requestContainer,
     decideContainer: requests.decideContainer,
     snapshot() {

@@ -1,5 +1,5 @@
 import type { FileOp, ResourceProof } from "../domain/resource";
-import type { Target } from "./session";
+import type { Scope, Session, Target } from "./session";
 
 export type ResolveResource<T extends Target> = (
   target: T,
@@ -37,4 +37,15 @@ export function parseTargets(value: unknown): readonly Target[] {
     return Object.freeze({ id, alias });
   });
   return Object.freeze(targets);
+}
+
+export function hasSelectedTarget(
+  session: Pick<Session, "current" | "snapshot">,
+  scope: Scope,
+  id: string,
+): boolean {
+  return (
+    session.current(scope) &&
+    session.snapshot().chats.some((chat) => chat.id === scope.chatId && chat.serverIds.includes(id))
+  );
 }

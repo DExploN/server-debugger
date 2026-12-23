@@ -1,6 +1,7 @@
 import { parsePipeline, pipelineTemplate } from "./pipeline";
 import type { Grants } from "./access";
 import { isCatTemplate, isHostnameTemplate, templateKey } from "./action";
+import { containerOperation, containerRestartId, nginxLogsId } from "./container";
 import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
 
 export type Verdict = "deny" | "clarify" | "confirm" | "warnOnce" | "auto";
@@ -49,6 +50,17 @@ function sqlClient(executable: string): boolean {
 }
 
 function hasKnownTextDenial(text: string, targetIds: readonly string[], facts: Facts): boolean {
+  // Recognize explicit Docker stages, including quoted IDs and ID:path operands.
+  for (const stage of text.split(/[|;&\n]+/)) {
+    const invocation = /^\s*(?:sudo[ \t]+)?(["']?)(?:[\w./-]*\/)?docker\1[ \t]+(.+)$/.exec(stage);
+    if (!invocation?.[2]) continue;
+    const words = new Set(invocation[2].split(/[\s'"`:()<>=]+/));
+    for (const targetId of targetIds) {
+      for (const [id, decision] of facts.grants.containerDecisions.get(targetId) ?? []) {
+        if (decision === false && words.has(id)) return true;
+      }
+    }
+  }
   // shortcut: only literal words and pipes are recognized here, extend with a shell parser if needed.
   if (!/^[\w./+| \t-]+$/.test(text)) return false;
   for (const stage of text.split("|")) {
@@ -162,6 +174,17 @@ function assessSsh(
 
   const { template, parameters } = command;
   if (!absolutePath(template.executable) || sqlClient(template.executable)) return "deny";
+
+  if (template.utilityId === nginxLogsId || template.utilityId === containerRestartId) {
+    const operation = containerOperation(action, effect);
+    if (!operation) return "deny";
+    return stricter(
+      verdict,
+      operation.kind === "logs" && facts.isTemplateAllowed(templateKey(template))
+        ? "auto"
+        : "confirm",
+    );
+  }
 
   if (template.utilityId === "cat" || template.executable === "/usr/bin/cat") {
     const [resource] = action.resources;

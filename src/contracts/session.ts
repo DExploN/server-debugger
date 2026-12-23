@@ -18,6 +18,8 @@ interface ContainerRequestView {
   readonly requestId: string;
   readonly serverId: string;
   readonly containerId: string;
+  readonly containerName?: string;
+  readonly reason?: string;
 }
 
 interface ChatView {
@@ -85,7 +87,10 @@ export function isServerSelection(value: unknown): value is readonly string[] {
 
 function isContainerRequest(value: unknown): value is ContainerRequestView {
   return (
-    hasFields(value, "requestId", "serverId", "containerId") &&
+    (hasFields(value, "requestId", "serverId", "containerId") ||
+      (hasFields(value, "requestId", "serverId", "containerId", "containerName", "reason") &&
+        isSessionIdentifier(value.containerName) &&
+        isSessionIdentifier(value.reason))) &&
     isSessionIdentifier(value.requestId) &&
     isSessionIdentifier(value.serverId) &&
     isSessionIdentifier(value.containerId)

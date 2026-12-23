@@ -8,6 +8,8 @@ import { TextDecoder } from "node:util";
 import { createAudit } from "../../application/audit";
 import type { AuditOptions, Intent, JournalRecord } from "../../application/audit-types";
 
+import { isContainerId } from "../../domain/container";
+
 const { O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR } =
   constants;
 const safeOpen = O_NOFOLLOW | O_NONBLOCK;
@@ -242,6 +244,14 @@ const transport = {
     headers: optionalText,
     args: optionalText,
     stdin: optionalText,
+    container: optional((value) => {
+      if (!object(value)) return false;
+      checkFields(value, {
+        id: isContainerId,
+        operation: (operation) => operation === "logs" || operation === "restart",
+      });
+      return true;
+    }),
   },
   SFTP: {
     type: (value) => value === "SFTP",
@@ -303,6 +313,14 @@ function parseRecord(
     if (type !== "SSH" && type !== "SFTP" && type !== "SQL") throw auditError();
     checkFields(fields, { ...display, ...transport[type] });
     if (type === "SQL" && fields.mode !== value.delivery) throw auditError();
+    if (
+      type === "SSH" &&
+      object(fields.container) &&
+      (value.delivery !== "private" ||
+        value.effect !== (fields.container.operation === "logs" ? "read" : "write"))
+    ) {
+      throw auditError();
+    }
     const intent = value as unknown as Intent;
     intents.set(intent.id, intent);
     return intent;

@@ -29,7 +29,15 @@ async function loadCatalog() {
     return catalog;
   }
 
-  for (const plugin of ["hostname", "ssh-command", "cat", "grep", "tail", "nginx-compare"]) {
+  for (const plugin of [
+    "hostname",
+    "ssh-command",
+    "cat",
+    "grep",
+    "tail",
+    "nginx-compare",
+    "nginx-logs",
+  ]) {
     try {
       const result = catalog.register(await readPluginManifest(projectRoot, plugin));
       if (result.code !== "OK") {

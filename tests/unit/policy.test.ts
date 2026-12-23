@@ -344,3 +344,44 @@ test("template approval is independent", async () => {
     await rm(privateDir, { recursive: true, force: true });
   }
 });
+
+test("textual Docker commands cannot override a refusal on the target", () => {
+  const session = createSession(targets);
+  const chat = session.openChat("policy");
+  session.setServers(chat, [stage.id, prod.id]);
+  const container = "1".repeat(64);
+  const facts: Facts = {
+    targetIds: new Set([stage.id, prod.id]),
+    grants: {
+      serverIds: new Set([stage.id, prod.id]),
+      containerDecisions: new Map([[stage.id, new Map([[container, false]])]]),
+    },
+    resourceAccess: () => "deny",
+    isTemplateAllowed: () => false,
+  };
+  const plan = {
+    scope: session.scope(chat),
+    utilityVersion: "fixture",
+    callId: "test",
+    delivery: "private",
+    effect: "unknown",
+    action: {
+      kind: "ssh",
+      targetIds: [stage.id],
+      resources: [],
+      command: { kind: "text", text: `/usr/bin/docker container logs -- '${container}' | head` },
+    },
+  } satisfies Plan;
+  expect(evaluate(plan, facts)).toBe("deny");
+  expect(evaluate({ ...plan, action: { ...plan.action, targetIds: [prod.id] } }, facts)).toBe(
+    "warnOnce",
+  );
+  for (const [text, verdict] of [
+    [`docker cp ${container}:/var/log/nginx.log .`, "deny"],
+    [`echo docker ${container}`, "warnOnce"],
+  ] as const) {
+    expect(
+      evaluate({ ...plan, action: { ...plan.action, command: { kind: "text", text } } }, facts),
+    ).toBe(verdict);
+  }
+});

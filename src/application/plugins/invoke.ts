@@ -1,10 +1,13 @@
 import type { ToolCall, ToolSpec } from "../../contracts/plugin";
+import { isContainerName, nginxLogsId } from "../../domain/container";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
 import { parsePipeline, pipelineId, pipelineRevision } from "../../domain/pipeline";
 import type { PipelineLimits } from "../../domain/pipeline";
 import { createPipelinePlanner } from "../pipeline";
 import { pipelineLimits } from "../pipeline-contract";
+import type { createContainers } from "../containers";
+import { hasFields } from "../fields";
 import { publicValue } from "../audit-fields";
 import { createFiles, type DiffView, type FileRef } from "../files";
 import type { ActionReply, ActionRequest, DeliveredOutput, ExecutionPorts } from "../ports";
@@ -14,19 +17,6 @@ import type { createCatalog } from "./catalog";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe">;
 const actionId = "tool";
-
-function hasFields<K extends string>(value: unknown, ...keys: K[]): value is Record<K, unknown> {
-  if (value === null || typeof value !== "object") return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return (
-    (prototype === Object.prototype || prototype === null) &&
-    Reflect.ownKeys(value).length === keys.length &&
-    keys.every((key) => {
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      return descriptor !== undefined && Object.hasOwn(descriptor, "value");
-    })
-  );
-}
 
 function validString(
   value: unknown,
@@ -116,6 +106,19 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     }
     const { target, path } = args;
     return { tool, alias: target, args: { target, path }, template, path } as const;
+  }
+
+  if (tool.id === nginxLogsId) {
+    if (
+      !hasFields(args, "target", "container") ||
+      !validString(args.target, tool.input.target) ||
+      !validString(args.container, tool.input.container) ||
+      !isContainerName(args.container)
+    ) {
+      return { status: "denied", code: "INVALID" } as const;
+    }
+    const { target, container } = args;
+    return { tool, alias: target, args: { target, container }, container } as const;
   }
 
   const alias = hasFields(args, template.target) ? args[template.target] : undefined;
@@ -232,10 +235,11 @@ export function createToolPreparation(
   ports: {
     resolveTarget(alias: string): Target | undefined;
     facts(scope: Scope): Facts;
+    prepareLogs?: ReturnType<typeof createContainers>["prepareLogs"];
   },
 ): ExecutionPorts["prepareAction"] {
   const planPipeline = createPipelinePlanner(catalog, (alias) => ports.resolveTarget(alias));
-  return async (scope, request) => {
+  return async (scope, request, final) => {
     if (
       request.key.actionId !== actionId ||
       !hasFields(request.input, "toolId", "revision", "args") ||
@@ -268,6 +272,10 @@ export function createToolPreparation(
     }
     const { tool, alias } = checked;
     const target = ports.resolveTarget(alias);
+    if ("container" in checked) {
+      if (!target || !ports.prepareLogs) throw new TypeError("Container tool is unavailable");
+      return ports.prepareLogs(scope, target.id, checked.container, request, final);
+    }
     if ("command" in checked && !target) throw new TypeError("Unavailable tool target");
     const path = "path" in checked ? checked.path : undefined;
     return {

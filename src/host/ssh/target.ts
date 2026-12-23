@@ -6,7 +6,7 @@ import { isIP } from "node:net";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { Scope, Session, Target } from "../../application/session";
-import { parseTargets } from "../../application/targets";
+import { hasSelectedTarget, parseTargets } from "../../application/targets";
 
 export interface SshProfile {
   readonly directory: string;
@@ -25,6 +25,7 @@ export interface PinnedTarget extends Target {
   readonly args: readonly string[];
   readonly env: Readonly<NodeJS.ProcessEnv>;
   readonly fingerprint: string;
+  readonly nodeFingerprint?: string;
   release(): Promise<void>;
 }
 
@@ -370,11 +371,7 @@ export function createTargetResolver({
 
   return async (scope, id) => {
     const target = settings.targets.find((entry) => entry.id === id);
-    const current = () =>
-      session.current(scope) &&
-      session
-        .snapshot()
-        .chats.some((chat) => chat.id === scope.chatId && chat.serverIds.includes(id));
+    const current = () => hasSelectedTarget(session, scope, id);
     if (!target || !current()) throw new Error("SSH target is not granted");
     const root = await directoryHandle(settings.directory, true);
     const handles: FileHandle[] = [];
@@ -455,6 +452,24 @@ export function createTargetResolver({
       const output = await readConfig(sshPath, ["-G", ...args, "--", target.alias], env);
       const route = effectiveConfig(output, target.alias, settings.directory, snapshot.inputs);
       if (!current()) throw new Error("SSH target grant was revoked");
+      const node = createHash("sha256");
+      node.update(
+        JSON.stringify([
+          target,
+          sshPath,
+          route.hostname,
+          route.user,
+          route.port,
+          route.hostKeyAlias,
+        ]),
+      );
+      const sourcePaths = new Map([...snapshot.inputs].map(([path, pinned]) => [pinned, path]));
+      for (const pinned of [...route.identityFiles, route.knownHostsFile]) {
+        const relative = sourcePaths.get(pinned);
+        const bytes = relative === undefined ? undefined : sources.get(relative);
+        if (!bytes) throw new Error("SSH route source was not pinned");
+        node.update(JSON.stringify([relative, bytes.length])).update(bytes);
+      }
       const fingerprint = createHash("sha256");
       fingerprint.update(
         JSON.stringify([
@@ -479,6 +494,7 @@ export function createTargetResolver({
         sshPath,
         env,
         fingerprint: fingerprint.digest("hex"),
+        nodeFingerprint: node.digest("hex"),
         release,
         get args() {
           if (released) throw new Error("SSH route was released");

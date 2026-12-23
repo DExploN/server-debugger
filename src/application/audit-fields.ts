@@ -1,3 +1,4 @@
+import { containerOperation } from "../domain/container";
 import { classify, truncateValue } from "../domain/disclosure";
 import type { AuditOptions, SafeIntent, SafeOutcome } from "./audit-types";
 
@@ -43,12 +44,19 @@ export const safeIntent: SafeIntent = (plan, options) => {
 
   switch (action.kind) {
     case "ssh": {
+      const operation = containerOperation(action, plan.effect);
+      if (operation && plan.delivery !== "private") throw new Error("Invalid container delivery");
+      const container =
+        operation && action.containerId !== undefined
+          ? { id: action.containerId, operation: operation.kind }
+          : undefined;
       const headers = fields.clip(publicValue(details.headers));
       const args = fields.clip(publicValue(details.args));
       const stdin = fields.clip(publicValue(details.stdin));
       return {
         ...common,
         type: "SSH",
+        ...(container && { container }),
         ...(headers !== undefined && { headers }),
         ...(args !== undefined && { args }),
         ...(stdin !== undefined && { stdin }),

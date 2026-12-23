@@ -1,10 +1,12 @@
 import { samePlan, snapshotPlan } from "../../application/approval";
 import type { Outcome } from "../../application/audit-types";
+import { createContainers, type ContainerEngine } from "../../application/containers";
 import { catId } from "../../application/plugins/catalog";
 import { createToolPreparation } from "../../application/plugins/invoke";
 import type { ExecutionPorts } from "../../application/ports";
 import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
+import { containerRestartId, nginxLogsId } from "../../domain/container";
 import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
 import type { Plan } from "../../domain/action";
 import { evaluate } from "../../domain/policy";
@@ -24,9 +26,10 @@ import {
 import { createTargetResolver } from "./target";
 
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
-  readonly session: Pick<Session, "current" | "snapshot" | "own">;
+  readonly session: Pick<Session, "current" | "snapshot" | "own" | "containerDecisions">;
   readonly catalog: Parameters<typeof createToolPreparation>[0];
   readonly facts: Parameters<typeof createToolPreparation>[1]["facts"];
+
   readonly spawn?: Parameters<typeof openSsh>[3];
   readBoundary?(id: string, path: string): ResourceBoundary | undefined;
   trustedRoot?(id: string): string | undefined;
@@ -48,13 +51,33 @@ const textCat = /(?:^|[\s/;&|()'"<>`])cat(?=$|[\s;&|()'"<>`])/;
 const manualCat = /^\/usr\/bin\/cat ((?:\/[A-Za-z0-9_-]+)+)(?![\s\S])/;
 const literalEcho = /^[ \t]*echo(?:[ \t]+[\w./+-]+)+[ \t]*(?![\s\S])/;
 
-export function createSshCommands(ports: SshPorts & CommandClassifiers) {
-  return createSshAdapter(ports, true);
+export function createSshCommands(
+  ports: SshPorts &
+    CommandClassifiers & {
+      readonly session: Session;
+      readonly containerEngine?: ContainerEngine;
+      readonly isContainerTemplateAllowed?: Parameters<
+        typeof createContainers
+      >[0]["isTemplateAllowed"];
+    },
+) {
+  const containers =
+    ports.containerEngine &&
+    createContainers({
+      session: ports.session,
+      targets: ports.profile.targets,
+      engine: ports.containerEngine,
+      ...(ports.isContainerTemplateAllowed && {
+        isTemplateAllowed: ports.isContainerTemplateAllowed,
+      }),
+    });
+  return { ...createSshAdapter(ports, true, containers), containers };
 }
 
 function createSshAdapter(
   ports: SshPorts & CommandClassifiers,
   allowText: boolean,
+  containers?: ReturnType<typeof createContainers>,
 ): Pick<ExecutionPorts, "prepareAction" | "executor"> {
   const targets = parseTargets(ports.profile.targets);
   const resolve = createTargetResolver(ports);
@@ -62,16 +85,27 @@ function createSshAdapter(
   const prepare = createToolPreparation(ports.catalog, {
     resolveTarget: (alias) => targets.find((target) => target.alias === alias),
     facts: ports.facts,
+    ...(containers && { prepareLogs: containers.prepareLogs }),
   });
 
   return {
     async prepareAction(scope, request, final) {
-      const prepared = await prepare(scope, request);
+      if (request.key.actionId === containerRestartId) {
+        if (!containers) throw new Error("Container restart is unavailable");
+        return containers.prepareRestart(scope, request, final);
+      }
+      const prepared = await prepare(scope, request, final);
       const { action } = prepared.plan;
       if (action.kind !== "ssh") throw new Error("Unsupported SSH action");
       const { command } = action;
       const [id] = action.targetIds;
       let pipeline: NonNullable<Parameters<typeof startCommand>[2]>["pipeline"];
+      if (
+        action.containerId !== undefined &&
+        command.kind === "template" &&
+        command.template.utilityId === nginxLogsId
+      )
+        return prepared;
       let path: string | undefined;
       if (command.kind === "pipeline") {
         if (!allowText) throw new Error("Unsupported SSH action");
@@ -154,6 +188,22 @@ function createSshAdapter(
       }
 
       const target = await resolve(scope, id);
+      function routeFacts() {
+        const facts = ports.facts(scope);
+        if (command.kind !== "text") return facts;
+        const decisions = ports.session.containerDecisions(
+          scope,
+          target.id,
+          target.nodeFingerprint ?? target.fingerprint,
+        );
+        const serverDecisions = new Map(facts.grants.containerDecisions.get(target.id));
+        for (const [containerId, allow] of decisions) {
+          if (!allow || !serverDecisions.has(containerId)) serverDecisions.set(containerId, allow);
+        }
+        const containerDecisions = new Map(facts.grants.containerDecisions);
+        containerDecisions.set(target.id, serverDecisions);
+        return { ...facts, grants: { ...facts.grants, containerDecisions } };
+      }
       let diagnostics: Awaited<ReturnType<typeof prepareSshDiagnostics>> | undefined;
       let work: Promise<Outcome> | undefined;
       let retained = false;
@@ -196,7 +246,7 @@ function createSshAdapter(
         });
         if (final) diagnostics = await prepareSshDiagnostics();
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");
-        const facts = ports.facts(scope);
+        const facts = routeFacts();
         if (resource && !permitted(facts)) throw new Error("SSH file read is not granted");
         if (!final) return { plan, facts };
 
@@ -212,10 +262,10 @@ function createSshAdapter(
               if (scope.signal.revoked || !ports.session.current(scope)) {
                 return Promise.resolve({ status: "notSent", reason: "CANCELLED" });
               }
-              const facts = ports.facts(scope);
+              const currentFacts = routeFacts();
               if (
-                (resource && !permitted(facts)) ||
-                (pipeline && evaluate(plan, facts) === "deny")
+                (resource && !permitted(currentFacts)) ||
+                evaluate(plan, currentFacts) === "deny"
               ) {
                 return Promise.resolve({ status: "notSent" });
               }

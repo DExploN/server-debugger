@@ -1,3 +1,4 @@
+import { containerOperation } from "../domain/container";
 import type { AuditEntry } from "../contracts/audit";
 import type { Plan } from "../domain/action";
 import { safeIntent, safeOutcome } from "./audit-fields";
@@ -49,6 +50,11 @@ export function snapshotInput(input: unknown): unknown {
 }
 
 function conflictKeys({ action, effect }: Plan, store: AuditStore): Intent["resourceKeys"] {
+  if (action.kind === "ssh" && containerOperation(action, effect)) {
+    return [
+      store.fingerprint(JSON.stringify(["container", action.targetIds[0], action.containerId])),
+    ];
+  }
   const resources = action.resources.filter(
     (item) =>
       effect === "read" ||
