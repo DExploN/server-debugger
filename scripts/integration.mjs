@@ -3,15 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkEngine, createEngineController, readEngine } from "../tests/environment/control.mjs";
-import {
-  clickhouseImage,
-  createRuntime,
-  images,
-  postgresImage,
-} from "../tests/environment/runtime.mjs";
+import { createRuntime, images } from "../tests/environment/runtime.mjs";
 import { sftpCases } from "../tests/environment/sftp.mjs";
 import { scenarios } from "../tests/environment/scenarios.mjs";
-import { validateTopology } from "../tests/environment/topology.mjs";
+import { databaseImages, validateTopology } from "../tests/environment/topology.mjs";
 
 function reportFor(selected) {
   return {
@@ -54,8 +49,7 @@ export function createRun({
 
       await checkEngine(engine, controller, [
         ...images,
-        ...(scenarios[selection[0]].postgres ? [postgresImage] : []),
-        ...(scenarios[selection[0]].clickhouse ? [clickhouseImage] : []),
+        ...(scenarios[selection[0]].databases ?? []).map((engine) => databaseImages[engine]),
       ]);
       signal?.throwIfAborted();
       const directory = mkdtempSync("/tmp/server-debugger-run-");

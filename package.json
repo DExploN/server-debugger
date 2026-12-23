@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@clickhouse/client": "1.26.0",
+    "mysql2": "3.27.0",
     "pg": "8.23.1",
     "pg-cursor": "2.22.1",
     "react": "19.3.1",

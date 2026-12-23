@@ -28,7 +28,7 @@
 
 | Команда | Что делает |
 | --- | --- |
-| `make prepare-integration` | Собирает [клиент](../../../../tests/environment/integration.Dockerfile) и [сервер](../../../../tests/environment/server.Dockerfile) с OpenSSH, [образ PostgreSQL 18.2](../../../../tests/environment/postgres.Dockerfile) и [образ ClickHouse 26.2.4.23](../../../../tests/environment/clickhouse.Dockerfile) под UID и GID оператора, а также [образ topology](../../../../tests/environment/runner.Dockerfile) для разрешения конфигурации Compose. Проверяет версии по [манифесту](../../../../tests/environment/images.json) и записывает локальные ID образов и SHA-256 lock-файла и манифеста версий в `.run/images.json`. ID образа topology записывает в `resolverId` |
+| `make prepare-integration` | Собирает [клиент](../../../../tests/environment/integration.Dockerfile) и [сервер](../../../../tests/environment/server.Dockerfile) с OpenSSH и образы [PostgreSQL 18.2](../../../../tests/environment/postgres.Dockerfile), [MySQL 8.4](../../../../tests/environment/mysql.Dockerfile), [MariaDB 11.4](../../../../tests/environment/mariadb.Dockerfile) и [ClickHouse 26.2.4](../../../../tests/environment/clickhouse.Dockerfile) под UID и GID оператора, а также [образ topology](../../../../tests/environment/runner.Dockerfile) для разрешения конфигурации Compose. Проверяет версии по [манифесту](../../../../tests/environment/images.json) и записывает локальные ID образов и SHA-256 lock-файла и манифеста версий в `.run/images.json`. ID образа topology записывает в `resolverId` |
 | `make check-images` | Сравнивает сохранённые ID и отпечатки с текущими без скачивания. При расхождении требуется повторная подготовка |
 | `make check-topology` после `make prepare` | Запускает Compose 2.40.3 внутри контейнера без сети и Docker-сокета. Проверяет результат `compose config` и отказы при изменении разрешённого состава |
 
@@ -37,6 +37,8 @@
 После проверки топологии контроллер читает на первом сервере идентификатор монтирования, номер устройства и inode корня `/var/log/nginx` через Compose. Он передаёт эти значения в `SD_PATHS_ROOT` только для сценария `paths`. Клиент сверяет с ними ответ SSH перед чтением. На втором сервере журнал находится в основной файловой системе.
 
 Сценарии `tunnel`, `db-postgres` и `db-locks` выбирают клиент, первый SSH-сервер и PostgreSQL. PostgreSQL слушает TCP 5432 и подключён только к внутренней сети `back`. Контроллер подтверждает готовность через локальный `psql` в контейнере БД, сравнивает доступность одного и того же IP:порта из `test-runner` и `server-1`. В сценариях `tunnel` и `db-postgres` контроллер также останавливает БД внутри прогона для проверки ошибки доступа. Порты сервисов на хосте не публикуются.
+
+`db-mysql` и `db-mariadb` выбирают один SSH-сервер и соответствующий сервер БД. `db-pair` выбирает два SSH-сервера и обе базы. MySQL и MariaDB слушают TCP 3306 только в `back`. Второй SSH-сервер подключается к `back` для `db-pair`. Каждый SSH-сервер разрешает перенаправление только к своему сервису. Контроллер проверяет готовность операцией `SELECT 1` через локальный Unix-сокет в контейнере БД и достижимость одного и того же IP:порта из клиента и назначенного SSH-сервера.
 
 Проверка конфигурации не запускает сервисы. При подготовке интеграционных образов контроллер также сохраняет идентификатор локального движка и адрес сокета в `.run/engine.json`. [Сценарий environment](run.md) запускает сервисы и проверяет очистку. Маршруты и готовность SSH проверяются отдельно.
 

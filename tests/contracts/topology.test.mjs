@@ -303,3 +303,36 @@ for (const [scenario, engine, port] of [
     assert.throws(() => validateTopology(exposed, selection), { code: "EXTRA_NETWORK" });
   });
 }
+
+for (const [scenario, engines] of Object.entries({
+  "db-mysql": ["mysql"],
+  "db-mariadb": ["mariadb"],
+  "db-pair": ["mysql", "mariadb"],
+})) {
+  await test(`${scenario} permits exactly the selected database services on the back network`, () => {
+    const config = resolveCompose([scenario]);
+    const paired = engines.length === 2;
+    assert.deepEqual(
+      Object.keys(config.services).sort(),
+      [...engines, "server-1", ...(paired ? ["server-2"] : []), "test-runner"].sort(),
+    );
+    assert.deepEqual(config.services["test-runner"].networks, { front: null });
+    assert.deepEqual(config.services["server-1"].networks, { front: null, back: null });
+    if (paired) assert.deepEqual(config.services["server-2"].networks, { front: null, back: null });
+    validateTopology(config, [scenario]);
+
+    for (const engine of engines) {
+      assert.deepEqual(config.services[engine].networks, { back: null });
+      const exposed = structuredClone(config);
+      exposed.services[engine].networks.front = null;
+      assert.throws(() => validateTopology(exposed, [scenario]), { code: "EXTRA_NETWORK" });
+      const published = structuredClone(config);
+      published.services[engine].ports = [{ target: 3306, published: "3306" }];
+      assert.throws(() => validateTopology(published, [scenario]), { code: "PORT" });
+    }
+    const extra = structuredClone(config);
+    const unrelated = paired ? "postgres" : scenario === "db-mysql" ? "mariadb" : "mysql";
+    extra.services[unrelated] = resolveCompose([`db-${unrelated}`]).services[unrelated];
+    assert.throws(() => validateTopology(extra, [scenario]), { code: "SERVICES" });
+  });
+}

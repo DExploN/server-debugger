@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { databaseCases, submittedStatements } from "./db/cases.mjs";
 import { findLockPair, lockFailure, postgresLocks, withLock } from "./db/locks.mjs";
-import { observationError, readerLocks, verifyPostgres, waitForPostgres } from "./db/observe.mjs";
+import { observationError, readerLocks, verifyPostgres, waitForDatabase } from "./db/observe.mjs";
 
 const service = "postgres";
 const data = "/tmp/sd-postgres-data";
@@ -97,7 +97,25 @@ async function prepareReader(run, signal) {
   return password;
 }
 
-async function barrier(run, name, phase, observe) {
+export async function runPostgresCases(run, ip, test) {
+  const password = await prepareReader(run);
+  const controlQuery = (sql) => run.exec(service, [...psql, "-d", "shop", "-c", sql]);
+  await runDatabaseCases(run, (name) => test(name, password), {
+    verify: (expected, authFailures) =>
+      verifyPostgres(run, controlQuery, expected, authFailures, password),
+    active: () =>
+      waitForDatabase(
+        controlQuery,
+        `SELECT count(*) ${readerLocks} AND a.state = 'active' AND a.wait_event = 'PgSleep'`,
+        "1\n",
+        1_500,
+        "DB_QUERY_NOT_ACTIVE",
+      ),
+    stop: () => stopPostgres(run, ip),
+  });
+}
+
+export async function databaseBarrier(run, name, phase, observe) {
   const marker = `/output/db-${name}-${phase}`;
   await run.exec("test-runner", [
     "timeout",
@@ -115,57 +133,50 @@ async function barrier(run, name, phase, observe) {
   }
 }
 
-export async function runPostgresCases(run, ip, test) {
-  const password = await prepareReader(run);
-  const controlQuery = (sql) => run.exec(service, [...psql, "-d", "shop", "-c", sql]);
+export async function runDatabaseCases(
+  run,
+  test,
+  { verify, active, stop, extraCases = {}, extraObserver = [] },
+) {
   const expected = [];
-  const check = (authFailures) =>
-    verifyPostgres(run, controlQuery, expected, authFailures, password);
   let authFailures = 0;
+  const check = () => verify(expected, authFailures);
+  const { barrier, inspectDuringTest } = databaseCheckpoints(run, test);
 
-  const { barrier, inspectDuringTest } = databaseCheckpoints(run, test, password);
-
-  for (const name of databaseCases) {
+  for (const name of [...databaseCases, ...Object.keys(extraCases)]) {
     if (submittedStatements.includes(name)) expected.push(name);
+    if (Object.hasOwn(extraCases, name)) expected.push(...extraCases[name]);
     if (name === "auth") authFailures++;
     await inspectDuringTest(name, async () => {
       if (name === "activeClose") {
-        await barrier(name, "active", () =>
-          waitForPostgres(
-            controlQuery,
-            `SELECT count(*) ${readerLocks} AND a.state = 'active' AND a.wait_event = 'PgSleep'`,
-            "1\n",
-            1_500,
-            "DB_QUERY_NOT_ACTIVE",
-          ),
-        );
+        await barrier(name, "active", active);
       }
-      await barrier(name, "checked", () => check(authFailures));
+      await barrier(name, "checked", () => check());
     });
   }
   await inspectDuringTest("observer", () =>
     barrier("observer", "checked", async () => {
       try {
-        await check(authFailures);
+        await check();
         throw Object.assign(new Error("Observer accepted extra SQL"), {
           code: "DB_OBSERVER_BLIND",
         });
       } catch (error) {
         if (error?.code !== "DB_QUERY_OBSERVATION") throw error;
       }
-      expected.push("observerStatement");
-      await check(authFailures);
+      expected.push("observerStatement", ...extraObserver);
+      await check();
     }),
   );
   // Run the port-down case while the same trusted connection ID still exists.
   await inspectDuringTest("downLive", () =>
     barrier("downLive", "active", async () => {
       expected.push("liveControl");
-      await check(authFailures);
-      await stopPostgres(run, ip);
+      await check();
+      await stop();
     }),
   );
-  await test("down", password);
+  await test("down");
 }
 
 // Count every initial simple or extended execution by the test role. Cursor
@@ -390,5 +401,5 @@ export function databaseCheckpoints(run, test, password) {
     }
   }
 
-  return { barrier: barrier.bind(null, run), inspectDuringTest };
+  return { barrier: databaseBarrier.bind(null, run), inspectDuringTest };
 }

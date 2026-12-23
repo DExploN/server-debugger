@@ -1,3 +1,4 @@
+import { databaseImages } from "./topology.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
@@ -88,14 +89,17 @@ function preparedImages(root) {
   try {
     const state = JSON.parse(readInput(root, ".run/images.json", true));
     const pins = readInput(root, "tests/environment/images.json");
-    const { runner, server, postgres, clickhouse } = JSON.parse(pins);
-    const tags = [runner, server, postgres, clickhouse].filter((tag) => tag !== undefined);
+    const manifest = JSON.parse(pins);
+    const { runner, server } = manifest;
+    const databases = Object.entries(databaseImages).filter(([engine]) =>
+      Object.hasOwn(manifest, engine),
+    );
+    const tags = [runner, server, ...databases.map(([, tag]) => tag)];
     if (
       state.pinsSha256 !== digest(pins) ||
       runner !== "server-debugger-integration:local" ||
       server !== "server-debugger-ssh:local" ||
-      !(postgres === undefined || postgres === "server-debugger-postgres:18.2-local") ||
-      !(clickhouse === undefined || clickhouse === "server-debugger-clickhouse:26.2.4-local") ||
+      databases.some(([engine, tag]) => manifest[engine] !== tag) ||
       !tags.every((tag) => {
         const id = state.images?.[tag];
         return typeof id === "string" && imageId.exec(id)?.[0] === id;

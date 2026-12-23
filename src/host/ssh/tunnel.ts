@@ -24,14 +24,20 @@ const drainMs = 2_000;
 const cancelMs = 2_000;
 const diagnosticsLimit = 64 * 1024;
 
-interface ChannelEvidence {
-  reason?: Reason;
+interface ChannelObservation {
+  reason?: Reason | undefined;
+  release(): void;
 }
 
-interface PostgresChannel extends ChannelEvidence {
+const channelObservers = new WeakMap<Tunnel["endpoint"], (socket: Socket) => ChannelObservation>();
+
+export function observeTunnelChannel(endpoint: Tunnel["endpoint"], socket: Socket) {
+  return channelObservers.get(endpoint)?.(socket);
+}
+
+interface PostgresChannel extends ChannelObservation {
   arm(pid: number, secret: number): void;
   cancel(): Promise<void>;
-  release(): void;
 }
 
 const postgresChannels = new WeakMap<Tunnel["endpoint"], (socket: Socket) => PostgresChannel>();
@@ -40,10 +46,10 @@ export function trackPostgresChannel(endpoint: Tunnel["endpoint"], socket: Socke
   return postgresChannels.get(endpoint)?.(socket);
 }
 
-const httpChannels = new WeakMap<Tunnel["endpoint"], (socket: Socket) => ChannelEvidence>();
-
 export function trackHttpChannel(endpoint: Tunnel["endpoint"], socket: Socket) {
-  return httpChannels.get(endpoint)?.(socket);
+  const observation = observeTunnelChannel(endpoint, socket);
+  if (observation) socket.once("close", observation.release);
+  return observation;
 }
 
 function failure(reason: Reason) {
@@ -271,8 +277,8 @@ export function createTunnelAdapter({
 
     const sockets = new Set<Socket>();
     const channels = new Set<ReturnType<typeof forward>>();
+    const observed = new Map<Socket, ChannelObservation>();
     const postgres = new Map<Socket, PostgresChannel>();
-    const http = new Map<Socket, ChannelEvidence>();
     let pinned: PinnedTarget | undefined;
     let ready = false;
     let closed = false;
@@ -320,7 +326,7 @@ export function createTunnelAdapter({
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
       try {
-        const tracked = [...postgres, ...http].find(
+        const tracked = [...observed].find(
           ([client]) => client.localPort === socket.remotePort,
         )?.[1];
         start(pinned, socket, (reason) => {
@@ -358,16 +364,8 @@ export function createTunnelAdapter({
       if (closed || !session.current(scope)) throw failure("DENIED");
       ready = true;
       const endpoint = Object.freeze({ host, port: address.port });
+      channelObservers.set(endpoint, observe);
       if (destination.engine === "postgres") postgresChannels.set(endpoint, track);
-      if (destination.engine === "clickhouse") {
-        httpChannels.set(endpoint, (socket) => {
-          if (closed || !session.current(scope)) throw failure("DENIED");
-          const evidence: ChannelEvidence = {};
-          http.set(socket, evidence);
-          socket.once("close", () => http.delete(socket));
-          return evidence;
-        });
-      }
       return Object.freeze({
         endpoint,
         get closed() {
@@ -377,11 +375,25 @@ export function createTunnelAdapter({
       });
     }
 
-    function track(socket: Socket): PostgresChannel {
+    function observe(socket: Socket): ChannelObservation {
       if (closed || !session.current(scope)) throw failure("DENIED");
+      const handle: ChannelObservation = {
+        release: () => {
+          observed.delete(socket);
+        },
+      };
+      observed.set(socket, handle);
+      return handle;
+    }
+
+    function track(socket: Socket): PostgresChannel {
+      const observation = observe(socket);
       let request: { route: ForwardRoute; packet: Buffer } | undefined;
       let cancelling: Promise<void> | undefined;
       const handle: PostgresChannel = {
+        get reason() {
+          return observation.reason;
+        },
         arm(pid, secret) {
           if (closed || !session.current(scope)) throw failure("DENIED");
           if (
@@ -423,6 +435,7 @@ export function createTunnelAdapter({
         },
         release() {
           request = undefined;
+          observation.release();
           postgres.delete(socket);
         },
       };

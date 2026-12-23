@@ -12,6 +12,7 @@ import { isHostnameTemplate } from "../domain/action";
 import { createDbLogin } from "../host/db/credentials";
 import { clickhouse } from "../host/db/clickhouse";
 import { postgres } from "../host/db/postgres";
+import { mysql } from "../host/db/mysql";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { readPluginManifest } from "../host/plugins/read";
@@ -169,7 +170,7 @@ async function startDesktop() {
     createDbLogin({
       session,
       targets: dbTargets,
-      drivers: { postgres, clickhouse },
+      drivers: { postgres, clickhouse, mysql, mariadb: mysql },
       connections: createConnections(
         session,
         createTunnelAdapter({

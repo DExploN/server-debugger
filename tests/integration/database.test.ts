@@ -1,321 +1,24 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
-import type { DbTarget, Tunnel } from "../../src/application/db/connections";
 import pg from "pg";
-import type { DriverFactory } from "../../src/host/db/credentials";
-import type { ApprovalPrompt } from "../../src/contracts/approval";
+import mysql2 from "mysql2/promise";
 import {
-  clickhouseExtraCases,
   databaseCases as cases,
   n,
+  clickhouseExtraCases,
   statementsFor,
 } from "../environment/db/cases.mjs";
+import { mysqlExtraCases, mysqlStatements } from "../environment/db/mysql-cases.mjs";
+import { checkpoint, fixture, publicCases, reader, type Engine } from "./database-fixture.ts";
 
-const source = new URL("../../src/", import.meta.url).href;
-const hook = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    return nextResolve(
-      (context.parentURL === import.meta.url || context.parentURL?.startsWith(source)) &&
-        /^\.\.?\//.test(specifier) &&
-        !/\.[a-z]+$/i.test(specifier)
-        ? `${specifier}.ts`
-        : specifier,
-      context,
-    );
-  },
-});
-const [
-  { createApproval },
-  { createConnections },
-  { createSqlQueries },
-  { createCatalog },
-  { createToolInvoker },
-  { createResults },
-  { createSession },
-  { parseManifest },
-  { openAudit },
-  { createDbLogin },
-  { clickhouse },
-  { postgres },
-  { readPluginManifest },
-  { openSsh, prepareSshDiagnostics },
-  { createTargetResolver },
-  { createTunnelAdapter },
-] = await Promise.all([
-  import("../../src/application/approval"),
-  import("../../src/application/db/connections"),
-  import("../../src/application/db/query"),
-  import("../../src/application/plugins/catalog"),
-  import("../../src/application/plugins/invoke"),
-  import("../../src/application/results"),
-  import("../../src/application/session"),
-  import("../../src/contracts/plugin"),
-  import("../../src/host/audit/jsonl"),
-  import("../../src/host/db/credentials"),
-  import("../../src/host/db/clickhouse"),
-  import("../../src/host/db/postgres"),
-  import("../../src/host/plugins/read"),
-  import("../../src/host/ssh/client"),
-  import("../../src/host/ssh/target"),
-  import("../../src/host/ssh/tunnel"),
-]).finally(() => hook.deregister());
-
-type Engine = "postgres" | "mysql" | "mariadb" | "clickhouse";
-
-const server = { id: "server-1", alias: "test-prod" };
-const postgresTarget: DbTarget = {
-  serverId: server.id,
-  engine: "postgres",
-  service: "postgres",
-  port: 5432,
-  database: "shop",
-};
-const publicCases = new Set(["delivery", "exact", "read", "utf8Delivery"]);
-
-async function checkpoint(name: string, phase: string) {
-  const prefix = `/output/db-${name}-${phase}`;
-  await writeFile(`${prefix}.ready`, "");
-  const deadline = Date.now() + 12_000;
-  do {
-    if (
-      await access(`${prefix}.go`).then(
-        () => true,
-        () => false,
-      )
-    )
-      return;
-    await delay(40);
-  } while (Date.now() < deadline);
-  throw new Error("Database checkpoint did not finish");
-}
-
-const engines = {
-  postgres: { target: postgresTarget, driver: postgres },
-  clickhouse: {
-    target: { ...postgresTarget, engine: "clickhouse", service: "clickhouse", port: 8123 },
-    driver: clickhouse,
-  },
-} satisfies Partial<Record<Engine, { target: DbTarget; driver: typeof postgres }>>;
-
-async function fixture(t: TestContext, engine: keyof typeof engines, name: string) {
-  const { target, driver } = engines[engine];
-  const session = createSession([server], "database");
-  const directory = await mkdtemp(join(tmpdir(), "sd-db-"));
-  const chatId = session.openChat("Database scenario");
-  session.setServers(chatId, [server.id]);
-  const scope = session.scope(chatId);
-  const resolveTarget = createTargetResolver({
-    profile: { directory: "/home/node/.ssh", configFile: "config", targets: [server] },
-    sshPath: "/usr/bin/ssh",
-    session,
-  });
-  const openTunnel = createTunnelAdapter({ session, resolveTarget, targets: [target] });
-  const tunnels: Tunnel[] = [];
-  const connections = createConnections(session, async (scope, target) => {
-    const tunnel = await openTunnel(scope, target);
-    tunnels.push(tunnel);
-    return tunnel;
-  });
-  let executeStarts = 0;
-  const readStats: { driverRows: number; lookaheadRows: number }[] = [];
-  const factory: DriverFactory = (connection, credentials) => {
-    const instance = driver(connection, credentials, (stats) => readStats.push(stats));
-    return {
-      close: () => instance.close?.() ?? Promise.resolve(),
-      async execute(sql, limits) {
-        executeStarts++;
-        const result = await instance.execute(sql, {
-          ...limits,
-          maxRows: name === "delivery" || name === "utf8Delivery" ? n + 2 : n,
-          maxBytes: name === "utf8" ? 13 : name === "utf8Exact" ? 14 : limits.maxBytes,
-          timeoutMs: name === "timeout" || name === "partialTimeout" ? 1500 : limits.timeoutMs,
-        });
-        // The ordered integers are synthetic public fixtures. Credential
-        // filtering and the standard delivery pipeline still run afterwards.
-        if (!publicCases.has(name)) return result;
-        return {
-          ...result,
-          rows: result.rows.map((row) => ({
-            ...row,
-            cells: row.cells.map((cell) => ({ ...cell, sources: ["public"] as const })),
-          })),
-        };
-      },
-    };
-  };
-  const connectDb = createDbLogin({
-    session,
-    connections,
-    targets: [target],
-    drivers: { [engine]: factory },
-  });
-  const password = process.env.SD_DB_PASSWORD;
-  if (!password) throw new Error("Missing generated fixture login");
-  function disclosure(channel: "REPLY" | "APPROVAL" | "AUDIT") {
-    const code = `DB_${channel}_DISCLOSURE`;
-    return Object.assign(new Error(code), { code });
-  }
-  function checked<T>(value: T, channel: "REPLY" | "APPROVAL" | "AUDIT"): T {
-    if (JSON.stringify(value)?.includes(password!)) throw disclosure(channel);
-    return value;
-  }
-  t.after(async () => {
-    try {
-      await session.close();
-      const journal = await readFile(
-        join(directory, "logs", "database", chatId, server.id + ".jsonl"),
-        "utf8",
-      ).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-        return "";
-      });
-      if (journal.includes(password)) throw disclosure("AUDIT");
-    } finally {
-      await rm(directory, { recursive: true });
-    }
-  });
-  const login = () =>
-    connectDb({
-      chatId,
-      serverId: target.serverId,
-      engine,
-      database: target.database,
-      username:
-        name === "readonly"
-          ? "strict_reader"
-          : name === "missingUser"
-            ? "user_inspector"
-            : "reader",
-      password: name === "auth" ? `wrong-${password}` : password,
-    });
-  const catalog = createCatalog(parseManifest);
-  const manifest = await readPluginManifest(process.cwd(), "sql-exec");
-  assert.equal(catalog.register(manifest).code, "OK");
-  const tool = catalog.describe(scope, "sql-exec");
-  assert.ok(tool);
-
-  let nextPrompt = Promise.withResolvers<ApprovalPrompt>();
-  let promptCount = 0;
-  const approval = createApproval({
-    current: (scope) => session.current(scope),
-    binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
-    evaluate: ({ action }) => (action.kind === "sql" ? "confirm" : "deny"),
-    revise: () => undefined,
-    publish(prompt) {
-      promptCount++;
-      nextPrompt.resolve(prompt);
-    },
-    maxPending: 4,
-    timeoutMs: 5_000,
-  });
-  const audit = await openAudit(directory, {
-    sessionId: scope.sessionId,
-    now: Date.now,
-    maxValueBytes: 4096,
-    describe: ({ action }) => ({
-      chat: "Database scenario",
-      target: server.id,
-      ...(action.kind === "sql" &&
-        action.text === statementsFor(engine).edited && {
-          text: { value: action.text, sources: ["public"] },
-        }),
-    }),
-  });
-  const results = createResults(session, {
-    maxRows: n,
-    maxValueBytes: name === "utf8Delivery" ? 5 : 4096,
-  });
-  const queries = createSqlQueries({
-    session,
-    catalog,
-    connections,
-    results,
-    approval,
-    audit,
-    maxPending: 4,
-    authorizeReplay: (scope, key) =>
-      key.sessionId === scope.sessionId && key.chatId === scope.chatId,
-  });
-  const invokeTool = createToolInvoker(
-    catalog,
-    async () => {
-      throw new Error("Unexpected tool");
-    },
-    { query: (scope, call) => queries.query(scope, call) },
-  );
-  function invoke(connectionId: string, sql: string, callId = "query") {
-    return invokeTool(scope, {
-      toolId: tool!.id,
-      revision: tool!.revision,
-      key: {
-        sessionId: scope.sessionId,
-        chatId,
-        profileId: "fixture",
-        dialogId: "db",
-        turnId: "1",
-        callId,
-      },
-      args: { connectionId, sql },
-    }).then((reply) => checked(reply, "REPLY"));
-  }
-  async function prompt(sql: string) {
-    const pending = nextPrompt;
-    const prompt = await Promise.race([
-      pending.promise,
-      delay(4_000, undefined, { ref: false }).then(() => {
-        throw new Error("Missing SQL prompt");
-      }),
-    ]);
-    nextPrompt = Promise.withResolvers<ApprovalPrompt>();
-    checked(prompt, "APPROVAL");
-    assert.equal(prompt.text, sql);
-    assert.equal(prompt.action.kind, "sql");
-    return prompt;
-  }
-  async function hostname() {
-    const pinned = await resolveTarget(scope, server.id);
-    try {
-      return await openSsh(
-        pinned,
-        "/usr/bin/hostname",
-        await prepareSshDiagnostics(),
-        undefined,
-        scope.signal,
-      );
-    } finally {
-      await pinned.release();
-    }
-  }
-  return {
-    session,
-    chatId,
-    scope,
-    tunnels,
-    readStats,
-    login,
-    invoke,
-    prompt,
-    approval,
-    entries: async () => checked(await audit.entries({}), "AUDIT"),
-    results,
-    hostname,
-    executeStarts: () => executeStarts,
-    promptCount: () => promptCount,
-  };
-}
-
-export async function databaseCases(engine: keyof typeof engines): Promise<void> {
+export async function databaseCases(engine: Engine): Promise<void> {
   const name = process.env.SD_DB_CASE;
   assert.ok(
     name &&
       (cases.includes(name) ||
         ["down", "downLive", "observer"].includes(name) ||
-        (engine === "clickhouse" && clickhouseExtraCases.includes(name))),
+        (engine === "clickhouse" && clickhouseExtraCases.includes(name)) ||
+        ((engine === "mysql" || engine === "mariadb") && Object.hasOwn(mysqlExtraCases, name))),
     "Invalid database case",
   );
   await test(`${engine} reader over tunnel: ${name}`, { timeout: 25_000 }, async (t) => {
@@ -325,9 +28,13 @@ export async function databaseCases(engine: keyof typeof engines): Promise<void>
   });
 }
 
-async function scenario(t: TestContext, engine: keyof typeof engines, name: string) {
-  const statements = statementsFor(engine);
+async function scenario(t: TestContext, engine: Engine, name: string) {
   const f = await fixture(t, engine, name);
+  const jsonWarning = name === "json" ? t.mock.method(console, "warn", () => {}) : undefined;
+  const statements =
+    engine === "mysql" || engine === "mariadb"
+      ? { ...statementsFor(engine), ...mysqlStatements }
+      : statementsFor(engine);
   if (name === "down") {
     await assert.rejects(f.login(), { message: "DB_UNREACHABLE" });
     const hostname = await f.hostname();
@@ -340,38 +47,76 @@ async function scenario(t: TestContext, engine: keyof typeof engines, name: stri
   if (name === "observer") {
     const endpoint = f.tunnels[0]?.endpoint;
     assert.ok(endpoint);
-    if (engine === "postgres") {
-      const client = new pg.Client({
+    if (engine === "mysql" || engine === "mariadb") {
+      const password = process.env.SD_DB_PASSWORD;
+      assert.ok(password);
+      const client = await mysql2.createConnection({
         ...endpoint,
-        user: "reader",
-        password: process.env.SD_DB_PASSWORD,
+        user: reader(engine),
+        password,
+        ...(f.target.mysqlServerPublicKey && { serverPublicKey: f.target.mysqlServerPublicKey }),
         database: "shop",
-        application_name: "server-debugger",
-        ssl: false,
       });
       try {
-        await client.connect();
-        assert.equal((await client.query(statements.observerStatement)).rowCount, 1);
+        const [rows] = await client.query(statements.observerStatement);
+        assert.ok(Array.isArray(rows) && rows.length === 1);
+        const [prepared] = await client.execute(mysqlStatements.observerPrepared);
+        assert.ok(Array.isArray(prepared) && prepared.length === 1);
       } finally {
         await client.end();
       }
       return;
     }
-    const target = engines[engine].target;
-    const client = engines[engine].driver(
-      { id: connectionId, target, endpoint },
-      { username: "reader", password: process.env.SD_DB_PASSWORD! },
-    );
-    try {
-      const response = await client.execute(statements.observerStatement, {
-        maxRows: 1,
-        maxBytes: 100,
-        timeoutMs: 3000,
-      });
-      assert.equal(response.rows.length, 1);
-    } finally {
-      await client.close?.();
+    if (engine === "clickhouse") {
+      const password = process.env.SD_DB_PASSWORD;
+      assert.ok(password);
+      const client = f.rawDriver(
+        { id: connectionId, target: f.target, endpoint },
+        { username: "reader", password },
+      );
+      try {
+        const response = await client.execute(statements.observerStatement, {
+          maxRows: 1,
+          maxBytes: 100,
+          timeoutMs: 3000,
+        });
+        assert.equal(response.rows.length, 1);
+      } finally {
+        await client.close?.();
+      }
+      return;
     }
+    const client = new pg.Client({
+      ...endpoint,
+      user: "reader",
+      password: process.env.SD_DB_PASSWORD,
+      database: "shop",
+      application_name: "server-debugger",
+      ssl: false,
+    });
+    try {
+      await client.connect();
+      assert.equal((await client.query(statements.observerStatement)).rowCount, 1);
+    } finally {
+      await client.end();
+    }
+    return;
+  }
+  if (name === "do") {
+    for (const [id, sql] of Object.entries({
+      do: mysqlStatements.do,
+      read: mysqlStatements.afterDo,
+    })) {
+      const pending = f.invoke(connectionId, sql, id);
+      f.approval.decide((await f.prompt(sql)).id, { kind: "allow" });
+      assert.equal((await pending).status, "ok");
+    }
+    assert.equal(f.executeStarts(), 2);
+    assert.deepEqual(f.readStats, [{ driverRows: 1, lookaheadRows: 0 }]);
+    assert.deepEqual(
+      (await f.entries()).map((entry) => entry.type === "SQL" && entry.dbms),
+      [engine, engine],
+    );
     return;
   }
   if (name === "downLive") {
@@ -515,7 +260,19 @@ async function scenario(t: TestContext, engine: keyof typeof engines, name: stri
     return;
   }
   assert.equal(result.status, "ok");
-  if (name === "utf8Delivery") {
+  if (name === "json") {
+    assert.equal(jsonWarning?.mock.callCount(), 0);
+    assert.ok(result.result?.kind === "reference");
+    const page = f.results.read(f.scope, result.result.resultId, { kind: "operator" });
+    assert.ok(page.kind === "page");
+    assert.deepEqual(page.columns, [{ id: 0, heading: "private_doc" }]);
+    assert.deepEqual(
+      page.rows.map(({ cells }) => cells),
+      [['"тест😀"']],
+    );
+    assert.equal(page.truncated, true);
+    assert.deepEqual(f.readStats, [{ driverRows: 1, lookaheadRows: 1 }]);
+  } else if (name === "utf8Delivery") {
     assert.deepEqual(result.result, {
       kind: "data",
       columnIds: [0],
@@ -561,5 +318,8 @@ async function scenario(t: TestContext, engine: keyof typeof engines, name: stri
 }
 
 const engine = process.env.SD_DB_ENGINE;
-assert.ok(engine === "postgres" || engine === "clickhouse", "Missing database engine");
+assert.ok(
+  engine === "postgres" || engine === "clickhouse" || engine === "mysql" || engine === "mariadb",
+  "Unknown database fixture",
+);
 await databaseCases(engine);

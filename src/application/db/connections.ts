@@ -5,6 +5,7 @@ import type { Scope, Session } from "../session";
 export interface DbTarget extends DbDestination {
   readonly serverId: string;
   readonly engine: DbEngine;
+  readonly mysqlServerPublicKey?: string;
 }
 
 export interface Tunnel {
