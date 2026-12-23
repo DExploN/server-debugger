@@ -277,7 +277,7 @@
 
 ### T09
 
-- [ ] **Task 09. Декларативный каталог и штатный вход утилиты**
+- [x] **Task 09. Декларативный каталог и штатный вход утилиты**
 
   **Зависимости**  [T08](01-core.md#t08) · **Спецификация**  [plugins/README.md](../../specs/plugins/README.md), [plugins/development.md](../../specs/plugins/development.md), [operations/approval.md](../../specs/operations/approval.md)
 
@@ -304,4 +304,4 @@
   - [x] **T09.4** В `read.ts` читать только разрешённый комплект из корневого `plugins/`, без следования за пределы и без исполнения скриптов. В `catalog.ts` опубликовать валидный набор, сообщить оператору причину конфликта. В `invoke.ts` сверить актуальность revision и аргументы перед преобразованием в ActionRequest. Поиск и описание не запускают утилиту.
   - [x] **T09.5** Добавить `plugins/hostname/plugin.json` с фиксированной командой hostname и параметром логической цели. Зарегистрировать в композиции. Проверить отдельно разовое выполнение, выдачу постоянного допуска шаблону и его сохранение после изменения описания. Манифесты и тесты остаются в Git. Включить этот проверенный проектный тест в Vitest, сторонние тесты из изменяемого каталога не импортировать в доверенный процесс.
   - [x] **T09.6** Проверить `pnpm test:unit tests/unit/catalog.test.ts && pnpm test:unit plugins/hostname/tests/hostname.test.ts`. Ожидать PASS — разрешённая операция достигает одного исполнителя, неправильный вход и отсутствие прав дают ноль, неподдерживаемый SDK объяснён.
-  - [ ] **T09.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T09 validate manifests and route tools through the application"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T09.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T09 validate manifests and route tools through the application"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).

@@ -85,7 +85,7 @@
 
 ### T12
 
-- [ ] **Task 12. Доверие SSH, данные двух серверов и независимый наблюдатель**
+- [x] **Task 12. Доверие SSH, данные двух серверов и независимый наблюдатель**
 
   **Зависимости**  [T11](02-environment.md#t11) · **Спецификация**  [tests/environment/ssh.md](../../specs/tests/environment/ssh.md), [tests/scenarios/ssh.md](../../specs/tests/scenarios/ssh.md), [tests/scenarios/README.md](../../specs/tests/scenarios/README.md)
 
@@ -115,4 +115,4 @@
   - [x] **T12.5** В `streams.sh` вывести output и problem раздельно, вернуть 7. В `append-wait.sh` записать уникальную строку, закрыть файл и ждать сигнала. В `observe.mjs` фиксировать запуск по уникальной метке до файлового действия, независимо читать её и состояние файла. Для записи от tester в закрытый файл подтвердить один старт, отказ ОС и неизменные байты. Не давать плагины, Docker API или административные права клиенту.
   - [x] **T12.6** Зарегистрировать `ready-one` и `ready-two`, выполнить пробу OpenSSH до начала измерения. Проверить точный список алиасов, разные ключи узлов и наблюдаемость контрольного запуска. В `ssh-ready.test.mjs` параллельно запустить два `run(["ready-one"])` с одинаковым алиасом и разными файловыми маркерами. Барьер контроллера удерживает второй до окончания очистки первого. До неё оба читают только свой маркер, затем второй снова подтверждает свой. Сбрасывать изменения ключей внутри каждого случая.
   - [x] **T12.7** Проверить `node --test tests/contracts/ssh-ready.test.mjs && pnpm test:integration ready-one && pnpm test:integration ready-two`. Ожидать PASS — профили разделены, на одном узле нет test-stage, доступность и данные подтверждены контроллером, доверие не устанавливается из первого сетевого ответа.
-  - [ ] **T12.8** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T12 seed independent ssh nodes and observe marked effects"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T12.8** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T12 seed independent ssh nodes and observe marked effects"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
