@@ -1,0 +1,4 @@
+{"id":0,"result":{"userAgent":"fixture","codexHome":"/fixture","platformFamily":"unix","platformOs":"linux"}}
+{"id":0,"method":"item/tool/call","params":{"threadId":"thread","turnId":"turn","callId":"first","namespace":null,"tool":"describe_tool","arguments":{"name":"😀"}}}
+{"id":"0","method":"item/tool/call","params":{"threadId":"thread","turnId":"turn","callId":"second","namespace":null,"tool":"describe_tool","arguments":{}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"item","delta":"😀"}}

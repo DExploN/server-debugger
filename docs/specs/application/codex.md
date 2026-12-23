@@ -2,6 +2,14 @@
 
 [↑ Приложение](README.md)
 
+## Обмен сообщениями в ядре
+
+[Транспорт](../../../src/host/codex/transport.ts) работает с уже открытыми потоками stdio. Он собирает кадры до LF, проверяет UTF-8 и передаёт текст [декодеру протокола](../../../src/host/codex/protocol.ts). Кадры и очереди ограничены. Диагностический поток stderr читается отдельно от ответов. Незавершённый кадр при закрытии считается ошибкой.
+
+Каждое подключение получает собственный идентификатор. Входящие и исходящие запросы учитываются раздельно. Число `0` и строка `"0"` обозначают разные запросы. Уведомление `initialized` отправляется после проверки успешного ответа на `initialize`. Закрытие соединения завершает ожидания этого соединения.
+
+[Контрактные тесты](../../../tests/contracts/codex-stdio.test.ts) используют синтетические потоки. Запуск App Server из окна, авторизация и выполнение реальных ходов пока не подключены.
+
 ## В макете
 
 Роль агента выполняют обработчики страницы. Разбор нескольких фраз, шаблонные ответы и изменение описания утилиты не обращаются к Codex. Состояние диалогов существует в памяти страницы.
@@ -25,7 +33,7 @@
 
 ## Проверено отдельно для Codex CLI 0.179.0
 
-Для проверки протокола использовались типы, сгенерированные вне рабочего дерева командой `codex app-server generate-ts --experimental --out <каталог>`.
+`pnpm check:codex` проверяет точную версию CLI, генерирует экспериментальные типы и компилирует примеры полей рукопожатия, чтения настроек и учётной записи, создания и возобновления диалога, хода и динамического инструмента. Проверка типов требует, чтобы в параметрах `thread/resume` отсутствовал ключ `dynamicTools`. Скрипт использует временный каталог сборки с отдельным профилем и удаляет его после прогона.
 
 | Контракт | Что обнаружено |
 | --- | --- |
@@ -34,6 +42,33 @@
 | `thread/resume` | В параметрах этой версии нет `dynamicTools`. Отдельный метод замены списка инструментов в активном диалоге не найден |
 
 Это наблюдение о схеме установленного CLI. Оно не подтверждает изоляцию процесса или восстановление временного диалога после завершения процесса. При смене версии нужно сверить схему и поведение с [описанием App Server](https://developers.openai.com/codex/app-server/).
+
+### Воспроизведение проверки в Docker
+
+На Linux amd64 с UID:GID `1001:1001` команда `make prepare` готовит базовый образ и кеш зависимостей проекта. Соберите поверх него образ с закреплённым выпуском Codex из публичного npm.
+
+```sh
+make prepare
+(
+  set -eu
+  cli_home=$(mktemp -d)
+  trap 'rm -rf -- "$cli_home"' EXIT
+  env -i PATH=/usr/bin:/bin HOME="$cli_home" DOCKER_BUILDKIT=1 \
+    docker --host=unix:///var/run/docker.sock build --builder default \
+    --platform linux/amd64 -t server-debugger-codex:probe - <<'DOCKERFILE'
+FROM server-debugger-runner:1001-1001
+USER root
+RUN env -i PATH=/usr/local/bin:/usr/bin:/bin npm install --global --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --userconfig=/dev/null --cache=/tmp/codex-npm-cache @openai/codex@0.179.0 \
+    && node -e 'const assert = require("node:assert/strict"); const root = "/usr/local/lib/node_modules/@openai/codex"; assert.equal(require(root + "/package.json").version, "0.179.0"); assert.equal(require(root + "/node_modules/@openai/codex-linux-x64/package.json").version, "0.179.0-linux-x64")' \
+    && rm -rf /tmp/codex-npm-cache
+USER 1001:1001
+DOCKERFILE
+)
+
+make check RUNNER_IMAGE=server-debugger-codex:probe CHECK_COMMAND="pnpm check:codex"
+```
+
+Только подготовка образов и кеша использует сеть. Проверка выполняется в одноразовом контейнере без сети, портов, сокета Docker и личных файлов. CLI запускается для вывода версии и генерации типов.
 
 ## Предложение по интеграции
 

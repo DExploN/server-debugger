@@ -1,0 +1,514 @@
+export type RpcId = string | number;
+
+export type RpcError = { code: number; message: string; data?: unknown };
+export type RpcReply = { id: RpcId; result: unknown } | { id: RpcId; error: RpcError };
+export type ServerRequest = { id: RpcId; method: string; params?: unknown };
+export type ServerNotification = { method: string; params?: unknown };
+export type IncomingFrame = RpcReply | ServerRequest | ServerNotification;
+
+type ApprovalPolicy =
+  | "never"
+  | "on-request"
+  | "untrusted"
+  | {
+      granular: {
+        sandbox_approval: boolean;
+        rules: boolean;
+        skill_approval: boolean;
+        request_permissions: boolean;
+        mcp_elicitations: boolean;
+      };
+    };
+
+type ThreadOptions = {
+  cwd?: string | null;
+  approvalPolicy?: ApprovalPolicy | null;
+  sandbox?: "read-only" | "workspace-write" | "danger-full-access" | null;
+};
+
+type DynamicTool = {
+  type: "function";
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  deferLoading?: boolean;
+};
+
+type TextInput = {
+  type: "text";
+  text: string;
+  text_elements: readonly {
+    byteRange: { start: number; end: number };
+    placeholder: string | null;
+  }[];
+};
+
+type RequestParams = {
+  initialize: {
+    clientInfo: { name: string; title: string | null; version: string };
+    capabilities: { experimentalApi: true; requestAttestation: boolean };
+  };
+  "config/read": { includeLayers?: boolean; cwd?: string | null };
+  "account/read": { refreshToken?: boolean };
+  "thread/start": ThreadOptions & {
+    ephemeral?: boolean | null;
+    isolatedDynamicTools?: boolean;
+    dynamicTools?: readonly DynamicTool[] | null;
+  };
+  "thread/resume": ThreadOptions & { threadId: string };
+  "turn/start": { threadId: string; input: readonly TextInput[] };
+  "turn/interrupt": { threadId: string; turnId: string };
+};
+
+export type ClientMethod = keyof RequestParams;
+export type ClientRequest = {
+  [Method in ClientMethod]: { id: RpcId; method: Method; params: RequestParams[Method] };
+}[ClientMethod];
+
+export class ProtocolError extends Error {
+  readonly code: "FRAME" | "INVALID_ID";
+
+  constructor(code: "FRAME" | "INVALID_ID") {
+    super(code === "INVALID_ID" ? "Invalid Codex RPC ID" : "Invalid Codex protocol frame");
+    this.code = code;
+  }
+}
+
+function check(valid: boolean): asserts valid {
+  if (!valid) throw new ProtocolError("FRAME");
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function string(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function boolean(value: unknown): value is boolean {
+  return typeof value === "boolean";
+}
+
+function integer(value: unknown): value is number {
+  return Number.isSafeInteger(value);
+}
+
+function nullableString(value: unknown): boolean {
+  return value === null || string(value);
+}
+
+function fields(value: Record<string, unknown>, ...keys: string[]): boolean {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+function readId(value: unknown): RpcId {
+  if (string(value) || integer(value)) return value;
+  throw new ProtocolError("INVALID_ID");
+}
+
+// JSON.parse owns grammar validation. Scan raw tokens first to retain key multiplicity and ID spelling.
+function checkWireTokens(line: string) {
+  const token = /("(?:[^"\\]|\\[\s\S])*")([\t\r\n ]*:)?|[{}[\]]/g;
+  const numberToken = /[\t\r\n ]*(-?\d[^\t\r\n ,}\]]*)/y;
+  const scopes: Array<Set<string> | null> = [];
+  let paramsStart = -1;
+  let paramsIdToken: string | undefined;
+  for (const match of line.matchAll(token)) {
+    const [raw, quoted, colon] = match;
+    if (raw === "{" || raw === "[") {
+      scopes.push(raw === "{" ? new Set() : null);
+    } else if (raw === "}" || raw === "]") {
+      scopes.pop();
+      if (scopes.length === 1) paramsStart = -1;
+    } else if (quoted !== undefined && colon !== undefined) {
+      const scope = scopes.at(-1);
+      check(scope != null);
+      const key: unknown = JSON.parse(quoted);
+      check(string(key) && key !== "__proto__" && key !== "constructor" && key !== "prototype");
+      check(!scope.has(key));
+      scope.add(key);
+
+      const valueStart = match.index + raw.length;
+      if (scopes.length === 1 && key === "params") paramsStart = valueStart;
+      const envelopeId = scopes.length === 1 && key === "id";
+      const paramsId = scopes.length === 2 && paramsStart >= 0 && key === "requestId";
+      if (envelopeId || paramsId) {
+        numberToken.lastIndex = valueStart;
+        const source = numberToken.exec(line)?.[1];
+        if (envelopeId) checkNumericId(source);
+        else paramsIdToken = source;
+      }
+    }
+  }
+  return paramsIdToken;
+}
+
+function checkNumericId(source: string | undefined) {
+  if (source === undefined) return;
+  // Codex uses an integer token for numeric IDs, so fractions and exponents cannot alias an ID.
+  if (!/^-?(?:0|[1-9]\d*)$/.test(source) || !integer(Number(source))) {
+    throw new ProtocolError("INVALID_ID");
+  }
+}
+
+export function decodeReply(frame: unknown): RpcReply {
+  check(object(frame) && Object.hasOwn(frame, "id"));
+  const id = readId(frame.id);
+  if (Object.hasOwn(frame, "result")) {
+    check(fields(frame, "id", "result") && frame.result !== undefined);
+    return { id, result: frame.result };
+  }
+  const error = frame.error;
+  check(fields(frame, "id", "error") && object(error));
+  check(fields(error, "code", "message", "data") && integer(error.code) && string(error.message));
+  return { id, error: { ...error, code: error.code, message: error.message } };
+}
+
+export function decodeFrame(line: string): IncomingFrame {
+  let frame: unknown;
+  let paramsIdToken;
+  try {
+    paramsIdToken = checkWireTokens(line);
+    frame = JSON.parse(line);
+  } catch (error) {
+    if (error instanceof ProtocolError) throw error;
+    throw new ProtocolError("FRAME");
+  }
+  check(object(frame));
+  if (Object.hasOwn(frame, "id")) readId(frame.id);
+  if (!Object.hasOwn(frame, "method")) return decodeReply(frame);
+  check(fields(frame, "id", "method", "params") && string(frame.method) && frame.method.length > 0);
+
+  const { method, params } = frame;
+  if (Object.hasOwn(frame, "id")) {
+    if (method === "item/tool/call") {
+      check(
+        object(params) &&
+          hasTurnIds(params) &&
+          string(params.callId) &&
+          nullableString(params.namespace) &&
+          string(params.tool) &&
+          Object.hasOwn(params, "arguments") &&
+          (!Object.hasOwn(params, "supportedResultFormat") ||
+            params.supportedResultFormat === "structuredContent"),
+      );
+    }
+    return { ...frame, id: readId(frame.id), method };
+  }
+
+  switch (method) {
+    case "item/agentMessage/delta":
+      check(object(params) && hasTurnIds(params) && string(params.itemId) && string(params.delta));
+      break;
+    case "turn/started":
+    case "turn/completed":
+      check(object(params) && string(params.threadId) && isTurn(params.turn));
+      break;
+    case "serverRequest/resolved":
+      check(object(params) && string(params.threadId));
+      checkNumericId(paramsIdToken);
+      readId(params.requestId);
+      break;
+  }
+  return { ...frame, method };
+}
+
+function hasTurnIds(value: Record<string, unknown>): boolean {
+  return string(value.threadId) && string(value.turnId);
+}
+
+function isTurn(value: unknown): boolean {
+  return (
+    object(value) &&
+    string(value.id) &&
+    nullableString(value.clientTurnId) &&
+    nullableString(value.rootTurnId) &&
+    Array.isArray(value.items) &&
+    value.items.every(object) &&
+    (value.itemsView === "notLoaded" ||
+      value.itemsView === "summary" ||
+      value.itemsView === "full") &&
+    (value.status === "completed" ||
+      value.status === "interrupted" ||
+      value.status === "failed" ||
+      value.status === "inProgress") &&
+    (value.error === null || (object(value.error) && string(value.error.message))) &&
+    (value.startedAt === null || integer(value.startedAt)) &&
+    (value.completedAt === null || integer(value.completedAt)) &&
+    (value.durationMs === null || integer(value.durationMs))
+  );
+}
+
+export function decodeResult(method: ClientMethod, result: unknown): unknown {
+  check(object(result));
+  switch (method) {
+    case "initialize":
+      check(
+        string(result.userAgent) &&
+          string(result.codexHome) &&
+          string(result.platformFamily) &&
+          string(result.platformOs),
+      );
+      break;
+    case "config/read":
+      check(
+        object(result.config) &&
+          optional(
+            result.config,
+            "approval_policy",
+            (value) => value === null || isApprovalPolicy(value),
+          ) &&
+          optional(result.config, "sandbox_mode", isSandboxMode) &&
+          object(result.origins) &&
+          (result.layers === null || (Array.isArray(result.layers) && result.layers.every(object))),
+      );
+      break;
+    case "account/read":
+      check(
+        isAccount(result.account) &&
+          nullableString(result.userId) &&
+          boolean(result.requiresOpenaiAuth) &&
+          (result.workspaceRouting === null ||
+            (object(result.workspaceRouting) &&
+              string(result.workspaceRouting.chatgptAccountId) &&
+              string(result.workspaceRouting.backendOrigin) &&
+              (result.workspaceRouting.accountRoutingOverride === "NO_CONSTRAINT" ||
+                result.workspaceRouting.accountRoutingOverride === "us" ||
+                result.workspaceRouting.accountRoutingOverride === "us_cr"))),
+      );
+      break;
+    case "thread/start":
+    case "thread/resume":
+      check(
+        object(result.thread) &&
+          string(result.thread.id) &&
+          boolean(result.thread.ephemeral) &&
+          string(result.cwd) &&
+          isApprovalPolicy(result.approvalPolicy) &&
+          (result.approvalsReviewer === "user" ||
+            result.approvalsReviewer === "auto_review" ||
+            result.approvalsReviewer === "guardian_subagent") &&
+          isSandbox(result.sandbox),
+      );
+      break;
+    case "turn/start":
+      check(isTurn(result.turn));
+      break;
+    case "turn/interrupt":
+      check(fields(result));
+      break;
+    default:
+      throw new ProtocolError("FRAME");
+  }
+  return result;
+}
+
+function isAccount(value: unknown): boolean {
+  if (value === null) return true;
+  if (!object(value)) return false;
+  switch (value.type) {
+    case "apiKey":
+    case "gcp":
+      return true;
+    case "chatgpt":
+      return (
+        nullableString(value.email) && string(value.planType) && nullableString(value.workspaceName)
+      );
+    case "amazonBedrock":
+      return boolean(value.usesCodexManagedCredentials);
+    default:
+      return false;
+  }
+}
+
+function isApprovalPolicy(value: unknown): boolean {
+  return (
+    value === "never" ||
+    value === "on-request" ||
+    value === "untrusted" ||
+    (object(value) &&
+      object(value.granular) &&
+      boolean(value.granular.sandbox_approval) &&
+      boolean(value.granular.rules) &&
+      boolean(value.granular.skill_approval) &&
+      boolean(value.granular.request_permissions) &&
+      boolean(value.granular.mcp_elicitations))
+  );
+}
+
+function isSandbox(value: unknown): boolean {
+  if (!object(value)) return false;
+  switch (value.type) {
+    case "dangerFullAccess":
+      return true;
+    case "readOnly":
+      return boolean(value.networkAccess);
+    case "externalSandbox":
+      return value.networkAccess === "restricted" || value.networkAccess === "enabled";
+    case "workspaceWrite":
+      return (
+        Array.isArray(value.writableRoots) &&
+        value.writableRoots.every(string) &&
+        boolean(value.networkAccess) &&
+        boolean(value.excludeTmpdirEnvVar) &&
+        boolean(value.excludeSlashTmp)
+      );
+    default:
+      return false;
+  }
+}
+
+function optional(value: Record<string, unknown>, key: string, guard: (input: unknown) => boolean) {
+  return !Object.hasOwn(value, key) || guard(value[key]);
+}
+
+function isSandboxMode(value: unknown): boolean {
+  return (
+    value === null ||
+    value === "read-only" ||
+    value === "workspace-write" ||
+    value === "danger-full-access"
+  );
+}
+
+function isThreadOptions(params: Record<string, unknown>): boolean {
+  return (
+    optional(params, "cwd", nullableString) &&
+    optional(params, "approvalPolicy", (value) => value === null || isApprovalPolicy(value)) &&
+    optional(params, "sandbox", isSandboxMode)
+  );
+}
+
+function isDynamicTool(value: unknown): boolean {
+  return (
+    object(value) &&
+    fields(value, "type", "name", "description", "inputSchema", "deferLoading") &&
+    value.type === "function" &&
+    string(value.name) &&
+    string(value.description) &&
+    Object.hasOwn(value, "inputSchema") &&
+    value.inputSchema !== undefined &&
+    optional(value, "deferLoading", boolean)
+  );
+}
+
+function isTextInput(value: unknown): boolean {
+  return (
+    object(value) &&
+    fields(value, "type", "text", "text_elements") &&
+    value.type === "text" &&
+    string(value.text) &&
+    Array.isArray(value.text_elements) &&
+    value.text_elements.every(
+      (element: unknown) =>
+        object(element) &&
+        object(element.byteRange) &&
+        integer(element.byteRange.start) &&
+        integer(element.byteRange.end) &&
+        element.byteRange.start >= 0 &&
+        element.byteRange.end >= element.byteRange.start &&
+        nullableString(element.placeholder),
+    )
+  );
+}
+
+export function decodeRequest(frame: unknown): ClientRequest {
+  check(object(frame) && fields(frame, "id", "method", "params") && Object.hasOwn(frame, "id"));
+  readId(frame.id);
+  const { params } = frame;
+  check(object(params));
+  switch (frame.method) {
+    case "initialize": {
+      const { clientInfo, capabilities } = params;
+      check(
+        fields(params, "clientInfo", "capabilities") &&
+          object(clientInfo) &&
+          object(capabilities) &&
+          fields(clientInfo, "name", "title", "version") &&
+          string(clientInfo.name) &&
+          nullableString(clientInfo.title) &&
+          string(clientInfo.version) &&
+          fields(capabilities, "experimentalApi", "requestAttestation") &&
+          capabilities.experimentalApi === true &&
+          boolean(capabilities.requestAttestation),
+      );
+      break;
+    }
+    case "config/read":
+      check(
+        fields(params, "includeLayers", "cwd") &&
+          optional(params, "includeLayers", boolean) &&
+          optional(params, "cwd", nullableString),
+      );
+      break;
+    case "account/read":
+      check(fields(params, "refreshToken") && optional(params, "refreshToken", boolean));
+      break;
+    case "thread/start":
+      check(
+        fields(
+          params,
+          "cwd",
+          "approvalPolicy",
+          "sandbox",
+          "ephemeral",
+          "isolatedDynamicTools",
+          "dynamicTools",
+        ) &&
+          isThreadOptions(params) &&
+          optional(params, "ephemeral", (value) => value === null || boolean(value)) &&
+          optional(params, "isolatedDynamicTools", boolean) &&
+          optional(
+            params,
+            "dynamicTools",
+            (value) => value === null || (Array.isArray(value) && value.every(isDynamicTool)),
+          ),
+      );
+      break;
+    case "thread/resume":
+      check(
+        fields(params, "threadId", "cwd", "approvalPolicy", "sandbox") &&
+          string(params.threadId) &&
+          isThreadOptions(params),
+      );
+      break;
+    case "turn/start":
+      check(
+        fields(params, "threadId", "input") &&
+          string(params.threadId) &&
+          Array.isArray(params.input) &&
+          params.input.every(isTextInput),
+      );
+      break;
+    case "turn/interrupt":
+      check(fields(params, "threadId", "turnId") && hasTurnIds(params));
+      break;
+    default:
+      throw new ProtocolError("FRAME");
+  }
+  return frame as ClientRequest;
+}
+
+export function decodeToolResult(result: unknown): unknown {
+  check(
+    object(result) &&
+      fields(result, "contentItems", "success") &&
+      boolean(result.success) &&
+      Array.isArray(result.contentItems) &&
+      result.contentItems.every(
+        (item: unknown) =>
+          object(item) &&
+          ((item.type === "inputText" && fields(item, "type", "text") && string(item.text)) ||
+            (item.type === "inputImage" &&
+              fields(item, "type", "imageUrl") &&
+              string(item.imageUrl)) ||
+            (item.type === "inputAudio" &&
+              fields(item, "type", "audioUrl") &&
+              string(item.audioUrl))),
+      ),
+  );
+  return result;
+}

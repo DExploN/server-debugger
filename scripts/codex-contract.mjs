@@ -1,0 +1,163 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const expectedVersion = "codex-cli 0.179.0";
+const output = process.env.SD_OUT;
+if (!output) throw new Error("Run check:codex in the isolated Codex probe runner.");
+
+const cwd = mkdtempSync(join(output, "codex-contract-"));
+try {
+  const home = join(cwd, "home");
+  const codexHome = join(home, ".codex");
+  mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+  const options = {
+    cwd,
+    env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, CODEX_HOME: codexHome },
+  };
+
+  const version = execFileSync("codex", ["--version"], {
+    ...options,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  }).trim();
+  if (version !== expectedVersion) {
+    throw new Error(`Expected ${expectedVersion}, got ${version}. Revalidate the Codex contract.`);
+  }
+
+  execFileSync("codex", ["app-server", "generate-ts", "--experimental", "--out", "bindings"], {
+    ...options,
+    stdio: "inherit",
+  });
+
+  writeFileSync(
+    join(cwd, "contract.ts"),
+    `
+import type { InitializeParams } from "./bindings/InitializeParams";
+import type { InitializeResponse } from "./bindings/InitializeResponse";
+import type { AgentMessageDeltaNotification } from "./bindings/v2/AgentMessageDeltaNotification";
+import type { ConfigReadParams } from "./bindings/v2/ConfigReadParams";
+import type { ConfigReadResponse } from "./bindings/v2/ConfigReadResponse";
+import type { DynamicToolCallParams } from "./bindings/v2/DynamicToolCallParams";
+import type { DynamicToolCallResponse } from "./bindings/v2/DynamicToolCallResponse";
+import type { GetAccountParams } from "./bindings/v2/GetAccountParams";
+import type { GetAccountResponse } from "./bindings/v2/GetAccountResponse";
+import type { ThreadResumeParams } from "./bindings/v2/ThreadResumeParams";
+import type { ThreadResumeResponse } from "./bindings/v2/ThreadResumeResponse";
+import type { ThreadStartParams } from "./bindings/v2/ThreadStartParams";
+import type { ThreadStartResponse } from "./bindings/v2/ThreadStartResponse";
+import type { TurnCompletedNotification } from "./bindings/v2/TurnCompletedNotification";
+import type { TurnInterruptParams } from "./bindings/v2/TurnInterruptParams";
+import type { TurnInterruptResponse } from "./bindings/v2/TurnInterruptResponse";
+import type { TurnStartParams } from "./bindings/v2/TurnStartParams";
+import type { TurnStartResponse } from "./bindings/v2/TurnStartResponse";
+
+const cwd = "/fixture";
+const threadId = "thread";
+const turnId = "turn";
+
+const initialize = {
+  clientInfo: { name: "server_debugger", title: null, version: "fixture" },
+  capabilities: { experimentalApi: true, requestAttestation: false },
+} satisfies InitializeParams;
+const initialized = {
+  userAgent: "fixture", codexHome: cwd, platformFamily: "unix", platformOs: "linux",
+} satisfies InitializeResponse;
+
+const configRead = { includeLayers: true, cwd } satisfies ConfigReadParams;
+const config = {
+  config: { approval_policy: "never", sandbox_mode: "read-only" },
+  origins: {},
+  layers: null,
+} satisfies Pick<ConfigReadResponse, "origins" | "layers"> & {
+  config: Pick<ConfigReadResponse["config"], "approval_policy" | "sandbox_mode">;
+};
+const accountRead = { refreshToken: false } satisfies GetAccountParams;
+const account = {
+  account: null, userId: null, requiresOpenaiAuth: true, workspaceRouting: null,
+} satisfies GetAccountResponse;
+const signedInAccounts = [
+  { type: "apiKey" },
+  { type: "gcp" },
+  { type: "chatgpt", email: "user@example.test", planType: "plus", workspaceName: "fixture" },
+  { type: "amazonBedrock", usesCodexManagedCredentials: true },
+] satisfies NonNullable<GetAccountResponse["account"]>[];
+
+const threadStart = {
+  cwd, approvalPolicy: "never", sandbox: "read-only",
+  isolatedDynamicTools: true,
+  dynamicTools: [{
+    type: "function", name: "describe_tool", description: "Describe a fixture tool",
+    inputSchema: { type: "object" }, deferLoading: false,
+  }],
+} satisfies ThreadStartParams;
+const threadResume = {
+  threadId, cwd, approvalPolicy: "never", sandbox: "read-only",
+} satisfies ThreadResumeParams;
+const dynamicToolsUnavailableOnResume: "dynamicTools" extends keyof ThreadResumeParams
+  ? false : true = true;
+
+type ObservedThread<R extends ThreadStartResponse | ThreadResumeResponse> =
+  Pick<R, "cwd" | "approvalPolicy" | "approvalsReviewer" | "sandbox"> & {
+    thread: Pick<R["thread"], "id" | "ephemeral">;
+  };
+const thread = {
+  thread: { id: threadId, ephemeral: true },
+  cwd, approvalPolicy: "never", approvalsReviewer: "user",
+  sandbox: { type: "readOnly", networkAccess: false },
+} satisfies ObservedThread<ThreadStartResponse> & ObservedThread<ThreadResumeResponse>;
+
+const turnStart = {
+  threadId, input: [{ type: "text", text: "fixture", text_elements: [] }],
+} satisfies TurnStartParams;
+const turnResult = {
+  turn: {
+    id: turnId, clientTurnId: null, rootTurnId: null, items: [], itemsView: "full",
+    status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null,
+  },
+} satisfies TurnStartResponse;
+const turnInterrupt = { threadId, turnId } satisfies TurnInterruptParams;
+const interrupted = {} satisfies TurnInterruptResponse;
+const turnCompleted = {
+  threadId, turn: { ...turnResult.turn, status: "completed" },
+} satisfies TurnCompletedNotification;
+const delta = { threadId, turnId, itemId: "item", delta: "fixture" } satisfies AgentMessageDeltaNotification;
+
+const call = {
+  threadId, turnId, callId: "call", namespace: null, tool: "describe_tool",
+  arguments: { name: "fixture" },
+} satisfies DynamicToolCallParams;
+const structuredCall = {
+  ...call, supportedResultFormat: "structuredContent",
+} satisfies DynamicToolCallParams;
+const result = {
+  contentItems: [{ type: "inputText", text: "fixture" }], success: true,
+} satisfies DynamicToolCallResponse;
+`,
+  );
+
+  const tsc = fileURLToPath(import.meta.resolve("typescript/bin/tsc"));
+  execFileSync(
+    process.execPath,
+    [
+      tsc,
+      "--noEmit",
+      "--strict",
+      "--exactOptionalPropertyTypes",
+      "--target",
+      "es2024",
+      "--module",
+      "preserve",
+      "--lib",
+      "es2024",
+      "contract.ts",
+    ],
+    { ...options, stdio: "inherit" },
+  );
+  console.log(
+    `${version}: generated protocol contract matches; thread/resume has no dynamicTools.`,
+  );
+} finally {
+  rmSync(cwd, { recursive: true, force: true });
+}

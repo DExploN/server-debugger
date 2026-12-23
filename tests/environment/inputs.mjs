@@ -145,7 +145,14 @@ export function workspaceMounts(root = process.cwd(), onFile) {
       return;
     }
 
-    if (kind !== "file" && !extensions.has(extname(name)) && !name.endsWith(".Dockerfile")) return;
+    if (
+      kind !== "file" &&
+      !extensions.has(extname(name)) &&
+      !name.endsWith(".Dockerfile") &&
+      relativePath !== join("tests", "fixtures", "codex", "frames.jsonl")
+    ) {
+      return;
+    }
     const content = readInput(source, stat, relativePath);
     onFile?.(relativePath, content);
 
