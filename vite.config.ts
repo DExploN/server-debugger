@@ -1,0 +1,68 @@
+import { isBuiltin } from "node:module";
+import { resolve } from "node:path";
+import { defineConfig, normalizePath, type Plugin } from "vite";
+
+const project = process.cwd();
+const projectPrefix = normalizePath(project) + "/";
+
+function buildGraph(): Plugin {
+  return {
+    name: "build-graph",
+    generateBundle(_options, bundle) {
+      const chunks = Object.values(bundle)
+        .filter((output) => output.type === "chunk")
+        .map((chunk) => ({
+          file: chunk.fileName,
+          modules: Object.keys(chunk.modules).map((id) =>
+            id.startsWith(projectPrefix) ? id.slice(projectPrefix.length) : id,
+          ),
+          imports: chunk.imports,
+          dynamicImports: chunk.dynamicImports,
+        }));
+      const externals = new Set(
+        chunks
+          .flatMap(({ imports, dynamicImports }) => [...imports, ...dynamicImports])
+          .filter((id) => !Object.hasOwn(bundle, id)),
+      );
+      this.emitFile({
+        type: "asset",
+        fileName: "graph.json",
+        source: JSON.stringify({ chunks, externals: [...externals].sort() }, null, 2) + "\n",
+      });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  if (mode !== "main" && mode !== "preload" && mode !== "renderer") {
+    throw new Error("Use pnpm build to build main, preload and renderer.");
+  }
+
+  const renderer = mode === "renderer";
+  const root = renderer ? resolve(project, "src/renderer") : project;
+  const input = { main: "src/main/bootstrap.ts", preload: "src/preload/index.ts" };
+
+  return {
+    root,
+    base: "./",
+    publicDir: false,
+    plugins: [buildGraph()],
+    oxc: { jsx: { runtime: "automatic" } },
+    build: {
+      outDir: resolve(project, process.env.SD_OUT ?? ".", "dist", mode),
+      emptyOutDir: true,
+      rolldownOptions: {
+        input: resolve(root, renderer ? "index.html" : input[mode]),
+        external(id) {
+          if (id === "electron" && !renderer) return true;
+          if (!isBuiltin(id) && id !== "electron" && !id.startsWith("electron/")) return false;
+          if (mode === "main" && isBuiltin(id)) return true;
+          throw new Error(`Invalid ${mode} dependency: ${id}`);
+        },
+        output: renderer
+          ? {}
+          : { format: "cjs", entryFileNames: "index.cjs", codeSplitting: false },
+      },
+    },
+  };
+});

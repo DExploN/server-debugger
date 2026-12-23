@@ -17,7 +17,7 @@
 
 ### T01
 
-- [ ] **Task 01. Воспроизводимая сборка и тест границ процессов**
+- [x] **Task 01. Воспроизводимая сборка и тест границ процессов**
 
   **Зависимости**  Старт плана · **Спецификация**  [application/README.md](../../specs/application/README.md), [tests/environment/README.md](../../specs/tests/environment/README.md)
 
@@ -30,7 +30,7 @@
   - Вход — Пустое дерево приложения. В изолированной копии доступны Node, pnpm и подготовленные пакеты.
   - Выход — `pnpm build` → `dist/main/index.cjs`, `dist/preload/index.cjs`, `dist/renderer/index.html`. `checkImports(roots: string[]): string[]` возвращает пути нарушений.
 
-  - [ ] **T01.1** Добавить тест `build boundaries`. В `node:test` задать разрешённый импорт контракта и запрещённый путь renderer → barrel → `node:fs`, в отдельном `lazy.ts` выполнить литеральный `import("node:fs")`. Считать `tests/fixtures/imports` корнем виртуального src, исключить заведомо плохие фикстуры из продуктового графа и tsc.
+  - [x] **T01.1** Добавить тест `build boundaries`. В `node:test` задать разрешённый импорт контракта и запрещённый путь renderer → barrel → `node:fs`, в отдельном `lazy.ts` выполнить литеральный `import("node:fs")`. Считать `tests/fixtures/imports` корнем виртуального src, исключить заведомо плохие фикстуры из продуктового графа и tsc.
 
     ```js
     assert.deepEqual(checkImports([good]), [])
@@ -39,14 +39,14 @@
     assert.throws(() => checkImports([]))
     ```
 
-  - [ ] **T01.2** Запустить `node --test tests/contracts/build.test.mjs`. Ожидать FAIL — проверки графа ещё нет, затем пропущена зависимость через barrel.
-  - [ ] **T01.3** Зафиксировать доступные совместимые версии Node и pnpm в `engines` и `packageManager`, версии Electron, React, React DOM, TypeScript, Vite, Vitest, Playwright, тестовой DOM-среды, типов, Oxlint и Oxfmt в манифесте и lock-файле. Установить из подготовленного проекта без глобальной установки и произвольных install-скриптов. Прописать путь к подготовленному Electron в окружении сборки. Исключить `node_modules/`, `dist/` и `.run/` из Git, оставив `plugins/` видимым.
-  - [ ] **T01.4** В `tsconfig.base.json` включить `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `noImplicitOverride`, проверку регистра и fallthrough. Подключить отдельные конфигурации без ambient DOM/Node в ядре, DOM только окну, Node адаптерам, Electron только main и мосту. Для тестов проверить свой набор типов.
-  - [ ] **T01.5** В `vite.config.ts` собрать три входа раздельно. Окно пока не открывать. Добавить `test:unit` для `tests/unit/**/*.test.ts` и `tests/contracts/**/*.test.ts` в Vitest, `test:ui` для `tests/ui/**/*.test.tsx` в тестовой DOM-среде и `test:e2e` для Playwright. Проверки `tests/contracts/*.test.mjs` запускать через `node --test`. Интеграционные случаи идут только через контроллер T11. В `check` запускать `tsc --noEmit -p` для каждой конфигурации среды, Oxlint с проверкой Promise и React Hooks, Oxfmt в режиме проверки без правки файлов, проверку импортов и её самотест. В [проверки](../../../.agents/skills/write-code/reference/quality/checks.md) включить исходники, конфигурацию и тесты проекта. Исключить эталонные макеты, ожидаемо неверные фикстуры, внешние клоны и каталоги сборки. Пустой выбор тестов приводит к ненулевому коду.
-  - [ ] **T01.6** В `scripts/check-imports.mjs` реализовать `checkImports(roots: string[]): string[]` через разрешение модулей TypeScript. Проверять граф от всех файлов и входов, aliases, реэкспорты, type-only, require, import(), циклы и запрещённые связи из [write-code](../../../.agents/skills/write-code/reference/base/modules.md). Сверить с графом сборки. Указать команды и условия в README.
-  - [ ] **T01.7** В `outputs.test.mjs` читать три непустых артефакта и их граф из отчёта сборки. Проверить ссылку HTML на локальный JS, отсутствие Node и Electron в renderer и единственный внешний модуль `electron` в preload. `dist` — путь относительно области вывода, на стенде задаётся через `SD_OUT` в приватном томе. Проверить сборку с каталогом исходников только для чтения.
-  - [ ] **T01.8** Проверить `pnpm install --offline --frozen-lockfile --ignore-scripts && pnpm build && node --test tests/contracts/build.test.mjs tests/contracts/outputs.test.mjs && pnpm check`. Ожидать PASS — три артефакта имеют разрешённый граф, фактическая загрузка проверяется в T02, отрицательная фикстура падает по нужной причине, lock-файл стабилен.
-  - [ ] **T01.9** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T01 build isolated desktop entries and test import boundaries"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T01.2** Запустить `node --test tests/contracts/build.test.mjs`. Ожидать FAIL — проверки графа ещё нет, затем пропущена зависимость через barrel.
+  - [x] **T01.3** Зафиксировать доступные совместимые версии Node и pnpm в `engines` и `packageManager`, версии Electron, React, React DOM, TypeScript, Vite, Vitest, Playwright, тестовой DOM-среды, типов, Oxlint и Oxfmt в манифесте и lock-файле. Установить из подготовленного проекта без глобальной установки и произвольных install-скриптов. Прописать путь к подготовленному Electron в окружении сборки. Исключить `node_modules/`, `dist/` и `.run/` из Git, оставив `plugins/` видимым.
+  - [x] **T01.4** В `tsconfig.base.json` включить `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `noImplicitOverride`, проверку регистра и fallthrough. Подключить отдельные конфигурации без ambient DOM/Node в ядре, DOM только окну, Node адаптерам, Electron только main и мосту. Для тестов проверить свой набор типов.
+  - [x] **T01.5** В `vite.config.ts` собрать три входа раздельно. Окно пока не открывать. Добавить `test:unit` для `tests/unit/**/*.test.ts` и `tests/contracts/**/*.test.ts` в Vitest, `test:ui` для `tests/ui/**/*.test.tsx` в тестовой DOM-среде и `test:e2e` для Playwright. Проверки `tests/contracts/*.test.mjs` запускать через `node --test`. Интеграционные случаи идут только через контроллер T11. В `check` запускать `tsc --noEmit -p` для каждой конфигурации среды, Oxlint с проверкой Promise и React Hooks, Oxfmt в режиме проверки без правки файлов, проверку импортов и её самотест. В [проверки](../../../.agents/skills/write-code/reference/quality/checks.md) включить исходники, конфигурацию и тесты проекта. Исключить эталонные макеты, ожидаемо неверные фикстуры, внешние клоны и каталоги сборки. Пустой выбор тестов приводит к ненулевому коду.
+  - [x] **T01.6** В `scripts/check-imports.mjs` реализовать `checkImports(roots: string[]): string[]` через разрешение модулей TypeScript. Проверять граф от всех файлов и входов, aliases, реэкспорты, type-only, require, import(), циклы и запрещённые связи из [write-code](../../../.agents/skills/write-code/reference/base/modules.md). Сверить с графом сборки. Указать команды и условия в README.
+  - [x] **T01.7** В `outputs.test.mjs` читать три непустых артефакта и их граф из отчёта сборки. Проверить ссылку HTML на локальный JS, отсутствие Node и Electron в renderer и единственный внешний модуль `electron` в preload. `dist` — путь относительно области вывода, на стенде задаётся через `SD_OUT` в приватном томе. Проверить сборку с каталогом исходников только для чтения.
+  - [x] **T01.8** Проверить `pnpm install --offline --frozen-lockfile --ignore-scripts && pnpm build && node --test tests/contracts/build.test.mjs tests/contracts/outputs.test.mjs && pnpm check`. Ожидать PASS — три артефакта имеют разрешённый граф, фактическая загрузка проверяется в T02, отрицательная фикстура падает по нужной причине, lock-файл стабилен.
+  - [x] **T01.9** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T01 build isolated desktop entries and test import boundaries"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
 
 ### T02
 

@@ -1,0 +1,11 @@
+{
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    ".ides/",
+    ".run/",
+    ".worktrees/",
+    "dist/",
+    "mockups/",
+    "tests/fixtures/imports/"
+  ]
+}

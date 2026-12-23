@@ -1,0 +1,41 @@
+{
+  "name": "server-debugger",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main/index.cjs",
+  "scripts": {
+    "build": "vite build --mode main && vite build --mode preload && vite build --mode renderer",
+    "test:unit": "vitest run --project unit",
+    "test:ui": "vitest run --project ui",
+    "test:e2e": "playwright test",
+    "test:contracts": "sh -ec 'set -- tests/contracts/*.test.mjs; test -f \"$1\"; node --test \"$@\"'",
+    "check": "pnpm check:types && pnpm check:lint && pnpm check:format && node scripts/check-imports.mjs && node --test tests/contracts/build.test.mjs",
+    "check:types": "tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.host.json && tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.preload.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.tests.json",
+    "check:lint": "oxlint --type-aware src scripts tests *.config.ts",
+    "check:format": "oxfmt --check src scripts tests *.config.ts tsconfig*.json package.json .oxlintrc.json .oxfmtrc.json"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.8.2",
+    "jsdom": "31.3.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "typescript": "5.9.3",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": "24.24.0",
+    "pnpm": "10.24.0"
+  },
+  "packageManager": "pnpm@10.24.0"
+}
