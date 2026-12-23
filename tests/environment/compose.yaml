@@ -30,6 +30,18 @@ services:
     networks:
       - front
 
+  postgres:
+    image: server-debugger-postgres:18.2-local
+    pull_policy: never
+    entrypoint: ["sleep"]
+    command: ["infinity"]
+    profiles:
+      - postgres
+    tmpfs:
+      - /var/lib/postgresql
+    networks:
+      - back
+
 networks:
   front:
     internal: true

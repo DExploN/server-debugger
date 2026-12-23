@@ -88,12 +88,14 @@ function preparedImages(root) {
   try {
     const state = JSON.parse(readInput(root, ".run/images.json", true));
     const pins = readInput(root, "tests/environment/images.json");
-    const { runner, server } = JSON.parse(pins);
+    const { runner, server, postgres } = JSON.parse(pins);
+    const tags = postgres === undefined ? [runner, server] : [runner, server, postgres];
     if (
       state.pinsSha256 !== digest(pins) ||
       runner !== "server-debugger-integration:local" ||
       server !== "server-debugger-ssh:local" ||
-      ![runner, server].every((tag) => {
+      !(postgres === undefined || postgres === "server-debugger-postgres:18.2-local") ||
+      !tags.every((tag) => {
         const id = state.images?.[tag];
         return typeof id === "string" && imageId.exec(id)?.[0] === id;
       })
@@ -103,7 +105,7 @@ function preparedImages(root) {
     if (state.lockSha256 !== digest(readInput(root, "pnpm-lock.yaml"))) {
       throw failure("LOCK_MISMATCH", "Integration lockfile changed. Run make prepare-integration.");
     }
-    return { [runner]: state.images[runner], [server]: state.images[server] };
+    return Object.fromEntries(tags.map((tag) => [tag, state.images[tag]]));
   } catch (cause) {
     if (cause.code === "LOCK_MISMATCH") throw cause;
     throw failure("IMAGE", "Invalid prepared image state. Run make prepare-integration.", cause);

@@ -72,3 +72,20 @@ Host ${aliases.join(" ")}
   }
   return { aliases, configPath };
 }
+
+export const postgresForwarding = [
+  "-o",
+  "DisableForwarding=no",
+  "-o",
+  "AllowTcpForwarding=local",
+  "-o",
+  "PermitOpen=postgres:5432",
+  "-o",
+  "PermitListen=none",
+  "-o",
+  "AllowStreamLocalForwarding=no",
+  "-o",
+  "AllowAgentForwarding=no",
+  "-o",
+  "X11Forwarding=no",
+];

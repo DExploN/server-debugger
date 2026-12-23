@@ -279,3 +279,20 @@ for (const directory of ["plugins/nested", "src/nested"]) {
     );
   });
 }
+
+await test("PostgreSQL is selected only for tunnel and attaches only to the internal back network", () => {
+  const selection = ["tunnel"];
+  const config = resolveCompose(selection);
+  assert.deepEqual(Object.keys(config.services).sort(), ["postgres", "server-1", "test-runner"]);
+  assert.deepEqual(config.services.postgres.networks, { back: null });
+  assert.equal(config.networks.back.internal, true);
+  assert.doesNotThrow(() => validateTopology(config, selection));
+  assert.throws(() => validateTopology(config, ["ready-one"]), { code: "SERVICES" });
+
+  const published = structuredClone(config);
+  published.services.postgres.ports = [{ target: 5432, published: "5432" }];
+  assert.throws(() => validateTopology(published, selection), { code: "PORT" });
+  const exposed = structuredClone(config);
+  exposed.services.postgres.networks.front = null;
+  assert.throws(() => validateTopology(exposed, selection), { code: "EXTRA_NETWORK" });
+});
