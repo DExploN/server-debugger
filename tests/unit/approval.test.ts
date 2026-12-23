@@ -1,0 +1,606 @@
+import { expect, test, vi } from "vitest";
+import { createApproval } from "../../src/application/approval";
+import { createSession } from "../../src/application/session";
+import type { ApprovalPrompt } from "../../src/contracts/approval";
+import { templateKey } from "../../src/domain/action";
+import type { Action, Plan } from "../../src/domain/action";
+import { evaluate } from "../../src/domain/policy";
+import type { Facts } from "../../src/domain/policy";
+import { gate } from "../fixtures/gate";
+import { prod, stage, submitInvalidCommand, targets } from "../fixtures/session";
+
+const warning =
+  "Не удалось проверить все действия скрипта. Он может изменить данные или обратиться к ресурсам, закрытым для этого чата. Подтверждение разрешит один запуск.";
+
+type SshPlan = Plan & { action: Extract<Plan["action"], { kind: "ssh" }> };
+type Resolution = Awaited<ReturnType<ReturnType<typeof createApproval>["propose"]>>;
+type FixtureOptions = Partial<
+  Pick<Parameters<typeof createApproval>[0], "binding" | "revise" | "maxPending"> &
+    Pick<Facts, "isTemplateAllowed"> &
+    Pick<Facts["grants"], "containerDecisions">
+>;
+
+function approved(result: Resolution) {
+  expect(result.kind).toBe("approved");
+  if (result.kind !== "approved") throw new Error("Expected an approved plan");
+  return result;
+}
+
+function setup(
+  onPublish?: (prompt: ApprovalPrompt) => void | Promise<void>,
+  options: FixtureOptions = {},
+) {
+  const session = createSession(targets);
+  const a = session.openChat("A");
+  const b = session.openChat("B");
+  session.setServers(a, [prod.id, stage.id]);
+  session.setServers(b, [stage.id]);
+  let activeChat = a;
+  let documentId = 0;
+  let routeRevision = 0;
+  let call = 0;
+  let published = Promise.withResolvers<void>();
+  let read = 0;
+  const prompts: ApprovalPrompt[] = [];
+  const actualTexts: string[] = [];
+  const approval = createApproval({
+    current: (scope: Plan["scope"]) => session.current(scope),
+    binding:
+      options.binding ??
+      ((plan: Plan) => {
+        if (plan.scope.chatId === activeChat) return { documentId, routeRevision };
+      }),
+    evaluate(plan: Plan) {
+      const chat = session.snapshot().chats.find(({ id }) => id === plan.scope.chatId);
+      return evaluate(plan, {
+        targetIds: new Set(targets.map(({ id }) => id)),
+        grants: {
+          serverIds: new Set(chat?.serverIds),
+          containerDecisions: options.containerDecisions ?? new Map(),
+        },
+        resourceAccess: (resource) =>
+          resource.kind === "file" && resource.path === "/closed/private" ? "deny" : "allow",
+        isTemplateAllowed: options.isTemplateAllowed ?? (() => false),
+      });
+    },
+    revise:
+      options.revise ??
+      ((plan: Plan, input: unknown): Plan | undefined => {
+        if (plan.action.kind !== "ssh" || typeof input !== "string" || !input.trim()) return;
+        return { ...plan, action: { ...plan.action, command: { kind: "text", text: input } } };
+      }),
+    publish(prompt: ApprovalPrompt) {
+      prompts.push(prompt);
+      published.resolve();
+      published = Promise.withResolvers<void>();
+      return onPublish?.(prompt);
+    },
+    maxPending: options.maxPending ?? 2,
+    timeoutMs: 1_000,
+  });
+
+  return {
+    session,
+    a,
+    b,
+    select(this: void, chatId: string) {
+      activeChat = chatId;
+      documentId += 1;
+    },
+    reroute(this: void) {
+      routeRevision += 1;
+    },
+    approval,
+    prompts,
+    actualTexts,
+    plan(this: void, text: string): SshPlan {
+      return {
+        scope: session.scope(activeChat),
+        callId: `call-${++call}`,
+        utilityVersion: "1",
+        action: {
+          kind: "ssh",
+          targetIds: [stage.id],
+          resources: [],
+          command: { kind: "text", text },
+        },
+        effect: "unknown",
+        delivery: "agent",
+      };
+    },
+    async nextPrompt(this: void) {
+      if (read === prompts.length) await published.promise;
+      const prompt = prompts[read++];
+      if (!prompt) throw new Error("Expected an approval prompt");
+      return prompt;
+    },
+    start(this: void, ticket: ReturnType<typeof approved>["ticket"], plan: Plan) {
+      const used = approval.consume(ticket, plan);
+      if (used && plan.action.kind === "ssh" && plan.action.command.kind === "text") {
+        actualTexts.push(plan.action.command.text);
+      }
+      return used;
+    },
+  };
+}
+
+test("edit revoke race and duplicate approval", async () => {
+  const { approval, actualTexts, plan, nextPrompt, session, a, b, select, start } = setup();
+  const original = plan("hostname");
+  const proposed = approval.propose(original);
+  const first = await nextPrompt();
+  expect(first).toMatchObject({
+    text: "hostname",
+    targetIds: [stage.id],
+    effect: "unknown",
+    delivery: "agent",
+  });
+
+  approval.decide(first.id, { kind: "edit", input: "whoami" });
+  const edited = await nextPrompt();
+  expect(edited).toMatchObject({ text: "whoami", targetIds: [stage.id] });
+  expect(edited.id).not.toBe(first.id);
+  submitInvalidCommand(() => approval.decide(first.id, { kind: "allow" }));
+  approval.decide(edited.id, { kind: "allow" });
+  submitInvalidCommand(() => approval.decide(edited.id, { kind: "allow" }));
+
+  const review = approved(await proposed);
+  expect(review.plan.action).toMatchObject({ command: { kind: "text", text: "whoami" } });
+  const forged = { ...review.ticket } as typeof review.ticket;
+  const forgedUsed = start(forged, review.plan);
+  const race = gate();
+  const contender = async () => {
+    await race.wait();
+    return start(review.ticket, review.plan);
+  };
+  const attempts = [contender(), contender()];
+  await race.entered;
+  expect(actualTexts).toEqual([]);
+  race.release();
+  expect((await Promise.all(attempts)).filter(Boolean)).toEqual([true]);
+  expect(actualTexts).toEqual(["whoami"]);
+
+  // Use a fresh ticket so a rejection cannot be explained by earlier consumption.
+  const secondOriginal = plan("hostname");
+  const originalCheck = approval.propose(secondOriginal);
+  approval.decide((await nextPrompt()).id, { kind: "edit", input: "whoami" });
+  approval.decide((await nextPrompt()).id, { kind: "allow" });
+  const oldUsed = start(approved(await originalCheck).ticket, secondOriginal);
+
+  const awaitingTicket = approval.propose(plan("hostname"));
+  approval.decide((await nextPrompt()).id, { kind: "allow" });
+  const held = approved(await awaitingTicket);
+  const awaitingPrompt = approval.propose(plan("whoami"));
+  const heldPrompt = await nextPrompt();
+
+  const beforeStart = gate();
+  const delayedStart = async () => {
+    await beforeStart.wait();
+    return start(held.ticket, held.plan);
+  };
+  const staleTicket = delayedStart();
+  await beforeStart.entered;
+  select(b);
+  select(a);
+  session.setServers(a, [prod.id]);
+  session.setServers(a, [prod.id, stage.id]);
+  expect(await awaitingPrompt).toMatchObject({ kind: "deny" });
+  expect(approval.pendingCount()).toBe(0);
+  submitInvalidCommand(() => approval.decide(heldPrompt.id, { kind: "allow" }));
+  beforeStart.release();
+
+  const revokedUsed = await staleTicket;
+  expect([oldUsed, revokedUsed, forgedUsed]).toEqual([false, false, false]);
+  expect(actualTexts).toEqual(["whoami"]);
+  expect(approval.pendingCount()).toBe(0);
+
+  const fresh = approval.propose(plan("whoami"));
+  approval.decide((await nextPrompt()).id, { kind: "allow" });
+  const freshReview = approved(await fresh);
+  expect(start(freshReview.ticket, freshReview.plan)).toBe(true);
+  expect(actualTexts).toEqual(["whoami", "whoami"]);
+  expect(approval.pendingCount()).toBe(0);
+});
+
+test("warns on each unknown script and gives no ticket for denial or development", async () => {
+  const { approval, actualTexts, plan, nextPrompt, prompts, start } = setup();
+  const script = plan("/opt/diagnostics.sh");
+  const first = approval.propose({ ...script, approved: true } as Plan);
+  const firstPrompt = await nextPrompt();
+  expect(actualTexts).toEqual([]);
+  expect(firstPrompt.warning).toBe(warning);
+  approval.decide(firstPrompt.id, { kind: "allow" });
+  const review = approved(await first);
+  expect(start(review.ticket, review.plan)).toBe(true);
+
+  const second = approval.propose({ ...script, callId: "script-retry" });
+  const secondPrompt = await nextPrompt();
+  expect(secondPrompt.warning).toBe(warning);
+  expect(secondPrompt.id).not.toBe(firstPrompt.id);
+  approval.decide(secondPrompt.id, { kind: "deny" });
+  expect(await second).toMatchObject({ kind: "deny" });
+
+  const forbidden = plan("cat /closed/private");
+  expect(
+    await approval.propose({
+      ...forbidden,
+      action: {
+        ...forbidden.action,
+        resources: [{ kind: "file", targetId: stage.id, path: "/closed/private", access: "read" }],
+      },
+    }),
+  ).toMatchObject({ kind: "deny" });
+  expect(prompts).toHaveLength(2);
+
+  const developing = approval.propose(plan("hostname"));
+  const developPrompt = await nextPrompt();
+  approval.decide(developPrompt.id, { kind: "develop" });
+  expect(await developing).toMatchObject({ kind: "develop" });
+  expect(await developing).not.toHaveProperty("ticket");
+  submitInvalidCommand(() => approval.decide(developPrompt.id, { kind: "allow" }));
+  expect(actualTexts).toEqual(["/opt/diagnostics.sh"]);
+  expect(approval.pendingCount()).toBe(0);
+});
+
+test("rechecks raw edits and rejects an edit denied by the policy", async () => {
+  const { approval, plan, nextPrompt, prompts, actualTexts } = setup();
+  const malformed = approval.propose(plan("hostname"));
+  approval.decide((await nextPrompt()).id, { kind: "edit", input: { text: "whoami" } });
+  expect(await malformed).toMatchObject({ kind: "deny" });
+
+  const denied = approval.propose(plan("hostname"));
+  approval.decide((await nextPrompt()).id, { kind: "edit", input: "psql" });
+  expect(await denied).toMatchObject({ kind: "deny" });
+  expect(prompts).toHaveLength(2);
+  expect(actualTexts).toEqual([]);
+  expect(approval.pendingCount()).toBe(0);
+});
+
+test.each(["document", "route", "scope"] as const)(
+  "rejects stale buttons and tickets after a %s change",
+  async (changed) => {
+    const { approval, plan, nextPrompt, select, reroute, session, a, b, start, actualTexts } =
+      setup();
+    const ticketRequest = approval.propose(plan("hostname"));
+    approval.decide((await nextPrompt()).id, { kind: "allow" });
+    const review = approved(await ticketRequest);
+    const pending = approval.propose(plan("whoami"));
+    const button = await nextPrompt();
+
+    if (changed === "document") {
+      select(b);
+      select(a);
+    } else if (changed === "route") {
+      reroute();
+    } else {
+      session.setServers(a, [prod.id]);
+      session.setServers(a, [prod.id, stage.id]);
+    }
+    submitInvalidCommand(() => approval.decide(button.id, { kind: "allow" }));
+    expect(await pending).toMatchObject({ kind: "deny" });
+    expect(start(review.ticket, review.plan)).toBe(false);
+    expect(actualTexts).toEqual([]);
+    expect(approval.pendingCount()).toBe(0);
+  },
+);
+
+test.each<[string, (plan: Plan) => Plan]>([
+  ["call", (plan) => ({ ...plan, callId: "other-call" })],
+  ["utility version", (plan) => ({ ...plan, utilityVersion: "2" })],
+  ["delivery", (plan) => ({ ...plan, delivery: "private" })],
+  ["effect", (plan) => ({ ...plan, effect: "write" })],
+  [
+    "targets and resources",
+    (plan) => ({
+      ...plan,
+      action: {
+        ...plan.action,
+        targetIds: [stage.id],
+        resources: plan.action.resources.filter(({ targetId }) => targetId === stage.id),
+      },
+    }),
+  ],
+  [
+    "arguments",
+    (plan) => {
+      if (plan.action.kind !== "sql") throw new Error("Expected SQL");
+      return { ...plan, action: { ...plan.action, text: "SELECT 2" } };
+    },
+  ],
+])("binds an unused ticket to the reviewed %s", async (_field, change) => {
+  const { approval, plan, nextPrompt } = setup();
+  const sql: Plan = {
+    ...plan("hostname"),
+    action: {
+      kind: "sql",
+      targetIds: [stage.id, prod.id],
+      resources: targets.map(({ id }) => ({ kind: "database", targetId: id, connectionId: "db" })),
+      connectionId: "db",
+      text: "SELECT 1",
+    },
+    effect: "read",
+  };
+  const proposed = approval.propose(sql);
+  const prompt = await nextPrompt();
+  expect(prompt).toMatchObject({
+    text: "SELECT 1",
+    targetIds: [stage.id, prod.id],
+    effect: "read",
+    delivery: "agent",
+  });
+  approval.decide(prompt.id, { kind: "allow" });
+  const review = approved(await proposed);
+  expect(approval.consume(review.ticket, change(review.plan))).toBe(false);
+  expect(approval.pendingCount()).toBe(0);
+});
+
+test.each([false, true])(
+  "handles two synchronous responses from publish (revoke: %s)",
+  async (revoke) => {
+    vi.useFakeTimers();
+    try {
+      const { approval, plan, actualTexts, start, session, a } = setup(({ id }) => {
+        approval.decide(id, { kind: "allow" });
+        submitInvalidCommand(() => approval.decide(id, { kind: "allow" }));
+        if (revoke) session.setServers(a, [prod.id]);
+      });
+      const outcome = await approval.propose(plan("hostname"));
+      if (outcome.kind === "approved") {
+        expect(start(outcome.ticket, outcome.plan)).toBe(!revoke);
+      } else {
+        expect(revoke).toBe(true);
+        expect(outcome.kind).toBe("deny");
+      }
+      expect(actualTexts).toEqual(revoke ? [] : ["hostname"]);
+      expect(approval.pendingCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["deny", "develop", "close", "throw", "undelivered"] as const)(
+  "clears pending approvals and timers on %s",
+  async (exit) => {
+    vi.useFakeTimers();
+    try {
+      const delivery = Promise.withResolvers<void>();
+      const { approval, session, a, plan, nextPrompt } = setup(() => {
+        if (exit === "throw") throw new Error("Transport unavailable");
+        if (exit === "undelivered") return delivery.promise;
+      });
+      const outcome = approval.propose(plan("hostname"));
+      const prompt = await nextPrompt();
+      if (exit === "close") await session.closeChat(a);
+      if (exit === "undelivered") delivery.reject(new Error("Transport disconnected"));
+      if (exit === "deny" || exit === "develop") approval.decide(prompt.id, { kind: exit });
+      expect(await outcome).toMatchObject({ kind: exit === "develop" ? "develop" : "deny" });
+      submitInvalidCommand(() => approval.decide(prompt.id, { kind: "allow" }));
+      expect(approval.pendingCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("limits pending approvals and invalidates expired buttons and tickets", async () => {
+  vi.useFakeTimers();
+  try {
+    const { approval, plan, nextPrompt, prompts, start, actualTexts } = setup();
+    const held = approval.propose(plan("hostname"));
+    const heldPrompt = await nextPrompt();
+    const waiting = approval.propose(plan("whoami"));
+    const waitingPrompt = await nextPrompt();
+    expect(approval.pendingCount()).toBe(2);
+    expect(await approval.propose(plan("date"))).toMatchObject({ kind: "deny" });
+    expect(prompts).toHaveLength(2);
+    approval.decide(heldPrompt.id, { kind: "allow" });
+    const review = approved(await held);
+
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(await waiting).toMatchObject({ kind: "deny" });
+    submitInvalidCommand(() => approval.decide(waitingPrompt.id, { kind: "allow" }));
+    expect(start(review.ticket, review.plan)).toBe(false);
+    expect(actualTexts).toEqual([]);
+    expect(approval.pendingCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+const file = <Access extends "read" | "write">(path: string, access: Access) =>
+  ({ kind: "file", targetId: stage.id, path, access }) as const;
+
+const sqlAction = (connectionId: string) =>
+  ({
+    kind: "sql",
+    targetIds: [stage.id],
+    resources: [{ kind: "database", targetId: stage.id, connectionId }],
+    connectionId,
+    text: "SELECT 1",
+  }) as const satisfies Action;
+
+const sftpAction = (destinationPath: string) => {
+  const source = file("/source", "read");
+  const destination = file(destinationPath, "write");
+  return {
+    kind: "sftp",
+    targetIds: [stage.id],
+    resources: [source, destination],
+    source,
+    destination,
+  } as const satisfies Action;
+};
+
+test.each([
+  [sqlAction("db1"), sqlAction("db2")],
+  [sftpAction("/one"), sftpAction("/two")],
+])("shows changed parameters after a $kind edit", async (before, after) => {
+  const { approval, plan, nextPrompt } = setup(undefined, {
+    revise: (original, input) => (input === "change" ? { ...original, action: after } : undefined),
+  });
+  const proposed = approval.propose({ ...plan("unused"), action: before });
+  const first = await nextPrompt();
+  expect(first.action).toEqual(before);
+
+  approval.decide(first.id, { kind: "edit", input: "change" });
+  const edited = await Promise.race([nextPrompt(), proposed]);
+  expect(edited).toMatchObject({ action: after });
+  if (!("id" in edited)) throw new Error("Expected the edited prompt");
+  expect(edited.id).not.toBe(first.id);
+  expect(first.action).toEqual(before);
+  submitInvalidCommand(() => approval.decide(first.id, { kind: "allow" }));
+  approval.decide(edited.id, { kind: "allow" });
+  const review = approved(await proposed);
+  expect(review.plan.action).toEqual(after);
+  expect(approval.consume(review.ticket, review.plan)).toBe(true);
+});
+
+const source = file("/logs/service.log", "read");
+const tail = {
+  kind: "ssh",
+  targetIds: [stage.id],
+  resources: [source],
+  command: {
+    kind: "template",
+    template: {
+      utilityId: "log-tail",
+      executable: "/usr/bin/tail",
+      description: "Read recent log lines",
+      args: [
+        "-n",
+        { type: "integer", parameter: "lines", min: 1, max: 50 },
+        "--",
+        {
+          type: "path",
+          parameter: "path",
+        },
+      ],
+      effect: "read",
+    },
+    parameters: { lines: 10, path: source.path },
+  },
+} as const satisfies Action;
+
+test("publishes a data-only description of nested action details", async () => {
+  const { approval, plan, nextPrompt } = setup(undefined, {
+    containerDecisions: new Map([[stage.id, new Map([["nginx", true]])]]),
+  });
+  const destination = file("/export/log", "write");
+  const right = file("/logs/previous.log", "read");
+  const ssh = {
+    ...tail,
+    containerId: "nginx",
+    resources: [source, destination],
+    redirect: { mode: ">>", destination },
+  } as const satisfies Action;
+  const compare = {
+    kind: "compare",
+    targetIds: [stage.id],
+    resources: [source, right],
+    left: source,
+    right,
+  } as const satisfies Action;
+  const sql = sqlAction("db1");
+  const action = {
+    kind: "chain",
+    targetIds: [stage.id],
+    resources: [source, destination, right, ...sql.resources],
+    steps: [ssh, compare, sql],
+  } as const satisfies Action;
+  const original = plan("unused");
+  const command = { ...ssh.command, internal: "private" };
+  const internal = {
+    ...action,
+    steps: [{ ...ssh, command }, compare, sql],
+  } satisfies Action;
+  const proposed = approval.propose({ ...original, action: internal, effect: "write" });
+  const prompt = await nextPrompt();
+  expect(prompt).toEqual({
+    id: prompt.id,
+    chatId: original.scope.chatId,
+    targetIds: [stage.id],
+    action,
+    delivery: "agent",
+    effect: "write",
+  });
+  expect(structuredClone(prompt)).toEqual(prompt);
+  approval.decide(prompt.id, { kind: "deny" });
+  expect(await proposed).toEqual({ kind: "deny" });
+});
+
+test.each(["approve", "expire", "old route changes"] as const)(
+  "rebinds a target edit in the same document (%s)",
+  async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      let stageRevision = 7;
+      const { approval, plan, nextPrompt, prompts } = setup(undefined, {
+        binding: ({ action }) => ({
+          documentId: 1,
+          routeRevision: action.targetIds.includes(prod.id) ? 14 : stageRevision,
+        }),
+        revise: (original, input) => {
+          if (input !== prod.id) return;
+          if (outcome === "old route changes") stageRevision += 1;
+          return { ...original, action: { ...original.action, targetIds: [prod.id] } };
+        },
+      });
+      const proposed = approval.propose(plan("hostname"));
+      const first = await nextPrompt();
+      expect(first.action.targetIds).toEqual([stage.id]);
+      await vi.advanceTimersByTimeAsync(750);
+      approval.decide(first.id, { kind: "edit", input: prod.id });
+
+      if (outcome === "old route changes") {
+        expect(await Promise.race([nextPrompt(), proposed])).toEqual({ kind: "deny" });
+        expect(prompts).toHaveLength(1);
+      } else {
+        const edited = await Promise.race([nextPrompt(), proposed]);
+        if (!("id" in edited)) throw new Error("Expected a prompt for the prod route");
+        expect(edited.id).not.toBe(first.id);
+        expect(edited.action.targetIds).toEqual([prod.id]);
+        submitInvalidCommand(() => approval.decide(first.id, { kind: "allow" }));
+        if (outcome === "expire") {
+          await vi.advanceTimersByTimeAsync(250);
+          expect(approval.pendingCount()).toBe(0);
+          expect(await proposed).toEqual({ kind: "deny" });
+        } else {
+          approval.decide(edited.id, { kind: "allow" });
+          const review = approved(await proposed);
+          expect(review.plan.action.targetIds).toEqual([prod.id]);
+          expect(approval.consume(review.ticket, review.plan)).toBe(true);
+        }
+      }
+      expect(approval.pendingCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("admits an automatic read while the only approval slot is occupied", async () => {
+  const { approval, plan, nextPrompt, prompts } = setup(undefined, {
+    maxPending: 1,
+    isTemplateAllowed: (key) => key === templateKey(tail.command.template),
+  });
+  const waiting = approval.propose(plan("hostname"));
+  const first = await nextPrompt();
+  expect(approval.pendingCount()).toBe(1);
+  const automatic = approved(
+    await approval.propose({
+      ...plan("unused"),
+      action: tail,
+      effect: "read",
+    }),
+  );
+  expect(approval.consume(automatic.ticket, automatic.plan)).toBe(true);
+  expect(prompts).toHaveLength(1);
+  expect(approval.pendingCount()).toBe(1);
+  approval.decide(first.id, { kind: "deny" });
+  expect(await waiting).toEqual({ kind: "deny" });
+});

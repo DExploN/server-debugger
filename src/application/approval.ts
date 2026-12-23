@@ -1,0 +1,382 @@
+import type { ApprovalAction, ApprovalPrompt, Decision } from "../contracts/approval";
+import type { Action, Plan, Resource } from "../domain/action";
+import type { Verdict } from "../domain/policy";
+
+// The core uses only the timer operations shared by its host runtimes.
+declare function setTimeout(callback: () => void, delay: number): unknown;
+declare function clearTimeout(timer: unknown): void;
+
+const warning =
+  "Не удалось проверить все действия скрипта. Он может изменить данные или обратиться к ресурсам, закрытым для этого чата. Подтверждение разрешит один запуск.";
+const deny = Object.freeze({ kind: "deny" } as const);
+const ticketBrand: unique symbol = Symbol("approval ticket");
+let nextPromptId = 0;
+
+export interface Ticket {
+  readonly [ticketBrand]: true;
+}
+
+export type Resolution =
+  | { readonly kind: "deny" }
+  | { readonly kind: "develop"; readonly plan: Plan }
+  | { readonly kind: "approved"; readonly plan: Plan; readonly ticket: Ticket };
+
+interface Binding {
+  readonly documentId: number;
+  readonly routeRevision: number;
+}
+
+interface Review {
+  readonly plan: Plan;
+  readonly binding: Binding;
+  readonly deadline: number;
+}
+
+type ApprovedVerdict = Exclude<Verdict, "deny" | "clarify">;
+
+interface ApprovalPorts {
+  current(scope: Plan["scope"]): boolean;
+  binding(plan: Plan): Binding | undefined;
+  evaluate(plan: Plan): Verdict;
+  revise(plan: Plan, input: unknown): Plan | undefined;
+  publish(prompt: ApprovalPrompt): void | Promise<void>;
+  readonly maxPending: number;
+  readonly timeoutMs: number;
+}
+
+// Scope is an identity issued by the session and owns the live revocation signal.
+function snapshotPlan({ scope, callId, utilityVersion, action, effect, delivery }: Plan): Plan {
+  if (!Object.isFrozen(scope) || !Object.isFrozen(scope.signal)) {
+    throw new Error("Expected an immutable session scope");
+  }
+  return Object.freeze({
+    scope,
+    callId,
+    utilityVersion,
+    action: snapshotData(action),
+    effect,
+    delivery,
+  });
+}
+
+function snapshotData<T>(value: T): T {
+  if (typeof value === "function" || typeof value === "symbol") {
+    throw new Error("Invalid plan data");
+  }
+  if (value === null || typeof value !== "object") return value;
+
+  const prototype: unknown = Object.getPrototypeOf(value);
+  const array = Array.isArray(value);
+  if (
+    array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null
+  ) {
+    throw new Error("Invalid plan data");
+  }
+  const copy: object = array
+    ? new Array<unknown>(value.length)
+    : prototype === null
+      ? Object.create(null)
+      : {};
+  for (const key of Reflect.ownKeys(value)) {
+    if (array && key === "length") continue;
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== "string" || !field?.enumerable || !Object.hasOwn(field, "value")) {
+      throw new Error("Invalid plan data");
+    }
+    Object.defineProperty(copy, key, {
+      value: snapshotData(field.value as unknown),
+      enumerable: true,
+    });
+  }
+  return Object.freeze(copy) as T;
+}
+
+function sameData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (
+    Array.isArray(a) !== Array.isArray(b) ||
+    Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)
+  ) {
+    return false;
+  }
+  const keys = Reflect.ownKeys(a);
+  return (
+    keys.length === Reflect.ownKeys(b).length &&
+    keys.every((key) => {
+      const left = Object.getOwnPropertyDescriptor(a, key);
+      const right = Object.getOwnPropertyDescriptor(b, key);
+      return (
+        left &&
+        right &&
+        left.enumerable === right.enumerable &&
+        Object.hasOwn(left, "value") &&
+        Object.hasOwn(right, "value") &&
+        sameData(left.value, right.value)
+      );
+    })
+  );
+}
+
+export function samePlan(a: Plan, b: Plan): boolean {
+  return (
+    a.scope === b.scope &&
+    a.callId === b.callId &&
+    a.utilityVersion === b.utilityVersion &&
+    a.effect === b.effect &&
+    a.delivery === b.delivery &&
+    sameData(a.action, b.action)
+  );
+}
+
+function describeFile<Access extends "read" | "write">({
+  kind,
+  targetId,
+  path,
+  access,
+}: Extract<Resource, { kind: "file" }> & { readonly access: Access }) {
+  return { kind, targetId, path, access };
+}
+
+function describeCommand(
+  command: Extract<Action, { kind: "ssh" }>["command"],
+): Extract<ApprovalAction, { kind: "ssh" }>["command"] {
+  if (command.kind === "text") return { kind: "text", text: command.text };
+  const { utilityId, executable, description, effect } = command.template;
+  const parameters: Record<string, string | number> = Object.create(null);
+  const args = command.template.args.map((arg) => {
+    if (typeof arg === "string") return arg;
+    const { type, parameter } = arg;
+    const value = command.parameters[parameter];
+    if (typeof value !== "string" && typeof value !== "number") {
+      throw new Error("Invalid approval parameter");
+    }
+    parameters[parameter] = value;
+    return type === "integer"
+      ? { type, parameter, min: arg.min, max: arg.max }
+      : { type, parameter };
+  });
+  return {
+    kind: "template",
+    template: { utilityId, executable, description, args, effect },
+    parameters,
+  };
+}
+
+function describeAction(action: Action): ApprovalAction {
+  const common = {
+    targetIds: [...action.targetIds],
+    resources: action.resources.map((resource) =>
+      resource.kind === "file"
+        ? describeFile(resource)
+        : { kind: resource.kind, targetId: resource.targetId, connectionId: resource.connectionId },
+    ),
+  };
+  const { kind } = action;
+  switch (kind) {
+    case "ssh": {
+      const { containerId, redirect } = action;
+      return {
+        ...common,
+        kind,
+        command: describeCommand(action.command),
+        ...(containerId === undefined ? {} : { containerId }),
+        ...(redirect === undefined
+          ? {}
+          : {
+              redirect: {
+                mode: redirect.mode,
+                ...(redirect.destination === undefined
+                  ? {}
+                  : { destination: describeFile(redirect.destination) }),
+              },
+            }),
+      };
+    }
+    case "sftp":
+      return {
+        ...common,
+        kind,
+        source: describeFile(action.source),
+        ...(action.destination === undefined
+          ? {}
+          : { destination: describeFile(action.destination) }),
+      };
+    case "sql":
+      return { ...common, kind, connectionId: action.connectionId, text: action.text };
+    case "chain":
+      return { ...common, kind, steps: action.steps.map(describeAction) };
+    case "compare":
+      return {
+        ...common,
+        kind,
+        left: describeFile(action.left),
+        right: describeFile(action.right),
+      };
+  }
+}
+
+function describe(id: string, { scope, action, effect, delivery }: Plan, verdict: Verdict) {
+  const text =
+    action.kind === "sql"
+      ? action.text
+      : action.kind === "ssh" && action.command.kind === "text"
+        ? action.command.text
+        : undefined;
+  return {
+    id,
+    chatId: scope.chatId,
+    targetIds: [...action.targetIds],
+    action: describeAction(action),
+    effect,
+    delivery,
+    ...(text === undefined ? {} : { text }),
+    ...(verdict === "warnOnce" ? { warning } : {}),
+  } satisfies ApprovalPrompt;
+}
+
+export function createApproval(ports: ApprovalPorts) {
+  const pending = new Map<string, { review: Review; finish: (decision: Decision) => void }>();
+  const tickets = new WeakMap<Ticket, { review: Review; verdict: ApprovedVerdict }>();
+  const { maxPending, timeoutMs } = ports;
+  if (!Number.isSafeInteger(maxPending) || maxPending < 1) {
+    throw new RangeError("Invalid approval limit");
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+    throw new RangeError("Invalid approval timeout");
+  }
+
+  function isCurrent({ plan, binding, deadline }: Review): boolean {
+    try {
+      if (Date.now() >= deadline || plan.scope.signal.revoked || !ports.current(plan.scope)) {
+        return false;
+      }
+      const current = ports.binding(plan);
+      return (
+        current?.documentId === binding.documentId &&
+        current.routeRevision === binding.routeRevision &&
+        !plan.scope.signal.revoked &&
+        Date.now() < deadline
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function wait(review: Review, verdict: Verdict): Promise<Decision> {
+    const id = `approval-${++nextPromptId}`;
+    const prompt = describe(id, review.plan, verdict);
+    const answer = Promise.withResolvers<Decision>();
+    const cancel = () => finish(deny);
+    const timer = setTimeout(cancel, review.deadline - Date.now());
+    let unsubscribe: (() => void) | undefined;
+
+    function finish(decision: Decision): void {
+      if (!pending.delete(id)) return;
+      clearTimeout(timer);
+      unsubscribe?.();
+      answer.resolve(decision);
+    }
+
+    pending.set(id, { review, finish });
+    try {
+      unsubscribe = review.plan.scope.signal.subscribe(cancel);
+      if (!pending.has(id)) unsubscribe();
+      else Promise.resolve(ports.publish(prompt)).catch(cancel);
+    } catch {
+      cancel();
+    }
+    return answer.promise;
+  }
+
+  function approve(review: Review, verdict: ApprovedVerdict): Resolution {
+    const ticket = Object.freeze<Ticket>({ [ticketBrand]: true });
+    tickets.set(ticket, { review, verdict });
+    return { kind: "approved", plan: review.plan, ticket };
+  }
+
+  async function propose(original: Plan): Promise<Resolution> {
+    try {
+      const plan = snapshotPlan(original);
+      if (!ports.current(plan.scope)) return deny;
+      const binding = ports.binding(plan);
+      if (!binding) return deny;
+      const deadline = Date.now() + timeoutMs;
+      let review: Review = { plan, binding: { ...binding }, deadline };
+      let edited = false;
+
+      while (isCurrent(review)) {
+        const verdict = ports.evaluate(review.plan);
+        if (verdict === "deny" || verdict === "clarify" || !isCurrent(review)) return deny;
+        if (verdict === "auto" && !edited) return approve(review, verdict);
+        if (pending.size >= maxPending) return deny;
+
+        const decision = await wait(review, verdict);
+        if (decision.kind === "deny" || !isCurrent(review)) return deny;
+        if (decision.kind === "allow") {
+          return approve(review, verdict === "auto" ? "confirm" : verdict);
+        }
+        if (decision.kind === "develop") return { kind: "develop", plan: review.plan };
+        if (decision.kind !== "edit") return deny;
+
+        const revised = ports.revise(review.plan, decision.input);
+        if (!revised) return deny;
+        const next = snapshotPlan(revised);
+        if (
+          next.scope !== plan.scope ||
+          next.callId !== plan.callId ||
+          next.utilityVersion !== plan.utilityVersion
+        ) {
+          return deny;
+        }
+        const nextBinding = ports.binding(next);
+        if (
+          !nextBinding ||
+          nextBinding.documentId !== review.binding.documentId ||
+          !isCurrent(review)
+        ) {
+          return deny;
+        }
+        review = { plan: next, binding: { ...nextBinding }, deadline };
+        edited = true;
+      }
+    } catch {
+      return deny;
+    }
+    return deny;
+  }
+
+  function decide(id: string, decision: Decision): void {
+    const waiting = pending.get(id);
+    if (waiting && isCurrent(waiting.review)) return waiting.finish({ ...decision });
+    waiting?.finish(deny);
+    throw new Error("Approval prompt is no longer active");
+  }
+
+  function consume(ticket: Ticket, plan: Plan): boolean {
+    const approval = tickets.get(ticket);
+    if (!approval) return false;
+    // A port can reenter consume during validation.
+    tickets.delete(ticket);
+    const { review, verdict } = approval;
+    try {
+      if (!samePlan(review.plan, plan) || !isCurrent(review)) return false;
+      const current = ports.evaluate(review.plan);
+      const covered =
+        current === "auto" ||
+        (current === "confirm" && verdict !== "auto") ||
+        (current === "warnOnce" && verdict === "warnOnce");
+      return covered && isCurrent(review);
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    propose,
+    decide,
+    consume,
+    cancel: (id: string) => pending.get(id)?.finish(deny),
+    pendingCount: () => pending.size,
+  };
+}
