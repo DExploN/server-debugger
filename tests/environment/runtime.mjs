@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { runExecCases } from "./break-ssh.mjs";
-import { preparePostgres, runPostgresCases, stopPostgres } from "./db.mjs";
+import { preparePostgres, runPostgresCases, runPostgresLocks, stopPostgres } from "./db.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import {
@@ -72,6 +72,7 @@ export function createRuntime(root, engine, controller, signal) {
     nodeOptions = [],
     protectedMarker,
     input,
+    lockPrefix,
   ) {
     const started = performance.now();
     const report = (phase, code = "TEST") =>
@@ -95,7 +96,9 @@ export function createRuntime(root, engine, controller, signal) {
             : [
                 "sh",
                 "-ec",
-                'IFS= read -r SD_DB_PASSWORD; export SD_DB_PASSWORD; exec "$@" 2>&1',
+                lockPrefix
+                  ? 'IFS= read -r SD_DB_PASSWORD; export SD_DB_PASSWORD; status=0; timeout -k 2 45 "$@" 2>&1 || status=$?; touch "$SD_DB_LOCK_PREFIX.stopped"; exit "$status"'
+                  : 'IFS= read -r SD_DB_PASSWORD; export SD_DB_PASSWORD; exec "$@" 2>&1',
                 "sh",
               ]),
           "node",
@@ -104,7 +107,7 @@ export function createRuntime(root, engine, controller, signal) {
           "--test-reporter=tap",
           ...files,
         ],
-        { timeout: 60_000, signal, input },
+        { timeout: 60_000, signal: lockPrefix ? undefined : signal, input },
       );
     } catch (error) {
       const stdout = typeof error?.stdout === "string" ? error.stdout : "";
@@ -365,7 +368,7 @@ export function createRuntime(root, engine, controller, signal) {
           await preparePostgres(
             run,
             scope.postgresIp,
-            scenario === "db-postgres" ? scope.postgresJumpIp : undefined,
+            scenario === "tunnel" ? undefined : scope.postgresJumpIp,
           );
           return;
         }
@@ -472,6 +475,24 @@ export function createRuntime(root, engine, controller, signal) {
             `${password}\n`,
           ),
         );
+      } else if (scenario === "db-locks") {
+        // Keep database cleanup commands available when the test is interrupted.
+        const run = { exec: (service, args, options) => exec(scope, service, args, options) };
+        await runPostgresLocks(
+          run,
+          ({ waiter, blocker }, password, prefix) =>
+            test(
+              scope,
+              scenario,
+              files,
+              [`SD_DB_WAITER=${waiter}`, `SD_DB_BLOCKER=${blocker}`, `SD_DB_LOCK_PREFIX=${prefix}`],
+              ["--experimental-transform-types"],
+              password,
+              `${password}\n`,
+              prefix,
+            ),
+          signal,
+        );
       } else if (scenario === "tunnel") {
         const flags = ["--experimental-transform-types"];
         await test(scope, scenario, files, ["SD_TUNNEL_CASE=allowed"], flags);
@@ -503,7 +524,11 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope, [scenario]) {
-      if (["ssh-trust", "ssh-exec", "sftp", "tunnel", "pipeline", "db-postgres"].includes(scenario))
+      if (
+        ["ssh-trust", "ssh-exec", "sftp", "tunnel", "pipeline", "db-postgres", "db-locks"].includes(
+          scenario,
+        )
+      )
         return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);

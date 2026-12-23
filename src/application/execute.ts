@@ -267,6 +267,9 @@ export function createExecution(ports: ExecutionPorts) {
           if (error instanceof ResultLimitError) return { ...reply, code: "RESULT_LIMIT" };
           throw error;
         }
+        if (plan.action.kind === "sql" && plan.delivery === "private" && current()) {
+          ports.publishOperatorResult?.(scope, id);
+        }
         const result = results.read(scope, id, { kind: request.resultAudience ?? "agent" });
         return result.kind === "denied" || result.kind === "page" ? reply : { ...reply, result };
       }

@@ -42,6 +42,7 @@ async function loadCatalog() {
     "nginx-compare",
     "nginx-logs",
     "sql-exec",
+    "postgres-locks",
   ]) {
     try {
       const result = catalog.register(await readPluginManifest(projectRoot, plugin));

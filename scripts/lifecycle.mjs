@@ -290,20 +290,30 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
     await exec(observation.runner, ["touch", "/output/lifecycle-release"]);
   }
 
-  async function countCreateEvents(project, since, until) {
-    const events = await docker([
-      "events",
-      "--since",
-      since,
-      "--until",
-      until,
-      ...filter(project),
-      "--filter",
-      "event=create",
-      "--format",
-      "{{.Action}}",
-    ]);
-    return events.trim().split("\n").filter(Boolean).length;
+  const eventStream = new AbortController();
+
+  function observeCreateEvents(since, until) {
+    // Subscribe before starting Compose. The daemon's retrospective history can
+    // lose the initial create events while unrelated exec events are arriving.
+    return docker(
+      [
+        "events",
+        "--since",
+        new Date(since).toISOString(),
+        "--until",
+        new Date(until).toISOString(),
+        "--filter",
+        `label=${projectLabel}`,
+        "--filter",
+        "event=create",
+        "--format",
+        `{{index .Actor.Attributes "${projectLabel}"}}`,
+      ],
+      { timeout: 65_000, signal: eventStream.signal },
+    ).then(
+      (output) => ({ projects: output.trim().split("\n").filter(Boolean) }),
+      (error) => ({ error }),
+    );
   }
 
   async function sequential(cwd, value, action = "release") {
@@ -323,18 +333,17 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
     phase = "BEFORE";
     const before = await sequential(cwd, "before");
     phase = "AFTER";
-    const since = new Date().toISOString();
+    const since = Date.now();
+    const observationEnd = since + 60_000;
+    const createEvents = observeCreateEvents(since, observationEnd);
     const after = await sequential(cwd, "after");
     phase = "STALE_LOCK";
     const lockfile = join(cwd, "pnpm-lock.yaml");
     writeFileSync(lockfile, "\n# synthetic lifecycle lockfile change\n", { flag: "a" });
     const stale = await finish(launch(cwd));
     stale.reason = stale.report.error;
-    const until = new Date().toISOString();
+    if (Date.now() >= observationEnd) throw new Error("EVENT_WINDOW");
     if ((await engine.connect(endpoint)) !== id) throw new Error("ENGINE");
-    [after.createdResources, stale.createdResources] = await Promise.all(
-      [after, stale].map(({ report }) => countCreateEvents(report.runId, since, until)),
-    );
 
     phase = "PARALLEL";
     const left = copy("left");
@@ -365,6 +374,13 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
     const failed = await sequential(copy("failed"), "failed", "fail");
 
     phase = "ASSERTIONS";
+    const events = await createEvents;
+    if ("error" in events) throw events.error;
+    for (const run of [after, stale]) {
+      run.createdResources = events.projects.filter(
+        (project) => project === run.report.runId,
+      ).length;
+    }
     if ((await engine.connect(endpoint)) !== id || !(await engine.hasImage(runnerImage))) {
       throw new Error("ENGINE_OR_IMAGE");
     }
@@ -406,6 +422,7 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
     );
     process.stdout.write(output);
   } finally {
+    eventStream.abort();
     const active = [...children];
     stop();
     await Promise.all(

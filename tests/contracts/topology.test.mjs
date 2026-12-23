@@ -280,7 +280,7 @@ for (const directory of ["plugins/nested", "src/nested"]) {
   });
 }
 
-for (const scenario of ["tunnel", "db-postgres"]) {
+for (const scenario of ["tunnel", "db-postgres", "db-locks"]) {
   await test(`PostgreSQL attaches only to the internal back network in ${scenario}`, () => {
     const selection = [scenario];
     const config = resolveCompose(selection);

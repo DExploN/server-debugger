@@ -105,6 +105,16 @@ export function createRun({
     } catch (error) {
       report.error = signal?.aborted ? "INTERRUPTED" : safeCode(error, report.stage.toUpperCase());
       if (
+        selection[0] === "db-locks" &&
+        error instanceof AggregateError &&
+        error.code === "DB_LOCK_CHECK_CLEANUP"
+      ) {
+        report.lockFailure = {
+          check: safeCode(error.check, "DB_LOCK_CHECK"),
+          cleanup: error.cleanup.map((failure) => safeCode(failure, "DB_LOCK_CLEANUP")),
+        };
+      }
+      if (
         report.stage === "test" &&
         ["exec", "tap"].includes(error?.testPhase) &&
         typeof error?.testCase === "string" &&

@@ -18,7 +18,7 @@ import type {
   ExecutionPorts,
 } from "../ports";
 import type { Scope, Target } from "../session";
-import { catId, compareId, sqlExecId, sshCommandId } from "./catalog";
+import { catId, compareId, isSqlTool, sshCommandId } from "./catalog";
 import type { createCatalog } from "./catalog";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe">;
@@ -212,7 +212,7 @@ export function createToolInvoker(
       const { output, result: _result, ...status } = reply;
       return output ? { ...status, output: limitOutput(output, limits) } : status;
     }
-    if (call.toolId === sqlExecId) {
+    if (isSqlTool(call.toolId)) {
       return query ? query(scope, call, guard) : { status: "denied", code: "UNAVAILABLE" };
     }
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);

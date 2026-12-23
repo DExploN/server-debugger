@@ -4,7 +4,7 @@ import type { Mode } from "../../contracts/results";
 import type { Facts } from "../../domain/policy";
 import { createExecution } from "../execute";
 import { hasFields } from "../fields";
-import { sqlExecId, type createCatalog } from "../plugins/catalog";
+import { isSqlTool, postgresLocksId, sqlExecId, type createCatalog } from "../plugins/catalog";
 import type { ActionGuard, ActionKey, ActionReply, ExecutionPorts } from "../ports";
 import { capResultData } from "../results";
 import type { Scope } from "../session";
@@ -161,6 +161,7 @@ export function createSqlQueries({
     input: OperatorSql,
     version: string,
     budget: number,
+    postgresOnly = false,
     guard?: ActionGuard,
   ): Promise<ActionReply> {
     if (
@@ -169,6 +170,8 @@ export function createSqlQueries({
       !connections.owns(scope, input.connectionId)
     )
       return denied;
+    if (postgresOnly && connections.target(scope, input.connectionId).engine !== "postgres")
+      return invalid;
     return capReply(
       await execute(scope, {
         key: { ...key, actionId },
@@ -182,34 +185,41 @@ export function createSqlQueries({
 
   return {
     async query(scope: Scope, call: ToolCall, guard?: ActionGuard): Promise<ActionReply> {
-      if (call.toolId !== sqlExecId) return invalid;
-      const tool = catalog.describe(scope, sqlExecId);
+      if (!isSqlTool(call.toolId)) return invalid;
+      const tool = catalog.describe(scope, call.toolId);
       if (!tool) return { status: "denied", code: "UNAVAILABLE" };
       if (tool.revision !== call.revision) return { status: "denied", code: "STALE" };
       const { args } = call;
+      const input =
+        tool.id === postgresLocksId
+          ? hasFields(args, "connectionId") && { ...args, sql: tool.proposalSql }
+          : hasFields(args, "connectionId", "sql") && args;
+      if (!input || !validConnectionId(input.connectionId) || !isSql(input.sql)) return invalid;
+      const { connectionId, sql } = input;
+      const field = tool.input.connectionId;
       if (
-        !hasFields(args, "connectionId", "sql") ||
-        !validConnectionId(args.connectionId) ||
-        !isSql(args.sql)
+        field?.type !== "string" ||
+        connectionId.length < field.minLength ||
+        connectionId.length > field.maxLength
       )
         return invalid;
-      const { connectionId, sql } = tool.input;
-      if (
-        connectionId?.type !== "string" ||
-        sql?.type !== "string" ||
-        args.connectionId.length < connectionId.minLength ||
-        args.connectionId.length > connectionId.maxLength ||
-        args.sql.length < sql.minLength ||
-        args.sql.length > sql.maxLength
-      )
-        return invalid;
+      if (tool.id === sqlExecId) {
+        const field = tool.input.sql;
+        if (
+          field?.type !== "string" ||
+          sql.length < field.minLength ||
+          sql.length > field.maxLength
+        )
+          return invalid;
+      }
       return submit(
         scope,
         call.key,
         sqlExecId,
-        { connectionId: args.connectionId, sql: args.sql, delivery: "private" },
+        { connectionId, sql, delivery: "private" },
         tool.revision,
         tool.result.maxBytes,
+        tool.id === postgresLocksId,
         guard,
       );
     },

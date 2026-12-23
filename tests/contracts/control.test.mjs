@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createRun, run as runIntegration, runCli } from "../../scripts/integration.mjs";
+import { lockFailure } from "../environment/db/locks.mjs";
+import { observationError } from "../environment/db/observe.mjs";
 import { createRuntime } from "../environment/runtime.mjs";
 
 const localEngine = { endpoint: "unix:///project/docker.sock", id: "test-engine" };
@@ -54,8 +56,19 @@ function fakeRun(root, options = {}) {
     cleanupRegisteredBeforeCreate: false,
   };
   let cleanup;
-  function resolveCompose(_selection, projectName) {
+  function resolveCompose(selection, projectName) {
     const config = resolvedCompose(projectName);
+    if (selection[0] === "db-locks") {
+      config.services.postgres = {
+        image: "server-debugger-postgres:18.2-local",
+        networks: { back: null },
+        pull_policy: "never",
+        entrypoint: ["sleep"],
+        command: ["infinity"],
+        profiles: ["postgres"],
+        tmpfs: ["/var/lib/postgresql"],
+      };
+    }
     if (options.extraMount) {
       config.services["test-runner"].volumes.push({
         type: "bind",
@@ -258,4 +271,19 @@ await test("reject a resolver image that differs from the prepared ID", async (t
     },
   });
   await assert.rejects(runtime.prepare({}, ["environment"]), { code: "IMAGE" });
+});
+
+await test("JSON retains PostgreSQL setup and close errors independently", async (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "server-debugger-lock-report-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const directory of ["src", "scripts", "tests"]) mkdirSync(join(root, directory));
+  const { run } = fakeRun(root, {
+    testFailure() {
+      throw lockFailure(observationError("DB_LOCK_PID"), [observationError("DB_CLOSE_PROBE")]);
+    },
+  });
+  const report = JSON.parse(JSON.stringify(await run(["db-locks"])));
+  assert.equal(report.stage, "test");
+  assert.equal(report.error, "DB_LOCK_CHECK_CLEANUP");
+  assert.deepEqual(report.lockFailure, { check: "DB_LOCK_PID", cleanup: ["DB_CLOSE_PROBE"] });
 });

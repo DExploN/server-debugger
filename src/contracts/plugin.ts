@@ -31,6 +31,7 @@ export interface ToolSpec extends ToolSummary {
     readonly type: "text" | "json";
     readonly maxBytes: number;
   };
+  readonly proposalSql?: string;
   readonly streams: readonly ("stdout" | "stderr")[];
 }
 
@@ -66,6 +67,11 @@ export class ManifestError extends Error {
 }
 
 const sqlExecId = "sql-exec";
+const postgresLocksId = "postgres-locks";
+
+function isSqlTool(id: string) {
+  return id === sqlExecId || id === postgresLocksId;
+}
 const sdkVersion = "1.0.0";
 const manifestFields = [
   "id",
@@ -167,7 +173,7 @@ function parseInput(raw: unknown, toolId: string): ToolSpec["input"] {
     !keys.every((key) => typeof key === "string") ||
     !keys.every(
       (key) =>
-        (identifier(key) || (toolId === sqlExecId && key === "connectionId")) &&
+        (identifier(key) || (isSqlTool(toolId) && key === "connectionId")) &&
         !Object.hasOwn(Object.prototype, key),
     )
   ) {
@@ -220,9 +226,12 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
 
 export function parseManifest(raw: unknown): ToolSpec {
   const hasEntry = hasFields(raw, ...manifestFields, "entry");
-  if (!hasEntry && !hasFields(raw, ...manifestFields)) invalid("manifest");
+  const hasProposal = hasFields(raw, ...manifestFields, "proposalSql");
+  if (!hasEntry && !hasProposal && !hasFields(raw, ...manifestFields)) invalid("manifest");
   const { id, name, description, version: release } = raw;
   if (!identifier(id)) invalid("id");
+  const proposalSql = hasProposal ? raw.proposalSql : undefined;
+  if (id === postgresLocksId ? !text(proposalSql, 65_536) : hasProposal) invalid("proposalSql");
   if (!text(name, 128)) invalid("name");
   if (!text(description, 4096)) invalid("description");
   if (!version(release)) invalid("version");
@@ -237,7 +246,7 @@ export function parseManifest(raw: unknown): ToolSpec {
     1,
     "capabilities",
     (capability) => {
-      const expected = id === sqlExecId ? "sql" : id === "nginx-compare" ? "sftp" : "ssh";
+      const expected = isSqlTool(id) ? "sql" : id === "nginx-compare" ? "sftp" : "ssh";
       if (capability !== expected) invalid("capabilities");
       return expected;
     },
@@ -287,19 +296,19 @@ export function parseManifest(raw: unknown): ToolSpec {
       !hasFields(input, ...fields)
     )
       invalid("input");
-  } else if (id === sqlExecId) {
+  } else if (isSqlTool(id)) {
     if (templates.length || capabilities.length !== 1 || streams.length) invalid("capabilities");
     if (result.type !== "json" || !size(result.maxBytes, 128, 32_768)) invalid("result");
     const { connectionId, sql } = input;
     if (
-      !hasFields(input, "connectionId", "sql") ||
+      !(id === sqlExecId
+        ? hasFields(input, "connectionId", "sql")
+        : hasFields(input, "connectionId")) ||
       connectionId?.type !== "string" ||
       !connectionId.required ||
       connectionId.minLength < 1 ||
       connectionId.maxLength > 128 ||
-      sql?.type !== "string" ||
-      !sql.required ||
-      sql.minLength < 1
+      (id === sqlExecId && (sql?.type !== "string" || !sql.required || sql.minLength < 1))
     )
       invalid("input");
   } else if (id === "ssh-command") {
@@ -351,5 +360,6 @@ export function parseManifest(raw: unknown): ToolSpec {
     templates,
     result: { type: result.type, maxBytes: result.maxBytes },
     streams,
+    ...(typeof proposalSql === "string" && { proposalSql }),
   };
 }

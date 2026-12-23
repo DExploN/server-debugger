@@ -1,0 +1,25 @@
+{
+  "id": "postgres-locks",
+  "name": "PostgreSQL locks",
+  "description": "Propose a query to inspect PostgreSQL sessions waiting on locks",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "connectionId": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "sql"
+  ],
+  "templates": [],
+  "result": {
+    "type": "json",
+    "maxBytes": 32768
+  },
+  "streams": [],
+  "proposalSql": "SELECT pid, application_name, now() - query_start AS wait_time,\n       pg_blocking_pids(pid) AS blocked_by\nFROM pg_stat_activity\nWHERE wait_event_type = 'Lock';"
+}

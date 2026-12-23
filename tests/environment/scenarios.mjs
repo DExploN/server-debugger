@@ -6,6 +6,7 @@ export const scenarios = {
   "ssh-exec": { nodes: 1, tests: ["tests/integration/ssh-exec.test.ts"] },
   tunnel: { nodes: 1, postgres: true, tests: ["tests/integration/tunnel.test.ts"] },
   "db-postgres": { nodes: 1, postgres: true, tests: ["tests/integration/database.test.ts"] },
+  "db-locks": { nodes: 1, postgres: true, tests: ["tests/integration/postgres-locks.test.ts"] },
   pipeline: { nodes: 1, tests: ["tests/integration/pipeline.test.ts"] },
   paths: { nodes: 2, tests: ["tests/integration/paths.test.ts"] },
   sftp: { nodes: 2, tests: ["tests/integration/sftp.test.ts"] },

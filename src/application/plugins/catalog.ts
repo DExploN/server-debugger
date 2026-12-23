@@ -8,6 +8,11 @@ export const sshCommandId = "ssh-command";
 export const catId = "cat";
 export const compareId = "nginx-compare";
 export const sqlExecId = "sql-exec";
+export const postgresLocksId = "postgres-locks";
+
+export function isSqlTool(id: string) {
+  return id === sqlExecId || id === postgresLocksId;
+}
 
 type PublishedTool = ToolSpec & { readonly revision: string };
 
@@ -36,7 +41,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
           spec.input.container?.type === "string" &&
           spec.input.container.required;
         const supported =
-          spec.id === sshCommandId || spec.id === compareId || spec.id === sqlExecId
+          spec.id === sshCommandId || spec.id === compareId || isSqlTool(spec.id)
             ? spec.templates.length === 0
             : template &&
               spec.templates.length === 1 &&
