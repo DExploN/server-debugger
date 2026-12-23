@@ -61,7 +61,7 @@ WHERE status = 'failed'
 
 ### T20
 
-- [ ] **Task 20. Реквизиты, согласование каждого SQL и режим выдачи**
+- [x] **Task 20. Реквизиты, согласование каждого SQL и режим выдачи**
 
   **Зависимости**  [T08](01-core.md#t08), [T19](04-databases.md#t19) · **Спецификация**  [operations/databases.md](../../specs/operations/databases.md), [operations/results.md](../../specs/operations/results.md), [tests/scenarios/sessions.md](../../specs/tests/scenarios/sessions.md)
 
@@ -90,7 +90,7 @@ WHERE status = 'failed'
   - [x] **T20.5** Подключить драйвер к T08 после решения и повторной проверки прав. В `query.ts` переводить ошибки в разные коды `AUTH`, `TUNNEL`, `DB_UNREACHABLE`, `PERMISSION` и `QUERY`. Не возвращать сырые исключения. Применить `leakSites(outputs: Record<string, unknown>, markers: string[]): string[]` из T04. На синтетическом входе путь обнаружения возвращает только имя канала, без сырых значений, аргументов и вывода assertion diff. Проверить положительный контроль обнаружения и отсутствие утечек при успешном входе и ошибке во всех каналах, включая сформированный отчёт и очищенную проекцию `entries` для экспорта. Файл JSONL проверяется после T40 в T43.
   - [x] **T20.6** Для agent, private и save передать итог в T04, показать усечение. Прямую выдачу ограничить независимо от чтения драйвера, выбор оператора не ослабляет класс источника. При отказе или develop не пересылать SQL и не создавать записи исполнения. Сравнить три DTO и итоговый текст журнала.
   - [x] **T20.7** Проверить `pnpm test:unit tests/unit/sql.test.ts && pnpm test:unit tests/contracts/credentials.test.ts`. Ожидать PASS — до решения пользовательских запросов нет, два получения одного решения дают только SELECT 43, чужое подключение и утечки исключены.
-  - [ ] **T20.8** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T20 isolate database credentials and approve every submitted query"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T20.8** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T20 isolate database credentials and approve every submitted query"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
 
 ### T21
 
