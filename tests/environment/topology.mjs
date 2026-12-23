@@ -9,6 +9,7 @@ const networksByService = {
   "test-runner": ["front"],
   "server-1": ["front", "back"],
   "server-2": ["front"],
+  postgres: ["back"],
 };
 const volumeTargets = { home: "/home/node", output: "/output" };
 const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
@@ -53,6 +54,7 @@ export function topology(selection) {
   );
   const services = ["test-runner", "server-1"];
   if (selection.some((scenario) => scenarios[scenario].nodes === 2)) services.push("server-2");
+  if (selection.some((scenario) => scenarios[scenario].postgres)) services.push("postgres");
   return { services, networks: ["front", "back"] };
 }
 
@@ -76,6 +78,7 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
     "-",
   ];
   if (services.includes("server-2")) args.push("--profile", "two");
+  if (services.includes("postgres")) args.push("--profile", "postgres");
   args.push("config", "--no-env-resolution", "--format", "json");
   const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
   if (selection.includes("ssh-exec")) overrides["server-1"] = { init: true };
@@ -218,20 +221,32 @@ export function validateTopology(config, selection, root = process.cwd()) {
     );
     const { networks: _networks, volumes: _volumes, ...options } = actual;
     requirePolicy(
-      isDeepStrictEqual(options, {
-        command: ["sleep", "infinity"],
-        entrypoint: null,
-        image:
-          service === "test-runner"
-            ? "server-debugger-integration:local"
-            : "server-debugger-ssh:local",
-        pull_policy: "never",
-        ...(service === "test-runner"
-          ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
-          : {}),
-        ...(service === "server-2" ? { profiles: ["two"] } : {}),
-        ...(service === "server-1" && selection.includes("ssh-exec") ? { init: true } : {}),
-      }),
+      isDeepStrictEqual(
+        options,
+        service === "postgres"
+          ? {
+              command: ["infinity"],
+              entrypoint: ["sleep"],
+              image: "server-debugger-postgres:18.2-local",
+              pull_policy: "never",
+              profiles: ["postgres"],
+              tmpfs: ["/var/lib/postgresql"],
+            }
+          : {
+              command: ["sleep", "infinity"],
+              entrypoint: null,
+              image:
+                service === "test-runner"
+                  ? "server-debugger-integration:local"
+                  : "server-debugger-ssh:local",
+              pull_policy: "never",
+              ...(service === "test-runner"
+                ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
+                : {}),
+              ...(service === "server-2" ? { profiles: ["two"] } : {}),
+              ...(service === "server-1" && selection.includes("ssh-exec") ? { init: true } : {}),
+            },
+      ),
       "CONFIG",
       `unexpected service options for ${service}`,
     );

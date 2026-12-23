@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { runExecCases } from "./break-ssh.mjs";
+import { preparePostgres, stopPostgres } from "./db.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import {
@@ -15,10 +17,11 @@ import {
 } from "./observe.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
-import { prepareSsh } from "./ssh.mjs";
+import { postgresForwarding, prepareSsh } from "./ssh.mjs";
 import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
 export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
+export const postgresImage = "server-debugger-postgres:18.2-local";
 const runner = "test-runner";
 const markerPath = "/output/environment.ok";
 const timeout = 30_000;
@@ -174,6 +177,10 @@ export function createRuntime(root, engine, controller, signal) {
         "NETWORK",
       );
 
+      if (service === "postgres") {
+        scope.postgresIp = NetworkSettings.Networks[config.networks.back.name]?.IPAddress;
+        expect(isIPv4(scope.postgresIp ?? ""), "NETWORK");
+      }
       const mounts = Mounts.filter(({ Type }) => Type !== "tmpfs");
       expect(
         mounts.length === (expected.volumes?.length ?? 0) &&
@@ -284,7 +291,7 @@ export function createRuntime(root, engine, controller, signal) {
       }
     },
     async verifyInitial(scope, [scenario]) {
-      const { nodes } = scenarios[scenario];
+      const { nodes, postgres } = scenarios[scenario];
       if (scenario === "ssh-trust") {
         const run = { exec: scope.exec };
         await prepareSsh(run, nodes, await prepareTrustServer(run));
@@ -305,7 +312,15 @@ export function createRuntime(root, engine, controller, signal) {
             );
           },
         };
-        const { aliases, configPath } = await prepareSsh(run, nodes);
+        const { aliases, configPath } = await prepareSsh(
+          run,
+          nodes,
+          postgres ? postgresForwarding : [],
+        );
+        if (postgres) {
+          await preparePostgres(run, scope.postgresIp);
+          return;
+        }
         const config = await run.exec(runner, ["cat", configPath]);
         const configuredAliases = [
           ...new Set(
@@ -385,6 +400,11 @@ export function createRuntime(root, engine, controller, signal) {
         await runExecCases(run, initialProtected, (environment) =>
           test(scope, files, environment, ["--experimental-transform-types"]),
         );
+      } else if (scenario === "tunnel") {
+        const flags = ["--experimental-transform-types"];
+        await test(scope, files, ["SD_TUNNEL_CASE=allowed"], flags);
+        await stopPostgres({ exec: scope.exec }, scope.postgresIp);
+        await test(scope, files, ["SD_TUNNEL_CASE=down"], flags);
       } else if (scenario === "paths") {
         await test(
           scope,
@@ -399,7 +419,7 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope, [scenario]) {
-      if (scenario === "ssh-trust" || scenario === "ssh-exec") return;
+      if (scenario === "ssh-trust" || scenario === "ssh-exec" || scenario === "tunnel") return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);
         return;
