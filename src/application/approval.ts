@@ -2,6 +2,13 @@ import type { ApprovalAction, ApprovalPrompt, Decision } from "../contracts/appr
 import type { Action, Plan, Resource } from "../domain/action";
 import type { Verdict } from "../domain/policy";
 
+/** Additional lifetime check supplied by a trusted caller, outside serialized action input. */
+export interface ActionGuard {
+  current(): boolean;
+  subscribe(cancel: () => void): () => void;
+  acceptsInput?(input: unknown): boolean;
+}
+
 // The core uses only the timer operations shared by its host runtimes.
 declare function setTimeout(callback: () => void, delay: number): unknown;
 declare function clearTimeout(timer: unknown): void;
@@ -31,12 +38,14 @@ interface Review {
   readonly binding: Binding;
   readonly deadline: number;
   readonly evaluate?: (plan: Plan) => Verdict;
+  readonly guard?: ActionGuard;
 }
 
 type ApprovedVerdict = Exclude<Verdict, "deny" | "clarify">;
 const verdictOrder: readonly Verdict[] = ["deny", "clarify", "warnOnce", "confirm", "auto"];
 
 interface ProposalChecks {
+  readonly guard?: ActionGuard;
   readonly evaluate: (plan: Plan) => Verdict;
   revise(plan: Plan, input: unknown, current: () => boolean): Promise<Plan | undefined>;
 }
@@ -287,7 +296,7 @@ export function createApproval(ports: ApprovalPorts) {
     throw new RangeError("Invalid approval timeout");
   }
 
-  function isCurrent({ plan, binding, deadline }: Review): boolean {
+  function isCurrent({ plan, binding, deadline, guard }: Review): boolean {
     try {
       if (Date.now() >= deadline || plan.scope.signal.revoked || !ports.current(plan.scope)) {
         return false;
@@ -296,11 +305,26 @@ export function createApproval(ports: ApprovalPorts) {
       return (
         current?.documentId === binding.documentId &&
         current.routeRevision === binding.routeRevision &&
+        (guard?.current() ?? true) &&
         !plan.scope.signal.revoked &&
         Date.now() < deadline
       );
     } catch {
       return false;
+    }
+  }
+
+  function subscribe(review: Review, cancel: () => void): () => void {
+    const scope = review.plan.scope.signal.subscribe(cancel);
+    try {
+      const guard = review.guard?.subscribe(cancel);
+      return () => {
+        scope();
+        guard?.();
+      };
+    } catch (error) {
+      scope();
+      throw error;
     }
   }
 
@@ -321,7 +345,7 @@ export function createApproval(ports: ApprovalPorts) {
 
     pending.set(id, { review, finish });
     try {
-      unsubscribe = review.plan.scope.signal.subscribe(cancel);
+      unsubscribe = subscribe(review, cancel);
       if (!pending.has(id)) unsubscribe();
       else Promise.resolve(ports.publish(prompt)).catch(cancel);
     } catch {
@@ -349,7 +373,7 @@ export function createApproval(ports: ApprovalPorts) {
     const timer = setTimeout(cancel, review.deadline - Date.now());
     let unsubscribe: (() => void) | undefined;
     try {
-      unsubscribe = review.plan.scope.signal.subscribe(cancel);
+      unsubscribe = subscribe(review, cancel);
       const current = () => isCurrent(review);
       if (!current()) return undefined;
       return await Promise.race([cancelled.promise, checks.revise(review.plan, input, current)]);
@@ -371,6 +395,7 @@ export function createApproval(ports: ApprovalPorts) {
         binding: { ...binding },
         deadline,
         ...(checks && { evaluate: (plan: Plan) => checks.evaluate(plan) }),
+        ...(checks?.guard && { guard: checks.guard }),
       };
       let edited = false;
 

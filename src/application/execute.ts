@@ -36,6 +36,8 @@ function publicText(field: DeliveredOutput["stdout"]) {
 interface Pending {
   readonly owner: Scope;
   readonly fingerprint: string;
+  readonly guard: ActionRequest["guard"];
+  readonly resultAudience: ActionRequest["resultAudience"];
   readonly reply: Promise<ActionReply>;
 }
 
@@ -145,7 +147,7 @@ export function createExecution(ports: ExecutionPorts) {
       permits(plan);
 
     async function prepare(input: unknown, current: () => boolean, original?: Plan) {
-      if (!current()) return undefined;
+      if (!current() || request.guard?.acceptsInput?.(input) === false) return undefined;
       const candidate = { ...request, input };
       const result = await prepareCandidate(scope, candidate);
       if (!result) return prepareFailed;
@@ -197,13 +199,14 @@ export function createExecution(ports: ExecutionPorts) {
       return verdict === "clarify" ? clarify : { plan, facts, candidate };
     }
 
-    const current = () => authorized(scope, request.key);
+    const current = () => authorized(scope, request.key) && (request.guard?.current() ?? true);
     const initial = await prepare(request.input, current);
     if (!initial) return denied;
     if ("status" in initial) return initial;
 
     const latest: { prepared: Awaited<ReturnType<typeof prepare>> } = { prepared: initial };
     const review = await ports.approval.propose(initial.plan, {
+      ...(request.guard && { guard: request.guard }),
       evaluate(plan) {
         const { prepared } = latest;
         return prepared && "plan" in prepared && ownsPlan(plan) && samePlan(prepared.plan, plan)
@@ -264,7 +267,7 @@ export function createExecution(ports: ExecutionPorts) {
           if (error instanceof ResultLimitError) return { ...reply, code: "RESULT_LIMIT" };
           throw error;
         }
-        const result = results.read(scope, id, { kind: "agent" });
+        const result = results.read(scope, id, { kind: request.resultAudience ?? "agent" });
         return result.kind === "denied" || result.kind === "page" ? reply : { ...reply, result };
       }
       if (plan.delivery !== "agent") return reply;
@@ -408,9 +411,10 @@ export function createExecution(ports: ExecutionPorts) {
     request: ActionRequest,
     identity: EffectIdentity,
   ): Promise<ActionReply> {
-    if (!authorized(scope, request.key)) return denied;
+    const current = () => authorized(scope, request.key) && (request.guard?.current() ?? true);
+    if (!current()) return denied;
     const previous = await audit.lookup(identity.key);
-    if (!authorized(scope, request.key)) return denied;
+    if (!current()) return denied;
     if (previous) {
       if (previous.session !== request.key.sessionId || previous.chatId !== request.key.chatId)
         return denied;
@@ -423,13 +427,12 @@ export function createExecution(ports: ExecutionPorts) {
 
     const active = new Set(writes.keys());
     const unresolved = (await audit.unresolved()).filter(({ key }) => !active.has(key));
-    if (!authorized(scope, request.key)) return denied;
+    if (!current()) return denied;
     return executeNew(
       scope,
       request,
       identity,
-      (plan) =>
-        plan.scope === scope && authorized(scope, request.key) && permitsMutation(plan, unresolved),
+      (plan) => plan.scope === scope && current() && permitsMutation(plan, unresolved),
     );
   }
 
@@ -438,8 +441,9 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    if (!authorized(scope, key)) return denied;
-    const { utilityVersion } = request;
+    const { utilityVersion, guard, resultAudience } = request;
+    const current = () => authorized(scope, key) && (guard?.current() ?? true);
+    if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
 
     let input: unknown;
@@ -458,16 +462,32 @@ export function createExecution(ports: ExecutionPorts) {
     } else {
       if (pending.size >= ports.maxPending) return denied;
       const reply = Promise.resolve()
-        .then(() => resolve(scope, { key, utilityVersion, input }, { key: id, fingerprint }))
+        .then(() =>
+          resolve(
+            scope,
+            {
+              key,
+              utilityVersion,
+              input,
+              ...(guard && { guard }),
+              ...(resultAudience && { resultAudience }),
+            },
+            { key: id, fingerprint },
+          ),
+        )
         .catch((): ActionReply => auditIo)
         .finally(() => pending.delete(id));
-      work = { owner: scope, fingerprint, reply };
+      work = { owner: scope, guard, resultAudience, fingerprint, reply };
       pending.set(id, work);
     }
 
     const reply = await work.reply;
-    if (!authorized(scope, key)) return reply.status === "unknown" ? unknown : denied;
-    if (scope !== work.owner && reply.status !== "denied") return { status: reply.status };
+    if (!current()) return reply.status === "unknown" ? unknown : denied;
+    if (
+      (scope !== work.owner || guard !== work.guard || resultAudience !== work.resultAudience) &&
+      reply.status !== "denied"
+    )
+      return { status: reply.status };
     return reply;
   };
 }

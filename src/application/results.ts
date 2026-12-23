@@ -19,6 +19,30 @@ export class ResultLimitError extends Error {
   }
 }
 
+export function capResultData<T extends ResultView>(
+  view: T,
+  maxBytes: number,
+): T | Extract<ResultView, { kind: "data" }> {
+  if (view.kind !== "data") return view;
+  const clipped = {
+    kind: view.kind,
+    columnIds: view.columnIds,
+    rows: [] as string[][],
+    truncated: view.truncated,
+  };
+  let remaining = maxBytes - utf8Size(JSON.stringify(clipped));
+  if (remaining < 0) return { kind: "data", rows: [], columnIds: [], truncated: true };
+  for (const row of view.rows) {
+    remaining -= utf8Size(JSON.stringify(row)) + Number(clipped.rows.length > 0);
+    if (remaining < 0) {
+      clipped.truncated = true;
+      break;
+    }
+    clipped.rows.push(row);
+  }
+  return clipped;
+}
+
 type StoredCell = { kind: "public" | "private"; value: string } | { kind: "secret" };
 
 interface StoredRow {
@@ -190,8 +214,22 @@ export function createResults(
       maxStoredBytes,
       maxCells,
     );
+    // Quota failures must not reveal how many private rows matched a filter.
+    const entry =
+      source && mode === "private"
+        ? {
+            ...result,
+            hideDerivedMetadata: true as const,
+            bytes: source.bytes,
+            cells: source.cells,
+          }
+        : result;
+    return register(scope, entry, savedAt);
+  }
+
+  function register(scope: Scope, result: StoredResult, at: number): ResultId {
     if (!session.current(scope)) throw new Error("DENIED");
-    const stored = usage(savedAt);
+    const stored = usage(at);
     if (
       results.size >= maxResults ||
       result.bytes > maxStoredBytes - stored.bytes ||
@@ -209,11 +247,7 @@ export function createResults(
       });
     }
     const id = `${scope.sessionId}:result:${++nextResultId}`;
-    results.set(id, {
-      ...result,
-      scope,
-      ...(source && mode === "private" && { hideDerivedMetadata: true }),
-    });
+    results.set(id, { ...result, scope });
     return id;
   }
 
@@ -223,6 +257,26 @@ export function createResults(
     if (result?.scope !== scope) return;
     if (readAt < result.expiresAt) return result;
     results.delete(id);
+  }
+
+  function reference(scope: Scope, id: ResultId) {
+    const result = load(scope, id);
+    if (!result) return;
+    if (result.hideDerivedMetadata) return { kind: "status", mode: "private" } as const;
+    return {
+      kind: "reference",
+      resultId: id,
+      mode: result.mode,
+      rowCount: result.rows.length,
+      ...(result.truncated && { truncated: true }),
+    } as const;
+  }
+
+  function saveReference(scope: Scope, id: ResultId) {
+    const at = now();
+    const source = load(scope, id, at);
+    if (!source) return;
+    return register(scope, { ...source, previews: new Map() }, at);
   }
 
   function project(
@@ -442,5 +496,5 @@ export function createResults(
     return { kind: "disclosure", ...projection, comment: cleaned };
   }
 
-  return { save, read, filterRows, preview, release };
+  return { save, read, reference, saveReference, filterRows, preview, release };
 }

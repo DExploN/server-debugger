@@ -10,7 +10,13 @@ import type { createContainers } from "../containers";
 import { hasFields } from "../fields";
 import { publicValue } from "../audit-fields";
 import { createFiles, type DiffView, type FileRef } from "../files";
-import type { ActionReply, ActionRequest, DeliveredOutput, ExecutionPorts } from "../ports";
+import type {
+  ActionGuard,
+  ActionReply,
+  ActionRequest,
+  DeliveredOutput,
+  ExecutionPorts,
+} from "../ports";
 import type { Scope, Target } from "../session";
 import { catId, compareId, sqlExecId, sshCommandId } from "./catalog";
 import type { createCatalog } from "./catalog";
@@ -162,7 +168,7 @@ export function createToolInvoker(
     compare,
     query,
   }: {
-    query?: (scope: Scope, call: ToolCall) => Promise<ActionReply>;
+    query?: (scope: Scope, call: ToolCall, guard?: ActionGuard) => Promise<ActionReply>;
     compare?: (
       scope: Scope,
       pair: readonly [FileRef, FileRef],
@@ -170,7 +176,22 @@ export function createToolInvoker(
     ) => Promise<ActionReply>;
   } = {},
 ) {
-  return async (scope: Scope, call: ToolCall): Promise<ActionReply> => {
+  return async (scope: Scope, call: ToolCall, guard?: ActionGuard): Promise<ActionReply> => {
+    if (guard && !guard.current()) return { status: "denied", code: "DENIED" };
+    const { toolId, revision } = call;
+    const guarded = guard
+      ? {
+          guard: {
+            current: () => guard.current(),
+            subscribe: (cancel: () => void) => guard.subscribe(cancel),
+            acceptsInput: (input: unknown) =>
+              hasFields(input, "toolId", "revision", "args") &&
+              input.toolId === toolId &&
+              input.revision === revision &&
+              (guard.acceptsInput?.(input) ?? true),
+          },
+        }
+      : {};
     if (call.toolId === pipelineId) {
       if (call.revision !== pipelineRevision) return { status: "denied", code: "STALE" };
       const args = parsePipeline(call.args);
@@ -185,13 +206,14 @@ export function createToolInvoker(
         key: { ...call.key, actionId },
         utilityVersion: pipelineRevision,
         input: { toolId: pipelineId, revision: pipelineRevision, args },
+        ...guarded,
       });
       if (reply.status === "denied") return reply;
       const { output, result: _result, ...status } = reply;
       return output ? { ...status, output: limitOutput(output, limits) } : status;
     }
     if (call.toolId === sqlExecId) {
-      return query ? query(scope, call) : { status: "denied", code: "UNAVAILABLE" };
+      return query ? query(scope, call, guard) : { status: "denied", code: "UNAVAILABLE" };
     }
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if ("code" in checked) return checked;
@@ -201,6 +223,7 @@ export function createToolInvoker(
         key: { ...call.key, actionId },
         utilityVersion: checked.tool.version,
         input: JSON.stringify([checked.tool.id, call.revision, checked.pair]),
+        ...(guard && { guard }),
       });
     }
     const { tool, args } = checked;
@@ -208,6 +231,7 @@ export function createToolInvoker(
       key: { ...call.key, actionId },
       utilityVersion: tool.version,
       input: { toolId: tool.id, revision: tool.revision, args },
+      ...guarded,
     });
     if (reply.status === "denied") return reply;
 

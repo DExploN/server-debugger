@@ -151,6 +151,7 @@ export async function sqlFixture(factory: DriverFactory, open?: () => Promise<vo
     approval,
     connections,
     queries,
+    catalog,
     plugin,
     key,
   };

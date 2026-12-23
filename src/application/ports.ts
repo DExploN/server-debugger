@@ -1,7 +1,8 @@
 import type { ResultId, ResultView } from "../contracts/results";
+import type { SdkComparison } from "../contracts/sdk";
 import type { Plan } from "../domain/action";
 import type { Facts } from "../domain/policy";
-import type { createApproval } from "./approval";
+import type { ActionGuard, createApproval } from "./approval";
 import type { Audit, Outcome } from "./audit-types";
 import type { createResults } from "./results";
 import type { Scope, Session } from "./session";
@@ -20,7 +21,11 @@ export interface ActionRequest {
   readonly key: ActionKey;
   readonly utilityVersion: string;
   readonly input: unknown;
+  readonly guard?: ActionGuard;
+  readonly resultAudience?: "plugin";
 }
+
+export type { ActionGuard } from "./approval";
 
 export type ActionReply =
   | {
@@ -42,6 +47,7 @@ export type ActionReply =
       readonly output?: DeliveredOutput;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;
+      readonly comparison?: SdkComparison;
     };
 
 export interface ActualAction {

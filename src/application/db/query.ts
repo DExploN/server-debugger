@@ -1,12 +1,12 @@
 import type { ConnectionId } from "../../contracts/database";
 import type { ToolCall } from "../../contracts/plugin";
 import type { Mode } from "../../contracts/results";
-import { utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
 import { createExecution } from "../execute";
 import { hasFields } from "../fields";
 import { sqlExecId, type createCatalog } from "../plugins/catalog";
-import type { ActionKey, ActionReply, ExecutionPorts } from "../ports";
+import type { ActionGuard, ActionKey, ActionReply, ExecutionPorts } from "../ports";
+import { capResultData } from "../results";
 import type { Scope } from "../session";
 import type { createConnections } from "./connections";
 import { dbError, DbExecutionFailure, type ReadLimits } from "./driver";
@@ -50,20 +50,7 @@ function isOperatorSql(input: unknown): input is OperatorSql {
 
 function capReply(reply: ActionReply, maxBytes: number): ActionReply {
   if (reply.status === "denied" || reply.result?.kind !== "data") return reply;
-  const result = { ...reply.result, rows: [] as string[][] };
-  let remaining = maxBytes - utf8Size(JSON.stringify(result));
-  if (remaining < 0) {
-    return { ...reply, result: { kind: "data", rows: [], columnIds: [], truncated: true } };
-  }
-  for (const row of reply.result.rows) {
-    remaining -= utf8Size(JSON.stringify(row)) + Number(result.rows.length > 0);
-    if (remaining < 0) {
-      result.truncated = true;
-      break;
-    }
-    result.rows.push(row);
-  }
-  return { ...reply, result };
+  return { ...reply, result: capResultData(reply.result, maxBytes) };
 }
 
 export function createSqlQueries({
@@ -174,6 +161,7 @@ export function createSqlQueries({
     input: OperatorSql,
     version: string,
     budget: number,
+    guard?: ActionGuard,
   ): Promise<ActionReply> {
     if (
       key.sessionId !== scope.sessionId ||
@@ -182,13 +170,18 @@ export function createSqlQueries({
     )
       return denied;
     return capReply(
-      await execute(scope, { key: { ...key, actionId }, utilityVersion: version, input }),
+      await execute(scope, {
+        key: { ...key, actionId },
+        utilityVersion: version,
+        input,
+        ...(guard && { guard, resultAudience: "plugin" }),
+      }),
       budget,
     );
   }
 
   return {
-    async query(scope: Scope, call: ToolCall): Promise<ActionReply> {
+    async query(scope: Scope, call: ToolCall, guard?: ActionGuard): Promise<ActionReply> {
       if (call.toolId !== sqlExecId) return invalid;
       const tool = catalog.describe(scope, sqlExecId);
       if (!tool) return { status: "denied", code: "UNAVAILABLE" };
@@ -217,6 +210,7 @@ export function createSqlQueries({
         { connectionId: args.connectionId, sql: args.sql, delivery: "private" },
         tool.revision,
         tool.result.maxBytes,
+        guard,
       );
     },
     async submitSql(scope: Scope, key: ToolCall["key"], input: unknown): Promise<ActionReply> {

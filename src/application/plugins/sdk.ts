@@ -1,0 +1,412 @@
+import type { SdkToolSpec, ToolCall } from "../../contracts/plugin";
+import type {
+  FormSpec,
+  FormValues,
+  Scalar,
+  SdkCapability,
+  SdkMessage,
+  SdkReply,
+} from "../../contracts/sdk";
+import { parsePipeline, pipelineId, pipelineRevision } from "../../domain/pipeline";
+import { truncateValue, utf8Size } from "../../domain/disclosure";
+import { publicValue } from "../audit-fields";
+import type { createFiles } from "../files";
+import type { ActionGuard, ActionReply, DeliveredOutput } from "../ports";
+import type { createResults } from "../results";
+import { capResultData } from "../results";
+import type { Scope, Session } from "../session";
+import { catId, compareId, sqlExecId, sshCommandId } from "./catalog";
+import type { createCatalog } from "./catalog";
+import { createForms } from "./forms";
+import type { FormPorts } from "./forms";
+import type { createToolInvoker } from "./invoke";
+import { matchesToolInput, parseSdk } from "./sdk-input";
+
+type CallKey = ToolCall["key"];
+type Args = Readonly<Record<string, Scalar>>;
+const denied = Object.freeze({ ok: false, code: "DENIED" } as const);
+const invalid = Object.freeze({ ok: false, code: "INVALID" } as const);
+const failed = Object.freeze({ ok: false, code: "FAILED" } as const);
+
+export interface Invocation {
+  readonly scope: Scope;
+  readonly toolId: string;
+  readonly revision: string;
+}
+
+interface Access {
+  readonly revision: object;
+  readonly capabilities: readonly SdkCapability[];
+}
+
+export interface SdkPorts {
+  readonly session: Pick<Session, "current">;
+  readonly catalog: Pick<ReturnType<typeof createCatalog>, "describe">;
+  readonly invokeTool: ReturnType<typeof createToolInvoker>;
+  readonly files: Pick<ReturnType<typeof createFiles>, "copy">;
+  readonly results: Pick<
+    ReturnType<typeof createResults>,
+    "save" | "read" | "filterRows" | "reference" | "saveReference"
+  >;
+  readonly forms: FormPorts;
+  readonly maxCalls: number;
+  readonly maxDepth: number;
+  access(scope: Scope): Access | undefined;
+  authorize(scope: Scope, key: CallKey): boolean;
+  describe(scope: Scope, toolId: string): SdkToolSpec | undefined;
+  /** Announces access, registry and operator binding changes. */
+  onChange(scope: Scope, notify: () => void): () => void;
+  run(ctx: Invocation, args: Args): Promise<SdkReply | undefined>;
+  showTable(scope: Scope, resultId: string): void;
+}
+
+interface Tree {
+  readonly key: CallKey;
+  readonly accessRevision: object;
+  used: number;
+}
+
+interface State {
+  readonly ctx: Invocation;
+  readonly tree: Tree;
+  readonly path: readonly State[];
+  readonly grants: ReadonlySet<SdkCapability>;
+  readonly closed: Set<() => void>;
+  active: boolean;
+}
+
+const capabilities = {
+  ssh: "ssh",
+  invoke: "invoke",
+  proposeSsh: "ssh-proposal",
+  readFile: "files",
+  compare: "files",
+  writeFile: "files",
+  query: "sql",
+  runPipeline: "pipeline",
+  form: "form",
+  editor: "editor",
+  table: "table",
+  read: "results",
+  save: "results",
+  filter: "results",
+} satisfies Record<SdkMessage["op"], SdkCapability>;
+
+function actionReply(reply: ActionReply): SdkReply {
+  if (reply.status === "denied") return reply.code === "INVALID" ? invalid : denied;
+  let budget = 32768;
+  let truncated = reply.output?.truncated === true;
+  function take(field: DeliveredOutput["stdout"]) {
+    const value = publicValue(field);
+    if (value === undefined) return;
+    const clipped = truncateValue(value, budget);
+    budget -= utf8Size(clipped.value);
+    truncated ||= clipped.truncated;
+    return clipped.value;
+  }
+  const stdout = take(reply.output?.stdout);
+  const stderr = take(reply.output?.stderr);
+  return {
+    ok: true,
+    status: reply.status,
+    ...(stdout !== undefined && { stdout }),
+    ...(stderr !== undefined && { stderr }),
+    ...(truncated && { truncated: true }),
+    ...(reply.comparison && { comparison: reply.comparison }),
+    ...(reply.result && { result: capResultData(reply.result, 32768) }),
+  };
+}
+
+function freezeReply(value: object): void {
+  for (const item of Object.values(value) as unknown[]) {
+    if (item !== null && typeof item === "object") freezeReply(item);
+  }
+  Object.freeze(value);
+}
+
+export function createSdk(ports: SdkPorts) {
+  if (
+    !Number.isSafeInteger(ports.maxCalls) ||
+    ports.maxCalls < 1 ||
+    !Number.isSafeInteger(ports.maxDepth) ||
+    ports.maxDepth < 0 ||
+    ports.maxDepth > 32
+  )
+    throw new RangeError("Invalid SDK limits");
+
+  const states = new WeakMap<Invocation, State>();
+  const replies = new WeakMap<SdkReply, { owner: State; guard: ActionGuard | undefined }>();
+  const forms = createForms(ports.forms, ports.results, (scope, notify) =>
+    ports.onChange(scope, notify),
+  );
+
+  function createInvocation(
+    scope: Scope,
+    tool: SdkToolSpec,
+    tree: Tree,
+    access: Access,
+    parent?: State,
+  ) {
+    const ctx = Object.freeze({ scope, toolId: tool.id, revision: tool.revision });
+    const state: State = {
+      ctx,
+      tree,
+      path: parent ? [...parent.path, parent] : [],
+      grants: new Set(
+        tool.capabilities.filter(
+          (cap) => access.capabilities.includes(cap) && (!parent || parent.grants.has(cap)),
+        ),
+      ),
+      closed: new Set(),
+      active: true,
+    };
+    states.set(ctx, state);
+    return ctx;
+  }
+
+  function begin(
+    scope: Scope,
+    key: CallKey,
+    toolId: string,
+    revision: string,
+  ): Invocation | undefined {
+    if (
+      scope.sessionId !== key.sessionId ||
+      scope.chatId !== key.chatId ||
+      !ports.session.current(scope) ||
+      !ports.authorize(scope, key)
+    )
+      return;
+    const access = ports.access(scope);
+    const tool = ports.describe(scope, toolId);
+    if (!access || tool?.id !== toolId || tool.revision !== revision) return;
+    return createInvocation(
+      scope,
+      tool,
+      { key: Object.freeze({ ...key }), accessRevision: access.revision, used: 0 },
+      access,
+    );
+  }
+
+  function end(ctx: Invocation): void {
+    const state = states.get(ctx);
+    if (!state?.active) return;
+    state.active = false;
+    for (const cancel of state.closed) cancel();
+    state.closed.clear();
+  }
+
+  function guardFor(state: State, required: readonly SdkCapability[]): ActionGuard {
+    const { scope } = state.ctx;
+    const path = [...state.path, state];
+    let lost = false;
+    function current(): boolean {
+      if (lost) return false;
+      try {
+        const access = ports.access(scope);
+        lost =
+          !access ||
+          !ports.session.current(scope) ||
+          !ports.authorize(scope, state.tree.key) ||
+          access.revision !== state.tree.accessRevision ||
+          !required.every((cap) => access.capabilities.includes(cap)) ||
+          !path.every((step, index) => {
+            const tool = ports.describe(scope, step.ctx.toolId);
+            return (
+              step.active &&
+              tool?.id === step.ctx.toolId &&
+              tool.revision === step.ctx.revision &&
+              required.every((cap) => step.grants.has(cap) && tool.capabilities.includes(cap)) &&
+              (index === path.length - 1 ||
+                (step.grants.has("invoke") &&
+                  tool.capabilities.includes("invoke") &&
+                  access.capabilities.includes("invoke")))
+            );
+          });
+      } catch {
+        lost = true;
+      }
+      return !lost;
+    }
+    return {
+      current,
+      subscribe(cancel) {
+        const revoke = () => {
+          if (!current()) cancel();
+        };
+        for (const step of path) step.closed.add(revoke);
+        const scopeSub = scope.signal.subscribe(revoke);
+        let accessSub: (() => void) | undefined;
+        function unsubscribe() {
+          for (const step of path) step.closed.delete(revoke);
+          scopeSub();
+          accessSub?.();
+        }
+        try {
+          accessSub = ports.onChange(scope, revoke);
+          revoke();
+          return unsubscribe;
+        } catch (error) {
+          unsubscribe();
+          throw error;
+        }
+      },
+    };
+  }
+
+  async function dispatch(
+    state: State,
+    message: SdkMessage,
+    key: CallKey,
+    guard: ActionGuard,
+  ): Promise<SdkReply> {
+    const { scope, toolId, revision } = state.ctx;
+    async function invoke(id: string, args: unknown, fixedRevision?: string) {
+      const tool = ports.catalog.describe(scope, id);
+      const selected = fixedRevision ?? tool?.revision;
+      if (selected === undefined || !guard.current()) return denied;
+      const reply = await ports.invokeTool(
+        scope,
+        { toolId: id, revision: selected, key, args },
+        guard,
+      );
+      return actionReply(reply);
+    }
+
+    switch (message.op) {
+      case "invoke": {
+        const child = ports.describe(scope, message.toolId);
+        const access = ports.access(scope);
+        if (!child || child.id !== message.toolId || !access || !guard.current()) return denied;
+        if (!matchesToolInput(child.input, message.args)) return invalid;
+        const ctx = createInvocation(scope, child, state.tree, access, state);
+        try {
+          const reply = await ports.run(ctx, message.args);
+          if (!reply) return { ok: true };
+          const issued = replies.get(reply);
+          if (!issued || issued.owner !== states.get(ctx)) return failed;
+          return issued.guard?.current() === false ? denied : reply;
+        } finally {
+          end(ctx);
+        }
+      }
+      case "ssh": {
+        const tool = ports.catalog.describe(scope, message.toolId);
+        if (
+          tool?.templates.length !== 1 ||
+          !tool.capabilities.includes("ssh") ||
+          tool.id === catId ||
+          tool.id === "grep" ||
+          tool.id === "tail"
+        )
+          return denied;
+        if (!matchesToolInput(tool.input, message.args)) return invalid;
+        return invoke(tool.id, message.args, tool.revision);
+      }
+      case "proposeSsh":
+        return invoke(sshCommandId, { target: message.target, command: message.command });
+      case "readFile":
+        return invoke(catId, { target: message.target, path: message.path });
+      case "compare":
+        return invoke(compareId, {
+          from_server_id: message.from.serverId,
+          from_path: message.from.path,
+          to_server_id: message.to.serverId,
+          to_path: message.to.path,
+        });
+      case "writeFile":
+        return actionReply(
+          await ports.files.copy(scope, message.diffId, {
+            key: { ...key, actionId: "sdk-file-copy" },
+            guard,
+          }),
+        );
+      case "query":
+        return invoke(sqlExecId, { connectionId: message.connectionId, sql: message.sql });
+      case "runPipeline":
+        return invoke(pipelineId, message.args, pipelineRevision);
+      case "editor":
+      case "form": {
+        const form = await forms.requestForm(
+          { scope, toolId, revision, callId: key.callId, guard },
+          message.schema,
+          message.op,
+        );
+        return form ? { ok: true, form } : denied;
+      }
+      case "read": {
+        const result = ports.results.read(scope, message.resultId, { kind: "plugin" });
+        return result.kind === "denied" || result.kind === "page"
+          ? denied
+          : { ok: true, result: capResultData(result, 32768) };
+      }
+      case "filter": {
+        const resultId = ports.results.filterRows(scope, message.resultId, message.pattern);
+        return resultId ? { ok: true, resultId } : denied;
+      }
+      case "save": {
+        const resultId = ports.results.saveReference(scope, message.resultId);
+        return resultId ? { ok: true, resultId } : denied;
+      }
+      case "table":
+        if (!ports.results.reference(scope, message.resultId) || !guard.current()) return denied;
+        ports.showTable(scope, message.resultId);
+        return { ok: true };
+    }
+  }
+
+  async function handleSdk(ctx: Invocation, raw: unknown): Promise<SdkReply> {
+    const state = states.get(ctx);
+    if (!state?.active) return denied;
+    const message = parseSdk(raw);
+    if (!message) return issue(state, invalid);
+    const pipeline = message.op === "runPipeline" ? parsePipeline(message.args) : undefined;
+    if (message.op === "runPipeline" && !pipeline) return issue(state, invalid);
+    if (
+      message.op === "invoke" &&
+      (state.path.length >= ports.maxDepth ||
+        [...state.path, state].some(({ ctx }) => ctx.toolId === message.toolId))
+    )
+      return issue(state, { ok: false, code: "DEPTH" });
+    const required = [capabilities[message.op]];
+    if (message.op === "runPipeline") required.push("files");
+    const guard = guardFor(state, required);
+    if (!guard.current()) return issue(state, denied);
+    if (state.tree.used >= ports.maxCalls) return issue(state, { ok: false, code: "BUDGET" });
+    const key = {
+      ...state.tree.key,
+      callId: JSON.stringify(["sdk", state.tree.key.callId, ++state.tree.used]),
+    };
+    try {
+      const reply = await dispatch(state, message, key, guard);
+      if (guard.current()) return issue(state, reply, guard);
+      return issue(
+        state,
+        reply.ok && reply.status === "unknown" ? { ok: true, status: "unknown" } : denied,
+      );
+    } catch {
+      return issue(state, guard.current() ? failed : denied);
+    }
+  }
+
+  function issue(state: State, reply: SdkReply, guard?: ActionGuard) {
+    // Allocate one envelope per call. Nested execution can return only its own broker replies.
+    const issued = { ...reply };
+    freezeReply(issued);
+    replies.set(issued, { owner: state, guard });
+    return issued;
+  }
+
+  return {
+    begin,
+    end,
+    handleSdk,
+    async requestForm(ctx: Invocation, schema: FormSpec): Promise<FormValues> {
+      const reply = await handleSdk(ctx, { op: "form", schema });
+      if (reply.ok && reply.form) return reply.form;
+      throw new Error(reply.ok ? "FAILED" : reply.code);
+    },
+    answerForm: forms.answer,
+    cancelForm: forms.cancel,
+  };
+}

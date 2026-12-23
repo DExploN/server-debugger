@@ -178,7 +178,10 @@ export function createFiles(
     publish: (view: DiffView) => void,
   ): Promise<ActionReply> {
     const resources = pair.map(read);
-    const current = () => permits(scope, resources) && ports.authorizeReplay(scope, action.key);
+    const current = () =>
+      permits(scope, resources) &&
+      ports.authorizeReplay(scope, action.key) &&
+      (action.guard?.current() ?? true);
     if (!current()) return denied;
     let fingerprint: string | undefined;
     const files: Uint8Array[] = [];
@@ -231,7 +234,7 @@ export function createFiles(
     const [from, to] = pair;
     if (equal(source, destination)) {
       publish({ kind: "equal", from, to });
-      return { status: "ok" };
+      return action.guard ? { status: "ok", comparison: { kind: "equal" } } : { status: "ok" };
     }
     const id = ports.id();
     if (snapshots.size >= ports.maxPending) snapshots.values().next().value?.dispose();
@@ -256,7 +259,9 @@ export function createFiles(
       },
     });
     publish(view);
-    return { status: "ok" };
+    return action.guard
+      ? { status: "ok", comparison: { kind: "different", diffId: id } }
+      : { status: "ok" };
   }
 
   return {
@@ -281,7 +286,8 @@ export function createFiles(
         key.sessionId !== scope.sessionId ||
         key.chatId !== scope.chatId ||
         !ports.session.current(scope) ||
-        !ports.authorizeReplay(scope, key)
+        !ports.authorizeReplay(scope, key) ||
+        request.guard?.current() === false
       )
         return denied;
       const id = JSON.stringify([
@@ -299,7 +305,11 @@ export function createFiles(
         if (existing.scope !== scope) return denied;
         if (existing.fingerprint !== fingerprint) return { status: "denied", code: "ID_REUSED" };
         const reply = await existing.reply;
-        return permits(scope, pair.map(read)) && ports.authorizeReplay(scope, key) ? reply : denied;
+        return permits(scope, pair.map(read)) &&
+          ports.authorizeReplay(scope, key) &&
+          (request.guard?.current() ?? true)
+          ? reply
+          : denied;
       }
       if (pending.size >= ports.maxPending) return denied;
       const reply = Promise.resolve()
@@ -313,18 +323,28 @@ export function createFiles(
       return reply;
     },
 
-    copy(scope: Scope, diffId: string): Promise<ActionReply> {
+    copy(
+      scope: Scope,
+      diffId: string,
+      caller?: Pick<ActionRequest, "key" | "guard">,
+    ): Promise<ActionReply> {
       return owned<ActionReply>(scope, denied, async () => {
+        if (caller && (!ports.authorizeReplay(scope, caller.key) || !caller.guard?.current()))
+          return denied;
         const diff = snapshots.get(diffId);
         if (!diff || diff.scope !== scope) return stale;
         diff.dispose();
         const [from, to] = diff.pair;
-        const action = { ...request(scope, ports.id()), input: JSON.stringify(diff.view) };
+        const action: ActionRequest = {
+          ...(caller ? { utilityVersion: version, ...caller } : request(scope, ports.id())),
+          input: JSON.stringify(diff.view),
+        };
         const plan = {
           ...planFor(scope, action, from, to),
           routeFingerprint: diff.fingerprint,
         };
-        const current = () => permits(scope, plan.action.resources);
+        const current = () =>
+          permits(scope, plan.action.resources) && (action.guard?.current() ?? true);
         return execute(scope, action, async (final) => {
           const facts = ports.facts(scope);
           if (!permits(scope, plan.action.resources, facts))

@@ -1,4 +1,5 @@
 import { hasFields } from "./shape";
+import type { SdkCapability } from "./sdk";
 
 export interface ToolSummary {
   readonly id: string;
@@ -45,6 +46,14 @@ export interface ToolCall {
   readonly toolId: string;
   readonly revision: string;
   readonly args: unknown;
+}
+
+/** A declaration selected by the trusted SDK registry for one installed revision. */
+export interface SdkToolSpec {
+  readonly id: string;
+  readonly revision: string;
+  readonly input: ToolSpec["input"];
+  readonly capabilities: readonly SdkCapability[];
 }
 
 export class ManifestError extends Error {
