@@ -10,6 +10,7 @@ const networksByService = {
   "server-1": ["front", "back"],
   "server-2": ["front"],
   postgres: ["back"],
+  clickhouse: ["back"],
 };
 const volumeTargets = { home: "/home/node", output: "/output" };
 const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
@@ -54,7 +55,9 @@ export function topology(selection) {
   );
   const services = ["test-runner", "server-1"];
   if (selection.some((scenario) => scenarios[scenario].nodes === 2)) services.push("server-2");
-  if (selection.some((scenario) => scenarios[scenario].postgres)) services.push("postgres");
+  for (const engine of ["postgres", "clickhouse"]) {
+    if (selection.some((scenario) => scenarios[scenario][engine])) services.push(engine);
+  }
   return { services, networks: ["front", "back"] };
 }
 
@@ -78,7 +81,9 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
     "-",
   ];
   if (services.includes("server-2")) args.push("--profile", "two");
-  if (services.includes("postgres")) args.push("--profile", "postgres");
+  for (const engine of ["postgres", "clickhouse"]) {
+    if (services.includes(engine)) args.push("--profile", engine);
+  }
   args.push("config", "--no-env-resolution", "--format", "json");
   const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
   if (selection.includes("ssh-exec")) overrides["server-1"] = { init: true };
@@ -223,14 +228,17 @@ export function validateTopology(config, selection, root = process.cwd()) {
     requirePolicy(
       isDeepStrictEqual(
         options,
-        service === "postgres"
+        service === "postgres" || service === "clickhouse"
           ? {
               command: ["infinity"],
               entrypoint: ["sleep"],
-              image: "server-debugger-postgres:18.2-local",
+              image:
+                service === "postgres"
+                  ? "server-debugger-postgres:18.2-local"
+                  : "server-debugger-clickhouse:26.2.4-local",
               pull_policy: "never",
-              profiles: ["postgres"],
-              tmpfs: ["/var/lib/postgresql"],
+              profiles: [service],
+              tmpfs: [service === "postgres" ? "/var/lib/postgresql" : "/var/lib/clickhouse"],
             }
           : {
               command: ["sleep", "infinity"],

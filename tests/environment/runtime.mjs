@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { runExecCases } from "./break-ssh.mjs";
 import { preparePostgres, runPostgresCases, runPostgresLocks, stopPostgres } from "./db.mjs";
+import { prepareClickhouse, runClickhouseCases } from "./db/clickhouse.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import {
@@ -18,12 +19,13 @@ import {
 import { runPipelineCases } from "./pipeline.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
-import { postgresForwarding, prepareSsh } from "./ssh.mjs";
+import { clickhouseForwarding, postgresForwarding, prepareSsh } from "./ssh.mjs";
 import { runSftpCases, sftpMarker } from "./sftp.mjs";
 import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
 export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
 export const postgresImage = "server-debugger-postgres:18.2-local";
+export const clickhouseImage = "server-debugger-clickhouse:26.2.4-local";
 const runner = "test-runner";
 const markerPath = "/output/environment.ok";
 const timeout = 30_000;
@@ -220,6 +222,14 @@ export function createRuntime(root, engine, controller, signal) {
         "NETWORK",
       );
 
+      if (service === "clickhouse") {
+        scope.clickhouseIp = NetworkSettings.Networks[config.networks.back.name]?.IPAddress;
+        expect(isIPv4(scope.clickhouseIp ?? ""), "NETWORK");
+      }
+      if (service === "server-1" && config.services.clickhouse) {
+        scope.clickhouseJumpIp = NetworkSettings.Networks[config.networks.back.name]?.IPAddress;
+        expect(isIPv4(scope.clickhouseJumpIp ?? ""), "NETWORK");
+      }
       if (service === "postgres") {
         scope.postgresIp = NetworkSettings.Networks[config.networks.back.name]?.IPAddress;
         expect(isIPv4(scope.postgresIp ?? ""), "NETWORK");
@@ -338,7 +348,7 @@ export function createRuntime(root, engine, controller, signal) {
       }
     },
     async verifyInitial(scope, [scenario]) {
-      const { nodes, postgres } = scenarios[scenario];
+      const { nodes, postgres, clickhouse } = scenarios[scenario];
       if (scenario === "ssh-trust") {
         const run = { exec: scope.exec };
         await prepareSsh(run, nodes, await prepareTrustServer(run));
@@ -362,8 +372,16 @@ export function createRuntime(root, engine, controller, signal) {
         const { aliases, configPath } = await prepareSsh(
           run,
           nodes,
-          postgres ? postgresForwarding : [],
+          postgres ? postgresForwarding : clickhouse ? clickhouseForwarding : [],
         );
+        if (clickhouse) {
+          scope.clickhousePassword = await prepareClickhouse(
+            run,
+            scope.clickhouseIp,
+            scope.clickhouseJumpIp,
+          );
+          return;
+        }
         if (postgres) {
           await preparePostgres(
             run,
@@ -463,18 +481,24 @@ export function createRuntime(root, engine, controller, signal) {
             sftpMarker,
           ),
         );
-      } else if (scenario === "db-postgres") {
-        await runPostgresCases({ exec: scope.exec }, scope.postgresIp, (name, password) =>
+      } else if (scenario === "db-postgres" || scenario === "db-clickhouse") {
+        const engine = scenario === "db-clickhouse" ? "clickhouse" : "postgres";
+        const run = { exec: scope.exec };
+        const runCase = (name, password) =>
           test(
             scope,
             scenario,
             files,
-            [`SD_DB_CASE=${name}`],
+            [`SD_DB_CASE=${name}`, `SD_DB_ENGINE=${engine}`],
             ["--experimental-transform-types"],
             password,
             `${password}\n`,
-          ),
-        );
+          );
+        if (engine === "clickhouse") {
+          await runClickhouseCases(run, scope.clickhouseIp, scope.clickhousePassword, runCase);
+        } else {
+          await runPostgresCases(run, scope.postgresIp, runCase);
+        }
       } else if (scenario === "db-locks") {
         // Keep database cleanup commands available when the test is interrupted.
         const run = { exec: (service, args, options) => exec(scope, service, args, options) };
@@ -525,9 +549,16 @@ export function createRuntime(root, engine, controller, signal) {
     },
     async compare(scope, [scenario]) {
       if (
-        ["ssh-trust", "ssh-exec", "sftp", "tunnel", "pipeline", "db-postgres", "db-locks"].includes(
-          scenario,
-        )
+        [
+          "ssh-trust",
+          "ssh-exec",
+          "sftp",
+          "tunnel",
+          "pipeline",
+          "db-postgres",
+          "db-clickhouse",
+          "db-locks",
+        ].includes(scenario)
       )
         return;
       if (scenario === "paths") {

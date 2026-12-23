@@ -10,6 +10,7 @@ import { parseManifest } from "../contracts/plugin";
 import type { TargetRegistryReason } from "../contracts/session";
 import { isHostnameTemplate } from "../domain/action";
 import { createDbLogin } from "../host/db/credentials";
+import { clickhouse } from "../host/db/clickhouse";
 import { postgres } from "../host/db/postgres";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
@@ -168,7 +169,7 @@ async function startDesktop() {
     createDbLogin({
       session,
       targets: dbTargets,
-      drivers: { postgres },
+      drivers: { postgres, clickhouse },
       connections: createConnections(
         session,
         createTunnelAdapter({

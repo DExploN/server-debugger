@@ -44,6 +44,7 @@ export type ActionReply =
       readonly status: Outcome["status"];
       readonly code?: "AUDIT_IO" | "RESULT_LIMIT";
       readonly reason?: NonNullable<Outcome["reason"]>;
+      readonly truncated?: true;
       readonly output?: DeliveredOutput;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;

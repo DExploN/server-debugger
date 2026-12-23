@@ -42,6 +42,18 @@ services:
     networks:
       - back
 
+  clickhouse:
+    image: server-debugger-clickhouse:26.2.4-local
+    pull_policy: never
+    entrypoint: ["sleep"]
+    command: ["infinity"]
+    profiles:
+      - clickhouse
+    tmpfs:
+      - /var/lib/clickhouse
+    networks:
+      - back
+
 networks:
   front:
     internal: true

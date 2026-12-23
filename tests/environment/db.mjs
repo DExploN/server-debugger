@@ -26,7 +26,7 @@ export async function checkPostgres(run) {
   if (value.trim() !== "1") throw new Error("PostgreSQL control query failed");
 }
 
-async function reachable(run, source, host, port) {
+export async function reachable(run, source, host, port) {
   const output = await run.exec(source, [
     "/bin/bash",
     "-ec",
@@ -123,19 +123,14 @@ export async function runPostgresCases(run, ip, test) {
     verifyPostgres(run, controlQuery, expected, authFailures, password);
   let authFailures = 0;
 
-  async function inspectDuringTest(name, observe) {
-    const checks = await Promise.allSettled([test(name, password), observe()]);
-    for (const result of checks) {
-      if (result.status === "rejected") throw result.reason;
-    }
-  }
+  const { barrier, inspectDuringTest } = databaseCheckpoints(run, test, password);
 
   for (const name of databaseCases) {
     if (submittedStatements.includes(name)) expected.push(name);
     if (name === "auth") authFailures++;
     await inspectDuringTest(name, async () => {
       if (name === "activeClose") {
-        await barrier(run, name, "active", () =>
+        await barrier(name, "active", () =>
           waitForPostgres(
             controlQuery,
             `SELECT count(*) ${readerLocks} AND a.state = 'active' AND a.wait_event = 'PgSleep'`,
@@ -145,11 +140,11 @@ export async function runPostgresCases(run, ip, test) {
           ),
         );
       }
-      await barrier(run, name, "checked", () => check(authFailures));
+      await barrier(name, "checked", () => check(authFailures));
     });
   }
   await inspectDuringTest("observer", () =>
-    barrier(run, "observer", "checked", async () => {
+    barrier("observer", "checked", async () => {
       try {
         await check(authFailures);
         throw Object.assign(new Error("Observer accepted extra SQL"), {
@@ -164,7 +159,7 @@ export async function runPostgresCases(run, ip, test) {
   );
   // Run the port-down case while the same trusted connection ID still exists.
   await inspectDuringTest("downLive", () =>
-    barrier(run, "downLive", "active", async () => {
+    barrier("downLive", "active", async () => {
       expected.push("liveControl");
       await check(authFailures);
       await stopPostgres(run, ip);
@@ -385,4 +380,15 @@ export async function runPostgresLocks(run, test, signal) {
     if (error?.code !== "DB_LOCK_DEADLINE") throw error;
   }
   assert.equal(observedWait, true);
+}
+
+export function databaseCheckpoints(run, test, password) {
+  async function inspectDuringTest(name, observe) {
+    const checks = await Promise.allSettled([test(name, password), observe()]);
+    for (const result of checks) {
+      if (result.status === "rejected") throw result.reason;
+    }
+  }
+
+  return { barrier: barrier.bind(null, run), inspectDuringTest };
 }

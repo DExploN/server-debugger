@@ -13,6 +13,8 @@ import type {
 import { classify, truncateValue, utf8Size } from "../domain/disclosure";
 import type { Scope, Session } from "./session";
 
+export const resultCellLimit = 100_000;
+
 export class ResultLimitError extends Error {
   constructor() {
     super("RESULT_LIMIT");
@@ -164,7 +166,7 @@ export function createResults(
     maxValueBytes = 4096,
     maxStoredBytes = 4 * 1024 * 1024,
     maxResults = 64,
-    maxCells = 100_000,
+    maxCells = resultCellLimit,
     maxPreviews = 16,
   }: ResultOptions = {},
 ) {

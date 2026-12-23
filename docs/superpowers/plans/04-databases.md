@@ -160,7 +160,7 @@ WHERE status = 'failed'
 
 ### T23
 
-- [ ] **Task 23. ClickHouse с собственным протоколом, форматом и ролью**
+- [x] **Task 23. ClickHouse с собственным протоколом, форматом и ролью**
 
   **Зависимости**  [T21](04-databases.md#t21) · **Спецификация**  [operations/databases.md](../../specs/operations/databases.md), [tests/scenarios/databases.md](../../specs/tests/scenarios/databases.md)
 
@@ -173,7 +173,7 @@ WHERE status = 'failed'
   - Вход — `DbDriver.execute` и `databaseCases('clickhouse')`. Предложенный протокол — HTTP только внутри туннеля к clickhouse:8123.
   - Выход — `clickhouse(connection: DbConnection): DbDriver` с потоковым чтением, явным сопоставлением столбцов и ошибок, сценарий `db-clickhouse`.
 
-  - [ ] **T23.1** Добавить тест `clickhouse reader permissions and streamed result`. Проверить ответ с целым в виде строки, ответ с ошибкой после первой порции, лимит N+1 и корректный INSERT от reader по диалекту ClickHouse.
+  - [x] **T23.1** Добавить тест `clickhouse reader permissions and streamed result`. Проверить ответ с целым в виде строки, ответ с ошибкой после первой порции, лимит N+1 и корректный INSERT от reader по диалекту ClickHouse.
 
     ```ts
     expect([Number(row.failed_count),controlIds,totalRows]).toEqual([2,[2,3],3])
@@ -184,12 +184,12 @@ WHERE status = 'failed'
     expect(leakSites({url,diagnostics,report},credentialMarkers)).toEqual([])
     ```
 
-  - [ ] **T23.2** Запустить `pnpm test:unit tests/unit/clickhouse.test.ts`. Ожидать FAIL — ошибка в конце потока выглядит полным результатом либо использован неверный протокол.
-  - [ ] **T23.3** Описать отдельный сервис back, ограниченный SSH destination, совместимый локальный образ, проверку готовности, DDL собственной таблицы и разрешения reader. В `topology.test.mjs` запретить прямой маршрут и публикацию 8123. Независимо проверить права, начальные строки и обособленный адрес. В `db-clickhouse` проверить один и тот же IP:8123 из runner и server-1, затем успешно прочитать данные через туннель. Проверить UInt64 сверх безопасного целого, сравнивая исходную строку без приведения к Number.
-  - [ ] **T23.4** Реализовать `clickhouse` через `@clickhouse/client`. Передавать аутентификацию средствами клиента без секрета в URL или журнале. Никаких произвольных адресов или редиректов. Разобрать колонки и значения без потери точности. Согласованный SQL не переписывать скрытым изменением запроса. При обрыве не обозначать частичную выборку полной.
-  - [ ] **T23.5** Прогнать `databaseCases` через тот же `invokeTool` и собственный наблюдатель запросов ClickHouse. Подтвердить, что несогласованного запроса не было, а отклонённый ролью INSERT достиг БД. Дождаться завершения запросов и сверить три контрольные строки.
-  - [ ] **T23.6** Проверить `pnpm test:unit tests/unit/clickhouse.test.ts && node --test tests/contracts/topology.test.mjs && pnpm test:integration db-clickhouse`. Ожидать PASS — проверена вся матрица, частичное чтение различимо, получение ответа и отмена освобождают клиент.
-  - [ ] **T23.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T23 verify clickhouse through its own driver and fixture"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
+  - [x] **T23.2** Запустить `pnpm test:unit tests/unit/clickhouse.test.ts`. Ожидать FAIL — ошибка в конце потока выглядит полным результатом либо использован неверный протокол.
+  - [x] **T23.3** Описать отдельный сервис back, ограниченный SSH destination, совместимый локальный образ, проверку готовности, DDL собственной таблицы и разрешения reader. В `topology.test.mjs` запретить прямой маршрут и публикацию 8123. Независимо проверить права, начальные строки и обособленный адрес. В `db-clickhouse` проверить один и тот же IP:8123 из runner и server-1, затем успешно прочитать данные через туннель. Проверить UInt64 сверх безопасного целого, сравнивая исходную строку без приведения к Number.
+  - [x] **T23.4** Реализовать `clickhouse` через `@clickhouse/client`. Передавать аутентификацию средствами клиента без секрета в URL или журнале. Никаких произвольных адресов или редиректов. Разобрать колонки и значения без потери точности. Согласованный SQL не переписывать скрытым изменением запроса. При обрыве не обозначать частичную выборку полной.
+  - [x] **T23.5** Прогнать `databaseCases` через тот же `invokeTool` и собственный наблюдатель запросов ClickHouse. Подтвердить, что несогласованного запроса не было, а отклонённый ролью INSERT достиг БД. Дождаться завершения запросов и сверить три контрольные строки.
+  - [x] **T23.6** Проверить `pnpm test:unit tests/unit/clickhouse.test.ts && node --test tests/contracts/topology.test.mjs && pnpm test:integration db-clickhouse`. Ожидать PASS — проверена вся матрица, частичное чтение различимо, получение ответа и отмена освобождают клиент.
+  - [x] **T23.7** Сверить изменения с `git diff --check` и зафиксировать `git commit -m "T23 verify clickhouse through its own driver and fixture"` по [правилу фиксации](2026-12-23-server-debugger.md#commit).
 
 ### T24
 

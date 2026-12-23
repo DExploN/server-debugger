@@ -73,19 +73,24 @@ Host ${aliases.join(" ")}
   return { aliases, configPath };
 }
 
-export const postgresForwarding = [
-  "-o",
-  "DisableForwarding=no",
-  "-o",
-  "AllowTcpForwarding=local",
-  "-o",
-  "PermitOpen=postgres:5432",
-  "-o",
-  "PermitListen=none",
-  "-o",
-  "AllowStreamLocalForwarding=no",
-  "-o",
-  "AllowAgentForwarding=no",
-  "-o",
-  "X11Forwarding=no",
-];
+function databaseForwarding(destination) {
+  return [
+    "-o",
+    "DisableForwarding=no",
+    "-o",
+    "AllowTcpForwarding=local",
+    "-o",
+    `PermitOpen=${destination}`,
+    "-o",
+    "PermitListen=none",
+    "-o",
+    "AllowStreamLocalForwarding=no",
+    "-o",
+    "AllowAgentForwarding=no",
+    "-o",
+    "X11Forwarding=no",
+  ];
+}
+
+export const postgresForwarding = databaseForwarding("postgres:5432");
+export const clickhouseForwarding = databaseForwarding("clickhouse:8123");

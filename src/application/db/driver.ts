@@ -13,7 +13,7 @@ export type QueryResult = Table;
 /** Execution evidence supplied by the adapter. Unclassified failures leave the outcome unknown. */
 export class DbExecutionFailure extends Error {
   constructor(
-    readonly status: "notSent" | "error" | "unknown",
+    readonly status: "notSent" | "error" | "unknown" | "partial",
     readonly code: DbError,
   ) {
     super(code);

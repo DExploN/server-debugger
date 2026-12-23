@@ -60,3 +60,37 @@ export const submittedStatements = [
   "activeClose",
   "timeout",
 ];
+
+const clickhouseStatements = {
+  ...statements,
+  role: "INSERT INTO orders SELECT toUInt64(4), 'ok'",
+  query: "SELECT intDiv(1, id - 1) FROM orders ORDER BY id",
+  exact: "SELECT number + 1 AS i FROM numbers(3) ORDER BY i",
+  read: "SELECT number + 1 AS i FROM numbers(4) ORDER BY i",
+  delivery: "SELECT number + 1 AS i FROM numbers(4) ORDER BY i /* sd:delivery */",
+  utf8: "SELECT multiIf(number = 0, 'a😀', number = 1, '😀😀', 'TAIL') AS v FROM numbers(3) ORDER BY number",
+  utf8Exact: "SELECT if(number = 0, 'a😀', '😀😀') AS v FROM numbers(2) ORDER BY number",
+  utf8Delivery:
+    "SELECT multiIf(number = 0, 'a😀Z', number = 1, 'é😀', number = 2, 'ok', 'TAIL') AS v FROM numbers(4) ORDER BY number",
+  activeClose: "SELECT sleepEachRow(2) FROM numbers(4) SETTINGS max_block_size = 1",
+  timeout: "SELECT sleepEachRow(2) FROM numbers(3) SETTINGS max_block_size = 1",
+  uint64: "SELECT toUInt64('9007199254740993') AS large, NULL AS n, 'ᴺᵁᴸᴸ' AS literal",
+  missingUser: "SHOW CREATE USER no_such_user",
+  readonly: "SELECT count(*) AS failed_count FROM orders WHERE status = 'failed' /* sd:readonly */",
+  partial:
+    "SELECT repeat('x', if(number = 0, 1, 262144) + throwIf(number > 1)) AS v FROM numbers(3) SETTINGS max_block_size = 1, max_threads = 1, output_format_parallel_formatting = 0",
+  partialTimeout:
+    "SELECT repeat('x', if(number = 0, 1, 262144) + if(number < 2, 0, sleepEachRow(2))) AS v FROM numbers(3) SETTINGS max_block_size = 1, max_threads = 1, output_format_parallel_formatting = 0, short_circuit_function_evaluation = 'force_enable'",
+};
+
+export function statementsFor(engine) {
+  return engine === "clickhouse" ? clickhouseStatements : statements;
+}
+
+export const clickhouseExtraCases = [
+  "uint64",
+  "missingUser",
+  "readonly",
+  "partial",
+  "partialTimeout",
+];

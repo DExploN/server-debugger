@@ -88,13 +88,14 @@ function preparedImages(root) {
   try {
     const state = JSON.parse(readInput(root, ".run/images.json", true));
     const pins = readInput(root, "tests/environment/images.json");
-    const { runner, server, postgres } = JSON.parse(pins);
-    const tags = postgres === undefined ? [runner, server] : [runner, server, postgres];
+    const { runner, server, postgres, clickhouse } = JSON.parse(pins);
+    const tags = [runner, server, postgres, clickhouse].filter((tag) => tag !== undefined);
     if (
       state.pinsSha256 !== digest(pins) ||
       runner !== "server-debugger-integration:local" ||
       server !== "server-debugger-ssh:local" ||
       !(postgres === undefined || postgres === "server-debugger-postgres:18.2-local") ||
+      !(clickhouse === undefined || clickhouse === "server-debugger-clickhouse:26.2.4-local") ||
       !tags.every((tag) => {
         const id = state.images?.[tag];
         return typeof id === "string" && imageId.exec(id)?.[0] === id;

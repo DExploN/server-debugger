@@ -145,6 +145,8 @@ export function createSqlQueries({
     } catch (error) {
       const reason = dbError(error, "QUERY");
       if (error instanceof DbExecutionFailure && reason !== "DENIED") {
+        if (error.status === "partial")
+          return { status: "unknown", reason, truncated: true } as const;
         return { status: error.status, reason } as const;
       }
       return {

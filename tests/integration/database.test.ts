@@ -7,8 +7,14 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { DbTarget, Tunnel } from "../../src/application/db/connections";
 import pg from "pg";
+import type { DriverFactory } from "../../src/host/db/credentials";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
-import { databaseCases as cases, n, statements } from "../environment/db/cases.mjs";
+import {
+  clickhouseExtraCases,
+  databaseCases as cases,
+  n,
+  statementsFor,
+} from "../environment/db/cases.mjs";
 
 const source = new URL("../../src/", import.meta.url).href;
 const hook = registerHooks({
@@ -34,6 +40,7 @@ const [
   { parseManifest },
   { openAudit },
   { createDbLogin },
+  { clickhouse },
   { postgres },
   { readPluginManifest },
   { openSsh, prepareSshDiagnostics },
@@ -50,6 +57,7 @@ const [
   import("../../src/contracts/plugin"),
   import("../../src/host/audit/jsonl"),
   import("../../src/host/db/credentials"),
+  import("../../src/host/db/clickhouse"),
   import("../../src/host/db/postgres"),
   import("../../src/host/plugins/read"),
   import("../../src/host/ssh/client"),
@@ -86,10 +94,15 @@ async function checkpoint(name: string, phase: string) {
   throw new Error("Database checkpoint did not finish");
 }
 
-const engines = { postgres: { target: postgresTarget, driver: postgres } };
+const engines = {
+  postgres: { target: postgresTarget, driver: postgres },
+  clickhouse: {
+    target: { ...postgresTarget, engine: "clickhouse", service: "clickhouse", port: 8123 },
+    driver: clickhouse,
+  },
+} satisfies Partial<Record<Engine, { target: DbTarget; driver: typeof postgres }>>;
 
-async function fixture(t: TestContext, engine: Engine, name: string) {
-  assert.ok(engine === "postgres", "Scenario requires an installed engine fixture");
+async function fixture(t: TestContext, engine: keyof typeof engines, name: string) {
   const { target, driver } = engines[engine];
   const session = createSession([server], "database");
   const directory = await mkdtemp(join(tmpdir(), "sd-db-"));
@@ -110,37 +123,36 @@ async function fixture(t: TestContext, engine: Engine, name: string) {
   });
   let executeStarts = 0;
   const readStats: { driverRows: number; lookaheadRows: number }[] = [];
+  const factory: DriverFactory = (connection, credentials) => {
+    const instance = driver(connection, credentials, (stats) => readStats.push(stats));
+    return {
+      close: () => instance.close?.() ?? Promise.resolve(),
+      async execute(sql, limits) {
+        executeStarts++;
+        const result = await instance.execute(sql, {
+          ...limits,
+          maxRows: name === "delivery" || name === "utf8Delivery" ? n + 2 : n,
+          maxBytes: name === "utf8" ? 13 : name === "utf8Exact" ? 14 : limits.maxBytes,
+          timeoutMs: name === "timeout" || name === "partialTimeout" ? 1500 : limits.timeoutMs,
+        });
+        // The ordered integers are synthetic public fixtures. Credential
+        // filtering and the standard delivery pipeline still run afterwards.
+        if (!publicCases.has(name)) return result;
+        return {
+          ...result,
+          rows: result.rows.map((row) => ({
+            ...row,
+            cells: row.cells.map((cell) => ({ ...cell, sources: ["public"] as const })),
+          })),
+        };
+      },
+    };
+  };
   const connectDb = createDbLogin({
     session,
     connections,
     targets: [target],
-    drivers: {
-      [engine]: (connection, credentials) => {
-        const instance = driver(connection, credentials, (stats) => readStats.push(stats));
-        return {
-          close: () => instance.close?.() ?? Promise.resolve(),
-          async execute(sql, limits) {
-            executeStarts++;
-            const result = await instance.execute(sql, {
-              ...limits,
-              maxRows: name === "delivery" || name === "utf8Delivery" ? n + 2 : n,
-              maxBytes: name === "utf8" ? 13 : name === "utf8Exact" ? 14 : limits.maxBytes,
-              timeoutMs: name === "timeout" ? 1500 : limits.timeoutMs,
-            });
-            // The ordered integers are synthetic public fixtures. Credential
-            // filtering and the standard delivery pipeline still run afterwards.
-            if (!publicCases.has(name)) return result;
-            return {
-              ...result,
-              rows: result.rows.map((row) => ({
-                ...row,
-                cells: row.cells.map((cell) => ({ ...cell, sources: ["public"] as const })),
-              })),
-            };
-          },
-        };
-      },
-    },
+    drivers: { [engine]: factory },
   });
   const password = process.env.SD_DB_PASSWORD;
   if (!password) throw new Error("Missing generated fixture login");
@@ -173,7 +185,12 @@ async function fixture(t: TestContext, engine: Engine, name: string) {
       serverId: target.serverId,
       engine,
       database: target.database,
-      username: "reader",
+      username:
+        name === "readonly"
+          ? "strict_reader"
+          : name === "missingUser"
+            ? "user_inspector"
+            : "reader",
       password: name === "auth" ? `wrong-${password}` : password,
     });
   const catalog = createCatalog(parseManifest);
@@ -204,7 +221,7 @@ async function fixture(t: TestContext, engine: Engine, name: string) {
       chat: "Database scenario",
       target: server.id,
       ...(action.kind === "sql" &&
-        action.text === statements.edited && {
+        action.text === statementsFor(engine).edited && {
           text: { value: action.text, sources: ["public"] },
         }),
     }),
@@ -292,20 +309,24 @@ async function fixture(t: TestContext, engine: Engine, name: string) {
   };
 }
 
-export async function databaseCases(engine: Engine): Promise<void> {
+export async function databaseCases(engine: keyof typeof engines): Promise<void> {
   const name = process.env.SD_DB_CASE;
   assert.ok(
-    name && (cases.includes(name) || ["down", "downLive", "observer"].includes(name)),
+    name &&
+      (cases.includes(name) ||
+        ["down", "downLive", "observer"].includes(name) ||
+        (engine === "clickhouse" && clickhouseExtraCases.includes(name))),
     "Invalid database case",
   );
   await test(`${engine} reader over tunnel: ${name}`, { timeout: 25_000 }, async (t) => {
-    if (name === "control") process.env.PGSSLNEGOTIATION = "direct";
+    if (engine === "postgres" && name === "control") process.env.PGSSLNEGOTIATION = "direct";
     await scenario(t, engine, name);
     if (name !== "down" && name !== "downLive") await checkpoint(name, "checked");
   });
 }
 
-async function scenario(t: TestContext, engine: Engine, name: string) {
+async function scenario(t: TestContext, engine: keyof typeof engines, name: string) {
+  const statements = statementsFor(engine);
   const f = await fixture(t, engine, name);
   if (name === "down") {
     await assert.rejects(f.login(), { message: "DB_UNREACHABLE" });
@@ -319,19 +340,37 @@ async function scenario(t: TestContext, engine: Engine, name: string) {
   if (name === "observer") {
     const endpoint = f.tunnels[0]?.endpoint;
     assert.ok(endpoint);
-    const client = new pg.Client({
-      ...endpoint,
-      user: "reader",
-      password: process.env.SD_DB_PASSWORD,
-      database: "shop",
-      application_name: "server-debugger",
-      ssl: false,
-    });
+    if (engine === "postgres") {
+      const client = new pg.Client({
+        ...endpoint,
+        user: "reader",
+        password: process.env.SD_DB_PASSWORD,
+        database: "shop",
+        application_name: "server-debugger",
+        ssl: false,
+      });
+      try {
+        await client.connect();
+        assert.equal((await client.query(statements.observerStatement)).rowCount, 1);
+      } finally {
+        await client.end();
+      }
+      return;
+    }
+    const target = engines[engine].target;
+    const client = engines[engine].driver(
+      { id: connectionId, target, endpoint },
+      { username: "reader", password: process.env.SD_DB_PASSWORD! },
+    );
     try {
-      await client.connect();
-      assert.equal((await client.query(statements.observerStatement)).rowCount, 1);
+      const response = await client.execute(statements.observerStatement, {
+        maxRows: 1,
+        maxBytes: 100,
+        timeoutMs: 3000,
+      });
+      assert.equal(response.rows.length, 1);
     } finally {
-      await client.end();
+      await client.close?.();
     }
     return;
   }
@@ -441,13 +480,33 @@ async function scenario(t: TestContext, engine: Engine, name: string) {
   assert.equal(entry.mode, delivery);
   assert.equal(entry.text, name === "edited" ? submitted : undefined);
 
-  if (name === "timeout") {
+  if (name === "timeout" || name === "partial" || name === "partialTimeout") {
     assert.equal(result.status, "unknown");
-    assert.equal(result.reason, "TUNNEL");
-    assert.equal(f.readStats.length, 0);
+    assert.equal(result.result, undefined);
+    assert.equal(result.output, undefined);
+    assert.equal(entry.rowCount, undefined);
+    assert.equal(entry.status, "unknown");
+    if (name !== "timeout") {
+      if (name === "partialTimeout") assert.equal(result.reason, "TUNNEL");
+      assert.equal(result.truncated, true);
+      assert.equal(entry.truncated, true);
+      assert.equal(f.readStats.length, 1);
+      assert.ok(f.readStats[0] && f.readStats[0].driverRows >= 1);
+      assert.equal(f.readStats[0].lookaheadRows, 0);
+    } else {
+      assert.equal(result.reason, "TUNNEL");
+      assert.equal(result.truncated, undefined);
+      assert.equal(entry.truncated, false);
+      assert.equal(f.readStats.length, 0);
+    }
+    const blocked = f.invoke(connectionId, statements.liveControl, "blocked-write");
+    assert.deepEqual(await blocked, { status: "denied" });
+    assert.equal(f.promptCount(), 2);
+    assert.equal(f.executeStarts(), 1);
+    assert.equal((await f.entries()).length, 1);
     return;
   }
-  if (name === "role" || name === "query") {
+  if (name === "role" || name === "query" || name === "missingUser") {
     const reason = name === "role" ? "PERMISSION" : "QUERY";
     assert.equal(result.status, "error");
     assert.ok("reason" in result);
@@ -486,7 +545,9 @@ async function scenario(t: TestContext, engine: Engine, name: string) {
     const expected =
       name === "utf8Exact"
         ? [["a😀"], ["😀😀"]]
-        : [[name === "utf8" ? "a😀" : name === "edited" ? "1" : "2"]];
+        : name === "uint64"
+          ? [["9007199254740993", "NULL", "ᴺᵁᴸᴸ"]]
+          : [[name === "utf8" ? "a😀" : name === "edited" ? "1" : "2"]];
     assert.deepEqual(
       page.rows.map(({ cells }) => cells),
       expected,
@@ -499,4 +560,6 @@ async function scenario(t: TestContext, engine: Engine, name: string) {
   assert.equal(entry.rowCount, f.readStats[0]?.driverRows);
 }
 
-await databaseCases("postgres");
+const engine = process.env.SD_DB_ENGINE;
+assert.ok(engine === "postgres" || engine === "clickhouse", "Missing database engine");
+await databaseCases(engine);

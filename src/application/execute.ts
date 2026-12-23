@@ -253,7 +253,10 @@ export function createExecution(ports: ExecutionPorts) {
       const { status, reason } = outcome;
       if (!current()) return { status };
       const reply = { status, ...(reason !== undefined && { reason }) };
-      if (status === "notSent" || status === "unknown") return reply;
+      if (status === "notSent") return reply;
+      if (status === "unknown") {
+        return outcome.truncated ? { ...reply, truncated: true } : reply;
+      }
       if (outcome.operatorTable && ports.publishOperatorResult) {
         const id = results.save(scope, outcome.operatorTable, "private");
         if (current()) ports.publishOperatorResult(scope, id);

@@ -280,21 +280,26 @@ for (const directory of ["plugins/nested", "src/nested"]) {
   });
 }
 
-for (const scenario of ["tunnel", "db-postgres", "db-locks"]) {
-  await test(`PostgreSQL attaches only to the internal back network in ${scenario}`, () => {
+for (const [scenario, engine, port] of [
+  ["tunnel", "postgres", 5432],
+  ["db-postgres", "postgres", 5432],
+  ["db-locks", "postgres", 5432],
+  ["db-clickhouse", "clickhouse", 8123],
+]) {
+  await test(`${engine} attaches only to the internal back network in ${scenario}`, () => {
     const selection = [scenario];
     const config = resolveCompose(selection);
-    assert.deepEqual(Object.keys(config.services).sort(), ["postgres", "server-1", "test-runner"]);
-    assert.deepEqual(config.services.postgres.networks, { back: null });
+    assert.deepEqual(Object.keys(config.services).sort(), [engine, "server-1", "test-runner"]);
+    assert.deepEqual(config.services[engine].networks, { back: null });
     assert.equal(config.networks.back.internal, true);
     assert.doesNotThrow(() => validateTopology(config, selection));
     assert.throws(() => validateTopology(config, ["ready-one"]), { code: "SERVICES" });
 
     const published = structuredClone(config);
-    published.services.postgres.ports = [{ target: 5432, published: "5432" }];
+    published.services[engine].ports = [{ target: port, published: String(port) }];
     assert.throws(() => validateTopology(published, selection), { code: "PORT" });
     const exposed = structuredClone(config);
-    exposed.services.postgres.networks.front = null;
+    exposed.services[engine].networks.front = null;
     assert.throws(() => validateTopology(exposed, selection), { code: "EXTRA_NETWORK" });
   });
 }

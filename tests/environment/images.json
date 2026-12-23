@@ -5,5 +5,7 @@
   "runner": "server-debugger-integration:local",
   "server": "server-debugger-ssh:local",
   "postgres": "server-debugger-postgres:18.2-local",
-  "postgresVersion": "18.2"
+  "postgresVersion": "18.2",
+  "clickhouse": "server-debugger-clickhouse:26.2.4-local",
+  "clickhouseVersion": "26.2.4.23"
 }

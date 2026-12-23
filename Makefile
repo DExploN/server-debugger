@@ -9,6 +9,7 @@ TOPOLOGY_IMAGE := server-debugger-topology:$(RUNNER_UID)-$(RUNNER_GID)
 INTEGRATION_IMAGE := server-debugger-integration:local
 SSH_IMAGE := server-debugger-ssh:local
 POSTGRES_IMAGE := server-debugger-postgres:18.2-local
+CLICKHOUSE_IMAGE := server-debugger-clickhouse:26.2.4-local
 override IMAGE_PINS := tests/environment/images.json
 override IMAGE_STATE := .run/images.json
 override ENGINE_STATE := .run/engine.json
@@ -45,8 +46,9 @@ define image_state
 	server_id=$$($(docker_cli) image inspect --format '{{.Id}}' $(SSH_IMAGE)); \
 	resolver_id=$$($(docker_cli) image inspect --format '{{.Id}}' $(TOPOLOGY_IMAGE)); \
 	postgres_id=$$($(docker_cli) image inspect --format '{{.Id}}' $(POSTGRES_IMAGE)); \
-	state=$$(printf '{\n  "lockSha256": "%s",\n  "pinsSha256": "%s",\n  "resolverId": "%s",\n  "images": {\n    "%s": "%s",\n    "%s": "%s",\n    "%s": "%s"\n  }\n}\n' \
-		"$${lock_sha%% *}" "$${pins_sha%% *}" "$$resolver_id" $(INTEGRATION_IMAGE) "$$runner_id" $(SSH_IMAGE) "$$server_id" $(POSTGRES_IMAGE) "$$postgres_id")
+	clickhouse_id=$$($(docker_cli) image inspect --format '{{.Id}}' $(CLICKHOUSE_IMAGE)); \
+	state=$$(printf '{\n  "lockSha256": "%s",\n  "pinsSha256": "%s",\n  "resolverId": "%s",\n  "images": {\n    "%s": "%s",\n    "%s": "%s",\n    "%s": "%s",\n    "%s": "%s"\n  }\n}\n' \
+		"$${lock_sha%% *}" "$${pins_sha%% *}" "$$resolver_id" $(INTEGRATION_IMAGE) "$$runner_id" $(SSH_IMAGE) "$$server_id" $(POSTGRES_IMAGE) "$$postgres_id" $(CLICKHOUSE_IMAGE) "$$clickhouse_id")
 endef
 
 override build_topology = $(docker_cli) build --builder default $(build_user) --target topology \
@@ -77,7 +79,7 @@ prepare-integration:
 	if test -e $(IMAGE_STATE) || test -L $(IMAGE_STATE); then stage "$$snapshot" $(IMAGE_STATE); fi; \
 	stage "$$snapshot" $(LOCKFILE) $(IMAGE_PINS) package.json tests/environment/.dockerignore \
 		tests/environment/integration.Dockerfile tests/environment/server.Dockerfile tests/environment/runner.Dockerfile \
-		tests/environment/sshd_config tests/environment/postgres.Dockerfile; \
+		tests/environment/sshd_config tests/environment/postgres.Dockerfile tests/environment/clickhouse.Dockerfile; \
 	env -u TAR_OPTIONS tar -C "$$snapshot" -cf "$$cli_home/context.tar" --transform='s|^tests/environment/\.dockerignore$$|.dockerignore|' \
 		package.json $(LOCKFILE) tests/environment/.dockerignore tests/environment/integration.Dockerfile; \
 	$(docker_cli) build --builder default $(build_user) -f tests/environment/integration.Dockerfile \
@@ -89,6 +91,8 @@ prepare-integration:
 	$(build_topology); \
 	$(docker_cli) build --builder default $(build_user) \
 		--tag $(POSTGRES_IMAGE) - < "$$snapshot/tests/environment/postgres.Dockerfile"; \
+	$(docker_cli) build --builder default $(build_user) \
+		--tag $(CLICKHOUSE_IMAGE) - < "$$snapshot/tests/environment/clickhouse.Dockerfile"; \
 	$(image_state); \
 	ssh=$$($(docker_cli) $(offline_run) "$$server_id" sh -ec '\
 		test "$$(id -u):$$(id -g)" = "$$1"; \
@@ -105,9 +109,11 @@ prepare-integration:
 		node --version; pnpm --version' sh $(RUNNER_UID):$(RUNNER_GID) "$${lock_sha%% *}" "$$ssh"); \
 	postgres=$$($(docker_cli) $(offline_run) --entrypoint sh "$$postgres_id" -ec '\
 		test "$$(id -u):$$(id -g)" = "$$1"; postgres --version' sh $(RUNNER_UID):$(RUNNER_GID)); \
+	clickhouse=$$($(docker_cli) $(offline_run) --entrypoint sh "$$clickhouse_id" -ec '\
+		test "$$(id -u):$$(id -g)" = "$$1"; clickhouse server --version' sh $(RUNNER_UID):$(RUNNER_GID)); \
 	set -f; set -- $$versions; test "$$#" -eq 2; node=$$1; \
-	printf '{\n  "node": "%s",\n  "pnpm": "%s",\n  "openssh": "%s",\n  "runner": "%s",\n  "server": "%s",\n  "postgres": "%s",\n  "postgresVersion": "%s"\n}\n' \
-		"$${node#v}" "$$2" "$$ssh" $(INTEGRATION_IMAGE) $(SSH_IMAGE) $(POSTGRES_IMAGE) "$${postgres##* }" | cmp -s "$$snapshot/$(IMAGE_PINS)" - || \
+	printf '{\n  "node": "%s",\n  "pnpm": "%s",\n  "openssh": "%s",\n  "runner": "%s",\n  "server": "%s",\n  "postgres": "%s",\n  "postgresVersion": "%s",\n  "clickhouse": "%s",\n  "clickhouseVersion": "%s"\n}\n' \
+		"$${node#v}" "$$2" "$$ssh" $(INTEGRATION_IMAGE) $(SSH_IMAGE) $(POSTGRES_IMAGE) "$${postgres##* }" $(CLICKHOUSE_IMAGE) "$$(printf '%s\n' "$$clickhouse" | cut -d ' ' -f 4)" | cmp -s "$$snapshot/$(IMAGE_PINS)" - || \
 		{ echo 'Integration image versions or tags differ from the pinned manifest.' >&2; exit 1; }; \
 	expected="$$state"; snapshot="$$cli_home/current"; \
 	stage "$$snapshot" $(LOCKFILE) $(IMAGE_PINS); \

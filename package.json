@@ -19,6 +19,7 @@
     "check:format": "oxfmt --check src scripts tests *.config.ts tsconfig*.json package.json .oxlintrc.json .oxfmtrc.json"
   },
   "dependencies": {
+    "@clickhouse/client": "1.26.0",
     "pg": "8.23.1",
     "pg-cursor": "2.22.1",
     "react": "19.3.1",

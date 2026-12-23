@@ -28,7 +28,7 @@
 
 | Команда | Что делает |
 | --- | --- |
-| `make prepare-integration` | Собирает [клиент](../../../../tests/environment/integration.Dockerfile) и [сервер](../../../../tests/environment/server.Dockerfile) с OpenSSH и [образ PostgreSQL 18.2](../../../../tests/environment/postgres.Dockerfile) под UID и GID оператора, а также [образ topology](../../../../tests/environment/runner.Dockerfile) для разрешения конфигурации Compose. Проверяет версии по [манифесту](../../../../tests/environment/images.json) и записывает локальные ID образов и SHA-256 lock-файла и манифеста версий в `.run/images.json`. ID образа topology записывает в `resolverId` |
+| `make prepare-integration` | Собирает [клиент](../../../../tests/environment/integration.Dockerfile) и [сервер](../../../../tests/environment/server.Dockerfile) с OpenSSH, [образ PostgreSQL 18.2](../../../../tests/environment/postgres.Dockerfile) и [образ ClickHouse 26.2.4.23](../../../../tests/environment/clickhouse.Dockerfile) под UID и GID оператора, а также [образ topology](../../../../tests/environment/runner.Dockerfile) для разрешения конфигурации Compose. Проверяет версии по [манифесту](../../../../tests/environment/images.json) и записывает локальные ID образов и SHA-256 lock-файла и манифеста версий в `.run/images.json`. ID образа topology записывает в `resolverId` |
 | `make check-images` | Сравнивает сохранённые ID и отпечатки с текущими без скачивания. При расхождении требуется повторная подготовка |
 | `make check-topology` после `make prepare` | Запускает Compose 2.40.3 внутри контейнера без сети и Docker-сокета. Проверяет результат `compose config` и отказы при изменении разрешённого состава |
 
