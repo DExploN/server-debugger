@@ -23,6 +23,11 @@ export type Outcome =
 
 export type EffectKey = string;
 
+export interface EffectIdentity {
+  readonly key: EffectKey;
+  readonly fingerprint: string;
+}
+
 interface Identity {
   readonly id: string;
   readonly session: string;
@@ -71,7 +76,11 @@ export interface AuditOptions {
 }
 
 export interface Audit {
-  prepare(plan: Plan): Promise<Intent>;
+  fingerprint(utilityVersion: string, input: unknown): string;
+  resourceKeys(plan: Plan): Intent["resourceKeys"];
+  prepare(plan: Plan, identity?: EffectIdentity): Promise<Intent>;
+  /** Checks that a prepared intent can still be sent without waiting. */
+  assertCanStart(intent: Intent): void;
   /** Reserves the sequence at handoff to the executor. */
   sent(intent: Intent): number;
   finish(intent: Intent, outcome: Outcome): Promise<void>;

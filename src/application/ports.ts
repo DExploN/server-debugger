@@ -1,0 +1,69 @@
+import type { ResultView } from "../contracts/results";
+import type { Plan } from "../domain/action";
+import type { Facts } from "../domain/policy";
+import type { createApproval } from "./approval";
+import type { Audit, Outcome } from "./audit-types";
+import type { createResults } from "./results";
+import type { Scope, Session } from "./session";
+
+export interface ActionKey {
+  readonly profileId: string;
+  readonly sessionId: string;
+  readonly chatId: string;
+  readonly dialogId: string;
+  readonly turnId: string;
+  readonly callId: string;
+  readonly actionId: string;
+}
+
+export interface ActionRequest {
+  readonly key: ActionKey;
+  readonly utilityVersion: string;
+  readonly input: unknown;
+}
+
+export type ActionReply =
+  | {
+      readonly status: "denied";
+      readonly code?: "ID_REUSED" | "AUDIT_IO" | "CLARIFY" | "PREPARE_FAILED";
+    }
+  | {
+      readonly status: Outcome["status"];
+      readonly code?: "AUDIT_IO";
+      readonly output?: DeliveredOutput;
+      readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
+      readonly action?: ActualAction;
+    };
+
+export interface ActualAction {
+  readonly kind: Plan["action"]["kind"];
+  readonly targetIds: readonly string[];
+  readonly effect: Plan["effect"];
+  readonly edited: true;
+  readonly revisionId: string;
+}
+
+type CompletedOutcome = Extract<Outcome, { status: "ok" | "error" | "partial" | "unknown" }>;
+
+export type DeliveredOutput = Pick<
+  CompletedOutcome,
+  "status" | "stdout" | "stderr" | "errorText" | "code"
+> & { readonly truncated?: true };
+
+export interface Executor {
+  /** Hands off synchronously or throws before handoff. The promise reports the outcome. */
+  start(plan: Plan): Promise<Outcome>;
+}
+
+export interface ExecutionPorts {
+  readonly session: Session;
+  readonly audit: Audit;
+  readonly executor: Executor;
+  readonly approval: Pick<ReturnType<typeof createApproval>, "propose" | "consume">;
+  readonly maxPending: number;
+  readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
+  /** Authorizes the caller against the original key, including ownership across sessions. */
+  authorizeReplay(scope: Scope, key: ActionKey): boolean;
+  /** Resolves an action to canonical resources and current permissions without starting it. */
+  prepareAction(scope: Scope, request: ActionRequest): Promise<{ plan: Plan; facts: Facts }>;
+}

@@ -19,6 +19,35 @@ function orderedFields(_key: string, value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
+function orderedInput(this: Record<string, unknown>, key: string, value: unknown): unknown {
+  const original = this[key];
+  if (Array.isArray(original)) {
+    if (Object.keys(original).length !== original.length)
+      throw new TypeError("Invalid input array");
+    return value;
+  }
+  if (
+    original &&
+    typeof original === "object" &&
+    Object.getPrototypeOf(original) === Object.prototype
+  ) {
+    return orderedFields(key, value);
+  }
+  if (
+    original === null ||
+    typeof original === "string" ||
+    typeof original === "boolean" ||
+    (typeof original === "number" && Number.isFinite(original) && !Object.is(original, -0))
+  ) {
+    return value;
+  }
+  throw new TypeError("Expected JSON action input");
+}
+
+export function snapshotInput(input: unknown): unknown {
+  return JSON.parse(JSON.stringify(input, orderedInput));
+}
+
 function conflictKeys({ action, effect }: Plan, store: AuditStore): Intent["resourceKeys"] {
   const resources = action.resources.filter(
     (item) => effect === "read" || item.kind === "database" || item.access === "write",
@@ -78,45 +107,59 @@ export function createAudit(options: AuditOptions, store: AuditStore): Audit {
     }
   }
 
-  return {
-    prepare(plan) {
-      return enqueue(async () => {
-        if (failed) throw auditIoError();
-        const { sessionId: session, chatId } = plan.scope;
-        const { kind, targetIds } = plan.action;
-        const serverId = targetIds[0];
-        if (session !== options.sessionId || !serverId || kind === "chain" || kind === "compare") {
-          throw new Error("Invalid audit scope or action");
-        }
+  function assertCanStart(intent: Intent): void {
+    if (failed) throw auditIoError();
+    if (ready.get(intent) !== null) throw new Error("Audit intent cannot be sent");
+  }
 
-        // The executor supplies the original logical call identity through callId.
-        const key = JSON.stringify([session, chatId, plan.callId]);
-        const fingerprint = store.fingerprint(
+  return {
+    fingerprint(utilityVersion, input) {
+      return store.fingerprint(JSON.stringify(["request", utilityVersion, input], orderedInput));
+    },
+
+    resourceKeys(plan) {
+      return conflictKeys(plan, store);
+    },
+
+    async prepare(plan, identity) {
+      if (failed) throw auditIoError();
+      const { sessionId: session, chatId } = plan.scope;
+      const { kind, targetIds } = plan.action;
+      const serverId = targetIds[0];
+      if (session !== options.sessionId || !serverId || kind === "chain" || kind === "compare") {
+        throw new Error("Invalid audit scope or action");
+      }
+
+      const key = identity?.key ?? JSON.stringify([session, chatId, plan.callId]);
+      const fingerprint =
+        identity?.fingerprint ??
+        store.fingerprint(
           JSON.stringify(
             ["plan", plan.utilityVersion, plan.action, plan.effect, plan.delivery],
             orderedFields,
           ),
         );
+      const intent: Intent = {
+        kind: "intent",
+        version: 1,
+        id: key,
+        key,
+        session,
+        chatId,
+        serverId,
+        fingerprint,
+        effect: plan.effect,
+        delivery: plan.delivery,
+        resourceKeys: conflictKeys(plan, store),
+        fields: safeIntent(plan, options),
+      };
+      return enqueue(async () => {
+        if (failed) throw auditIoError();
         const previous = records.get(key);
         if (previous) {
           const code = previous.fingerprint === fingerprint ? "AUDIT_DUPLICATE" : "ID_REUSED";
           throw Object.assign(new Error("Audit key is already reserved"), { code });
         }
-
-        const intent: Intent = {
-          kind: "intent",
-          version: 1,
-          id: key,
-          key,
-          session,
-          chatId,
-          serverId,
-          fingerprint,
-          effect: plan.effect,
-          delivery: plan.delivery,
-          resourceKeys: conflictKeys(plan, store),
-          fields: safeIntent(plan, options),
-        };
         await append(intent);
         records.set(key, intent);
         pending.set(intent.id, intent);
@@ -125,9 +168,10 @@ export function createAudit(options: AuditOptions, store: AuditStore): Audit {
       });
     },
 
+    assertCanStart,
+
     sent(intent) {
-      if (failed) throw auditIoError();
-      if (ready.get(intent) !== null) throw new Error("Audit intent cannot be sent");
+      assertCanStart(intent);
       const at = new Date(options.now()).toISOString();
       ready.set(intent, { seq: ++seq, at });
       return seq;

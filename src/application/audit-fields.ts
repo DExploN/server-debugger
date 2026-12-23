@@ -3,7 +3,7 @@ import type { AuditOptions, SafeIntent, SafeOutcome } from "./audit-types";
 
 type ClassifiedText = NonNullable<ReturnType<AuditOptions["describe"]>["text"]>;
 
-function publicValue(field: ClassifiedText | undefined): string | undefined {
+export function publicValue(field: ClassifiedText | undefined): string | undefined {
   if (
     typeof field?.value === "string" &&
     Array.isArray(field.sources) &&
@@ -88,7 +88,7 @@ export const safeOutcome: SafeOutcome = (intent, outcome, options) => {
   if (status === "notSent") return { status };
 
   const fields = limitFields(options.maxValueBytes);
-  const showOutput = intent.delivery === "agent";
+  const showOutput = intent.delivery === "agent" && outcome.table === undefined;
   const stdout = fields.clip(showOutput ? publicValue(outcome.stdout) : undefined);
   const stderr = fields.clip(showOutput ? publicValue(outcome.stderr) : undefined);
   const error = fields.clip(showOutput ? publicValue(outcome.errorText) : undefined);

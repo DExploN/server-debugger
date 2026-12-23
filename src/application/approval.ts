@@ -30,9 +30,16 @@ interface Review {
   readonly plan: Plan;
   readonly binding: Binding;
   readonly deadline: number;
+  readonly evaluate?: (plan: Plan) => Verdict;
 }
 
 type ApprovedVerdict = Exclude<Verdict, "deny" | "clarify">;
+const verdictOrder: readonly Verdict[] = ["deny", "clarify", "warnOnce", "confirm", "auto"];
+
+interface ProposalChecks {
+  readonly evaluate: (plan: Plan) => Verdict;
+  revise(plan: Plan, input: unknown, current: () => boolean): Promise<Plan | undefined>;
+}
 
 interface ApprovalPorts {
   current(scope: Plan["scope"]): boolean;
@@ -45,7 +52,14 @@ interface ApprovalPorts {
 }
 
 // Scope is an identity issued by the session and owns the live revocation signal.
-function snapshotPlan({ scope, callId, utilityVersion, action, effect, delivery }: Plan): Plan {
+export function snapshotPlan({
+  scope,
+  callId,
+  utilityVersion,
+  action,
+  effect,
+  delivery,
+}: Plan): Plan {
   if (!Object.isFrozen(scope) || !Object.isFrozen(scope.signal)) {
     throw new Error("Expected an immutable session scope");
   }
@@ -295,18 +309,46 @@ export function createApproval(ports: ApprovalPorts) {
     return { kind: "approved", plan: review.plan, ticket };
   }
 
-  async function propose(original: Plan): Promise<Resolution> {
+  function evaluateReview({ plan, evaluate }: Review): Verdict {
+    const local = ports.evaluate(plan);
+    if (!evaluate || local === "deny") return local;
+    const additional = evaluate(plan);
+    return verdictOrder.find((verdict) => verdict === local || verdict === additional) ?? "deny";
+  }
+
+  async function reviseAsync(review: Review, input: unknown, checks: ProposalChecks) {
+    const cancelled = Promise.withResolvers<undefined>();
+    const cancel = () => cancelled.resolve(undefined);
+    const timer = setTimeout(cancel, review.deadline - Date.now());
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = review.plan.scope.signal.subscribe(cancel);
+      const current = () => isCurrent(review);
+      if (!current()) return undefined;
+      return await Promise.race([cancelled.promise, checks.revise(review.plan, input, current)]);
+    } finally {
+      clearTimeout(timer);
+      unsubscribe?.();
+    }
+  }
+
+  async function propose(original: Plan, checks?: ProposalChecks): Promise<Resolution> {
     try {
       const plan = snapshotPlan(original);
       if (!ports.current(plan.scope)) return deny;
       const binding = ports.binding(plan);
       if (!binding) return deny;
       const deadline = Date.now() + timeoutMs;
-      let review: Review = { plan, binding: { ...binding }, deadline };
+      let review: Review = {
+        plan,
+        binding: { ...binding },
+        deadline,
+        ...(checks && { evaluate: (plan: Plan) => checks.evaluate(plan) }),
+      };
       let edited = false;
 
       while (isCurrent(review)) {
-        const verdict = ports.evaluate(review.plan);
+        const verdict = evaluateReview(review);
         if (verdict === "deny" || verdict === "clarify" || !isCurrent(review)) return deny;
         if (verdict === "auto" && !edited) return approve(review, verdict);
         if (pending.size >= maxPending) return deny;
@@ -319,8 +361,10 @@ export function createApproval(ports: ApprovalPorts) {
         if (decision.kind === "develop") return { kind: "develop", plan: review.plan };
         if (decision.kind !== "edit") return deny;
 
-        const revised = ports.revise(review.plan, decision.input);
-        if (!revised) return deny;
+        const revised = checks
+          ? await reviseAsync(review, decision.input, checks)
+          : ports.revise(review.plan, decision.input);
+        if (!revised || !isCurrent(review)) return deny;
         const next = snapshotPlan(revised);
         if (
           next.scope !== plan.scope ||
@@ -337,7 +381,7 @@ export function createApproval(ports: ApprovalPorts) {
         ) {
           return deny;
         }
-        review = { plan: next, binding: { ...nextBinding }, deadline };
+        review = { ...review, plan: next, binding: { ...nextBinding } };
         edited = true;
       }
     } catch {
@@ -348,7 +392,17 @@ export function createApproval(ports: ApprovalPorts) {
 
   function decide(id: string, decision: Decision): void {
     const waiting = pending.get(id);
-    if (waiting && isCurrent(waiting.review)) return waiting.finish({ ...decision });
+    if (waiting && isCurrent(waiting.review)) {
+      try {
+        const answer =
+          decision.kind === "edit"
+            ? { ...decision, input: snapshotData(decision.input) }
+            : { ...decision };
+        return waiting.finish(answer);
+      } catch {
+        return waiting.finish(deny);
+      }
+    }
     waiting?.finish(deny);
     throw new Error("Approval prompt is no longer active");
   }
@@ -361,7 +415,7 @@ export function createApproval(ports: ApprovalPorts) {
     const { review, verdict } = approval;
     try {
       if (!samePlan(review.plan, plan) || !isCurrent(review)) return false;
-      const current = ports.evaluate(review.plan);
+      const current = evaluateReview(review);
       const covered =
         current === "auto" ||
         (current === "confirm" && verdict !== "auto") ||

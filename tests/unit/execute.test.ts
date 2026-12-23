@@ -1,0 +1,832 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { expect, test as base, vi } from "vitest";
+import { createApproval } from "../../src/application/approval";
+import type { Audit, Outcome } from "../../src/application/audit-types";
+import { createExecution } from "../../src/application/execute";
+import type { ActionRequest, ExecutionPorts } from "../../src/application/ports";
+import { createSession, type Scope } from "../../src/application/session";
+import type { ApprovalPrompt } from "../../src/contracts/approval";
+import type { Plan } from "../../src/domain/action";
+import { evaluate, type Facts } from "../../src/domain/policy";
+import { openAudit } from "../../src/host/audit/jsonl";
+import { controlledExecutor } from "../fixtures/executor";
+import { gate } from "../fixtures/gate";
+import { pendingRequest, prod, stage, targets } from "../fixtures/session";
+
+const test = base.extend<{ profile: string }>({
+  profile: async ({ task: _task }, run) => {
+    const profile = await mkdtemp(join(tmpdir(), "server-debugger-execute-"));
+    try {
+      await run(profile);
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
+  },
+});
+
+const output = {
+  status: "ok",
+  stdout: { value: "fixture output for A", sources: ["public"] },
+} satisfies Outcome;
+
+function openJournal(profile: string, sessionId: string, maxJournalBytes = 100_000) {
+  return openAudit(profile, {
+    sessionId,
+    now: Date.now,
+    maxValueBytes: 1024,
+    maxJournalBytes,
+    describe: () => ({ chat: "A", target: prod.alias }),
+  });
+}
+
+function request(scope: Scope, callId = "call-1"): ActionRequest {
+  return {
+    key: {
+      profileId: "fixture-profile",
+      sessionId: scope.sessionId,
+      chatId: scope.chatId,
+      dialogId: "dialog-a",
+      turnId: "turn-1",
+      callId,
+      actionId: "copy-1",
+    },
+    utilityVersion: "1",
+    input: "/fixture/source",
+  };
+}
+
+async function beforeDeadline<T>(pending: Promise<T>, step: string): Promise<T> {
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => deadline.reject(new Error(`Timed out waiting for ${step}`)), 2000);
+  try {
+    return await Promise.race([pending, deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function fixture(
+  sessionId: string,
+  audit: Audit,
+  executor: { start(plan: Plan): Promise<Outcome> },
+  {
+    originalScope,
+    maxPending = 8,
+  }: { originalScope?: Pick<Scope, "sessionId" | "chatId">; maxPending?: number } = {},
+) {
+  const session = createSession(targets, sessionId);
+  const a = session.openChat("A");
+  const b = session.openChat("B");
+  session.setServers(a, [prod.id]);
+  session.setServers(b, [prod.id]);
+  const facts: Facts = {
+    targetIds: new Set(targets.map(({ id }) => id)),
+    grants: { serverIds: new Set([prod.id]), containerDecisions: new Map() },
+    resourceAccess: () => "allow",
+    isTemplateAllowed: () => false,
+  };
+  function prepareCopy(scope: Scope, action: ActionRequest, targetId = prod.id) {
+    if (typeof action.input !== "string") throw new TypeError("Expected a source path");
+    const source = { kind: "file", targetId, path: action.input, access: "read" } as const;
+    const destination = {
+      kind: "file",
+      targetId,
+      path: "/fixture/destination",
+      access: "write",
+    } as const;
+    const plan: Plan = {
+      scope,
+      callId: JSON.stringify(action.key),
+      utilityVersion: action.utilityVersion,
+      action: {
+        kind: "sftp",
+        targetIds: [targetId],
+        resources: [source, destination],
+        source,
+        destination,
+      },
+      delivery: "agent",
+      effect: "write",
+    };
+    return { plan, facts };
+  }
+  const prepareAction = vi.fn(async (scope: Scope, action: ActionRequest) =>
+    prepareCopy(scope, action),
+  );
+  const firstPrompt = Promise.withResolvers<ApprovalPrompt>();
+  const publish = vi.fn(firstPrompt.resolve);
+  const approval = createApproval({
+    current: (scope) => session.current(scope),
+    binding: (plan) => ({
+      documentId: plan.scope.chatId === a ? 1 : 2,
+      routeRevision: plan.scope.generation,
+    }),
+    evaluate: (plan) => evaluate(plan, facts),
+    revise: () => undefined,
+    publish,
+    maxPending: 8,
+    timeoutMs: 10_000,
+  });
+  const ports: ExecutionPorts = {
+    session,
+    audit,
+    executor,
+    approval,
+    prepareAction,
+    maxPending,
+    authorizeReplay: (scope, key) => {
+      const owner = key.sessionId === sessionId ? scope : originalScope;
+      return (
+        session.current(scope) &&
+        scope.chatId === a &&
+        key.sessionId === owner?.sessionId &&
+        key.chatId === owner.chatId &&
+        key.profileId === "fixture-profile" &&
+        key.dialogId === "dialog-a"
+      );
+    },
+  };
+  return {
+    session,
+    a: session.scope(a),
+    b: session.scope(b),
+    execute: createExecution(ports),
+    createRunner: () => createExecution(ports),
+    publish,
+    approval,
+    prepareAction,
+    prepareCopy,
+    firstPrompt: firstPrompt.promise,
+    allow: async () => {
+      const { id } = await firstPrompt.promise;
+      approval.decide(id, { kind: "allow" });
+      return id;
+    },
+  };
+}
+
+test("an edit is prepared again and only the newly approved copy starts", async ({ profile }) => {
+  const journal = await openJournal(profile, "edited");
+  const start = vi.fn(async (_plan: Plan) => output);
+  const run = fixture("edited", journal, { start });
+  const revisedPrompt = Promise.withResolvers<ApprovalPrompt>();
+  const revision = gate();
+  const original = { ...request(run.a), input: "/edit" };
+  const edited = { ...original, input: "/revised" };
+  const pending = run.execute(run.a, original);
+
+  try {
+    const first = await beforeDeadline(run.firstPrompt, "original approval");
+    expect(first.action).toMatchObject({ source: { path: original.input } });
+    run.publish.mockImplementationOnce(revisedPrompt.resolve);
+    run.prepareAction.mockImplementationOnce(async (scope, action) => {
+      await revision.wait();
+      return run.prepareCopy(scope, action);
+    });
+    run.approval.decide(first.id, { kind: "edit", input: edited.input });
+    await beforeDeadline(revision.entered, "edited preparation");
+    expect(run.prepareAction.mock.calls).toEqual([
+      [run.a, original],
+      [run.a, edited],
+    ]);
+    expect(run.publish).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+    expect(() => run.approval.decide(first.id, { kind: "allow" })).toThrow();
+
+    revision.release();
+    const next = await beforeDeadline(revisedPrompt.promise, "edited approval");
+    expect(next.id).not.toBe(first.id);
+    expect(next.action).toMatchObject({ source: { path: edited.input } });
+    expect(run.publish).toHaveBeenCalledTimes(2);
+    expect(start).not.toHaveBeenCalled();
+    run.approval.decide(next.id, { kind: "allow" });
+
+    const reply = await beforeDeadline(pending, "execution result");
+    expect(start.mock.calls).toEqual([[run.prepareCopy(run.a, edited).plan]]);
+    expect(reply).toEqual({
+      status: "ok",
+      output,
+      action: {
+        kind: "sftp",
+        targetIds: [prod.id],
+        effect: "write",
+        edited: true,
+        revisionId: expect.stringMatching(/\S/),
+      },
+    });
+    const serialized = JSON.stringify(reply);
+    expect(serialized).not.toContain(original.input);
+    expect(serialized).not.toContain(edited.input);
+    expect(await beforeDeadline(run.execute(run.b, original), "foreign reply")).toEqual({
+      status: "denied",
+    });
+    expect(await beforeDeadline(run.execute(run.a, original), "replayed reply")).toEqual({
+      status: "ok",
+    });
+  } finally {
+    revision.release();
+    await run.session.close();
+  }
+});
+
+test("revoking the scope during edit preparation denies before the port returns", async ({
+  profile,
+}) => {
+  const journal = await openJournal(profile, "revoked-edit");
+  const start = vi.fn(async (_plan: Plan) => output);
+  const run = fixture("revoked-edit", journal, { start });
+  const revision = gate();
+  const original = request(run.a);
+  const edited = { ...original, input: "/fixture/revised" };
+  const pending = run.execute(run.a, original);
+
+  try {
+    const first = await beforeDeadline(run.firstPrompt, "original approval");
+    run.prepareAction.mockImplementationOnce(async (scope, action) => {
+      await revision.wait();
+      return run.prepareCopy(scope, action);
+    });
+    run.approval.decide(first.id, { kind: "edit", input: edited.input });
+    await beforeDeadline(revision.entered, "edited preparation");
+    expect(run.prepareAction.mock.calls).toEqual([
+      [run.a, original],
+      [run.a, edited],
+    ]);
+
+    await run.session.closeChat(run.a.chatId);
+    expect(await beforeDeadline(pending, "denial after revocation")).toEqual({ status: "denied" });
+    revision.release();
+    await run.prepareAction.mock.results[1]?.value;
+    expect(run.publish).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    revision.release();
+    await run.session.close();
+  }
+});
+
+test("editing to an ungranted server never publishes another approval", async ({ profile }) => {
+  const journal = await openJournal(profile, "denied-target");
+  const start = vi.fn(async (_plan: Plan) => output);
+  const run = fixture("denied-target", journal, { start });
+  const original = request(run.a);
+  const edited = { ...original, input: "/fixture/stage-source" };
+  const pending = run.execute(run.a, original);
+
+  try {
+    const first = await beforeDeadline(run.firstPrompt, "original approval");
+    run.prepareAction.mockImplementationOnce(async (scope, action) =>
+      run.prepareCopy(scope, action, stage.id),
+    );
+    run.approval.decide(first.id, { kind: "edit", input: edited.input });
+    expect(await beforeDeadline(pending, "denial of ungranted server")).toEqual({
+      status: "denied",
+    });
+    expect(run.prepareAction.mock.calls).toEqual([
+      [run.a, original],
+      [run.a, edited],
+    ]);
+    expect(run.publish).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    await run.session.close();
+  }
+});
+
+test("an ungranted server is denied before any action approval", async ({ profile }) => {
+  const journal = await openJournal(profile, "ungranted-server");
+  const start = vi.fn(async (_plan: Plan) => output);
+  const run = fixture("ungranted-server", journal, { start });
+  const call = request(run.a);
+  run.prepareAction.mockResolvedValueOnce(run.prepareCopy(run.a, call, stage.id));
+
+  try {
+    const reply = await beforeDeadline(run.execute(run.a, call), "denial of ungranted server");
+    expect(reply).toEqual({ status: "denied" });
+    expect(run.prepareAction.mock.calls).toEqual([[run.a, call]]);
+    expect(run.publish).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    await run.session.close();
+  }
+});
+
+test("invalid input rejected by preparation is denied without an audit error", async ({
+  profile,
+}) => {
+  const journal = await openJournal(profile, "invalid-input");
+  const prepare = vi.spyOn(journal, "prepare");
+  const start = vi.fn(async (_plan: Plan) => output);
+  const run = fixture("invalid-input", journal, { start });
+  const invalid = { ...request(run.a), input: 42 };
+
+  try {
+    const reply = await beforeDeadline(run.execute(run.a, invalid), "invalid input denial");
+    expect(reply).toEqual({ status: "denied", code: "PREPARE_FAILED" });
+    expect(run.prepareAction).toHaveBeenCalledExactlyOnceWith(run.a, invalid);
+    expect(run.publish).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    await run.session.close();
+  }
+});
+
+test("container access is granted before a separate action approval", async ({ profile }) => {
+  const journal = await openJournal(profile, "container");
+  const start = vi.fn(async (_plan: Plan) => output);
+  const run = fixture("container", journal, { start });
+  const call = request(run.a);
+  const containerId = "fixture-container";
+  const { plan, facts } = run.prepareCopy(run.a, call);
+  const action = {
+    kind: "ssh",
+    targetIds: [prod.id],
+    resources: [],
+    containerId,
+    command: { kind: "text", text: "uptime" },
+  } as const;
+  run.prepareAction.mockResolvedValue({ plan: { ...plan, action, effect: "unknown" }, facts });
+  const askContainer = vi.spyOn(run.session, "requestContainer");
+  const access = pendingRequest(run.session, run.a.chatId, prod.id, containerId);
+  const pending = run.execute(run.a, call);
+
+  try {
+    const id = await beforeDeadline(access, "container access request");
+    expect(askContainer.mock.calls).toEqual([[run.a, prod.id, containerId]]);
+    expect(run.prepareAction.mock.calls).toEqual([[run.a, call]]);
+    expect(run.publish).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+
+    run.session.decideContainer(id, true);
+    facts.grants.containerDecisions.set(prod.id, new Map([[containerId, true]]));
+    const prompt = await beforeDeadline(run.firstPrompt, "separate action approval");
+    expect(prompt.action).toEqual(action);
+    expect(run.prepareAction.mock.calls).toEqual([
+      [run.a, call],
+      [run.a, call],
+    ]);
+    expect(askContainer).toHaveBeenCalledTimes(1);
+    expect(run.publish).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+    run.approval.decide(prompt.id, { kind: "deny" });
+    expect(await beforeDeadline(pending, "action denial")).toEqual({ status: "denied" });
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    await run.session.close();
+  }
+});
+
+test("one effect per logical call", async ({ profile }) => {
+  const lookupGate = gate();
+  const journal = await openJournal(profile, "first");
+  const lookup = vi.fn(async (key: string) => {
+    await lookupGate.wait();
+    return journal.lookup(key);
+  });
+  const prepare = vi.spyOn(journal, "prepare");
+  const executor = controlledExecutor();
+  const { a, b, execute, allow, approval, publish } = fixture(
+    "first",
+    { ...journal, lookup, prepare },
+    executor,
+    { maxPending: 1 },
+  );
+  const original = request(a);
+  const first = execute(a, original);
+  await lookupGate.entered;
+  const twin = execute(a, { ...original, key: { ...original.key } });
+  const collision = execute(a, { ...original, input: "/fixture/changed" });
+  const foreign = execute(b, original);
+  const overflow = execute(a, request(a, "over-budget"));
+  lookupGate.release();
+
+  const promptId = await allow();
+  expect(() => approval.decide(promptId, { kind: "allow" })).toThrow();
+  await executor.entered;
+  executor.complete(output);
+
+  const [reply, repeated, conflict, foreignReply, overflowReply] = await Promise.all([
+    first,
+    twin,
+    collision,
+    foreign,
+    overflow,
+  ]);
+  expect(reply).toMatchObject({ status: "ok", output });
+  expect(repeated).toEqual(reply);
+  expect(conflict).toMatchObject({ code: "ID_REUSED" });
+  expect(foreignReply).toMatchObject({ status: "denied" });
+  expect(foreignReply).not.toHaveProperty("output");
+  expect(overflowReply).toMatchObject({ status: "denied" });
+  expect([lookup.mock.calls.length, publish.mock.calls.length, prepare.mock.calls.length]).toEqual([
+    1, 1, 1,
+  ]);
+  expect(executor.starts).toHaveLength(1);
+  expect(await journal.entries({})).toMatchObject([{ status: "ok", seq: 1 }]);
+});
+
+test("revocation before queued processing prevents lookup and admission", async ({ profile }) => {
+  const journal = await openJournal(profile, "revoked-before-processing");
+  const lookup = vi.spyOn(journal, "lookup");
+  const prepare = vi.spyOn(journal, "prepare");
+  const executor = controlledExecutor();
+  const run = fixture("revoked-before-processing", journal, executor);
+  const pending = run.execute(run.a, request(run.a));
+  const closed = run.session.closeChat(run.a.chatId);
+  expect(run.a.signal.revoked).toBe(true);
+
+  expect(await pending).toMatchObject({ status: "denied" });
+  await closed;
+  expect(lookup).not.toHaveBeenCalled();
+  expect(run.publish).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(executor.starts).toHaveLength(0);
+});
+
+test("revocation after a durable intent prevents admission", async ({ profile }) => {
+  const reserve = gate();
+  const journal = await openJournal(profile, "before-start");
+  const executor = controlledExecutor();
+  const fixtureA = fixture(
+    "before-start",
+    {
+      ...journal,
+      async prepare(...args: Parameters<Audit["prepare"]>) {
+        const intent = await journal.prepare(...args);
+        await reserve.wait();
+        return intent;
+      },
+    },
+    executor,
+  );
+  const pending = fixtureA.execute(fixtureA.a, request(fixtureA.a));
+  await fixtureA.allow();
+  await reserve.entered;
+  try {
+    expect(await journal.unresolved()).toHaveLength(1);
+    await fixtureA.session.closeChat(fixtureA.a.chatId);
+  } finally {
+    reserve.release();
+  }
+  expect(await pending).toMatchObject({ status: "denied" });
+  expect(executor.starts).toHaveLength(0);
+  expect(await journal.entries({})).toEqual([]);
+  expect(await journal.unresolved()).toEqual([]);
+});
+
+test.for(["private", "save"] as const)(
+  "the agent receives no table fields in %s delivery",
+  async (delivery, { profile }) => {
+    const journal = await openJournal(profile, "closed-table");
+    const result: Outcome = {
+      status: "ok",
+      table: {
+        columns: [
+          { id: 1, heading: "Public heading" },
+          { id: 2, heading: "Private heading" },
+          { id: 3, heading: "Secret heading" },
+        ],
+        rows: [
+          {
+            id: 1,
+            cells: [
+              { value: "public cell", sources: ["public"] },
+              { value: "private cell", sources: ["private"] },
+              { value: "secret cell", sources: ["secret"] },
+            ],
+          },
+        ],
+      },
+    };
+    const start = vi.fn(async (_plan: Plan) => result);
+    const run = fixture("closed-table", journal, { start });
+    const call = request(run.a);
+    const { plan, facts } = run.prepareCopy(run.a, call);
+    run.prepareAction.mockResolvedValue({ plan: { ...plan, delivery }, facts });
+
+    try {
+      const pending = run.execute(run.a, call);
+      await beforeDeadline(run.allow(), "table delivery approval");
+      const reply = await beforeDeadline(pending, "agent table reply");
+      expect(start).toHaveBeenCalledExactlyOnceWith({ ...plan, delivery });
+      expect(reply).toEqual({
+        status: "ok",
+        result:
+          delivery === "private"
+            ? { kind: "status", mode: "private" }
+            : { kind: "reference", mode: "save", resultId: expect.any(String), rowCount: 1 },
+      });
+    } finally {
+      await run.session.close();
+    }
+  },
+);
+
+test.for(["agent", "private", "save"] as const)(
+  "closed text fields stay out of the agent reply in %s delivery",
+  async (delivery, { profile }) => {
+    const journal = await openJournal(profile, "closed-streams");
+    const sources = delivery === "agent" ? (["public", "secret"] as const) : (["public"] as const);
+    const result: Outcome = {
+      status: "error",
+      stdout: { value: "fixture stdout", sources },
+      stderr: { value: "fixture stderr", sources },
+      errorText: { value: "fixture error text", sources },
+    };
+    const start = vi.fn(async (_plan: Plan) => result);
+    const run = fixture("closed-streams", journal, { start });
+    const call = request(run.a);
+    const { plan, facts } = run.prepareCopy(run.a, call);
+    const command: Plan = {
+      ...plan,
+      action: {
+        kind: "ssh",
+        targetIds: [prod.id],
+        resources: [],
+        command: { kind: "text", text: "uptime" },
+      },
+      effect: "unknown",
+      delivery,
+    };
+    run.prepareAction.mockResolvedValue({ plan: command, facts });
+
+    try {
+      const pending = run.execute(run.a, call);
+      await beforeDeadline(run.allow(), "stream delivery approval");
+      expect(await beforeDeadline(pending, "agent stream reply")).toEqual({ status: "error" });
+      expect(start).toHaveBeenCalledExactlyOnceWith(command);
+    } finally {
+      await run.session.close();
+    }
+  },
+);
+
+test.for([4096, 4097])("agent output reports clipping at %d bytes", async (length, { profile }) => {
+  const journal = await openJournal(profile, "output-limit");
+  const stdout = { value: "A".repeat(length), sources: ["public"] } as const;
+  const outcome = { status: "ok", stdout } satisfies Outcome;
+  const start = vi.fn(async (_plan: Plan) => outcome);
+  const run = fixture("output-limit", journal, { start });
+
+  try {
+    const pending = run.execute(run.a, request(run.a));
+    await beforeDeadline(run.allow(), "output limit approval");
+    expect(await beforeDeadline(pending, "bounded output")).toEqual({
+      status: "ok",
+      output: {
+        status: "ok",
+        stdout: { ...stdout, value: "A".repeat(4096) },
+        ...(length === 4097 && { truncated: true }),
+      },
+    });
+  } finally {
+    await run.session.close();
+  }
+});
+
+test("an overlapping write waits during execution and is denied after an unknown outcome", async ({
+  profile,
+}) => {
+  const journal = await openJournal(profile, "overlapping-writes");
+  const executor = controlledExecutor();
+  const run = fixture("overlapping-writes", journal, executor);
+  const first = run.execute(run.a, request(run.a));
+
+  try {
+    await beforeDeadline(run.allow(), "first write approval");
+    await beforeDeadline(executor.entered, "first write start");
+
+    const nextPrompt = Promise.withResolvers<ApprovalPrompt>();
+    run.publish.mockImplementationOnce(nextPrompt.resolve);
+    const second = {
+      ...request(run.a, "second-write"),
+      input: "/fixture/second-source",
+    };
+    const settled = vi.fn();
+    const queued = run.execute(run.a, second).then((reply) => {
+      settled();
+      return reply;
+    });
+    const { id } = await beforeDeadline(nextPrompt.promise, "overlapping write approval");
+    run.approval.decide(id, { kind: "allow" });
+    await nextTurn();
+    expect(settled).not.toHaveBeenCalled();
+    expect(executor.starts).toHaveLength(1);
+    expect(await journal.unresolved()).toHaveLength(1);
+
+    executor.complete({ status: "unknown" });
+    expect(await beforeDeadline(first, "unknown write outcome")).toEqual({ status: "unknown" });
+    expect(await beforeDeadline(queued, "queued write denial")).toEqual({ status: "denied" });
+
+    const fresh = { ...second, key: { ...second.key, callId: "third-write" } };
+    expect(await beforeDeadline(run.execute(run.a, fresh), "new write denial")).toEqual({
+      status: "denied",
+    });
+
+    const misdeclared = { ...fresh, key: { ...fresh.key, callId: "write-declared-as-read" } };
+    const { plan, facts } = run.prepareCopy(run.a, misdeclared);
+    run.prepareAction.mockResolvedValueOnce({ plan: { ...plan, effect: "read" }, facts });
+    const unexpectedPrompt = Promise.withResolvers<ApprovalPrompt>();
+    run.publish.mockImplementationOnce(unexpectedPrompt.resolve);
+    const denied = run.execute(run.a, misdeclared);
+    const reply = await beforeDeadline(
+      Promise.race([denied, unexpectedPrompt.promise]),
+      "denial of a write declared as read",
+    );
+    expect(reply).toEqual({ status: "denied" });
+    expect(run.publish).toHaveBeenCalledTimes(2);
+    expect(executor.starts).toHaveLength(1);
+    expect(await journal.entries({})).toMatchObject([{ status: "unknown", seq: 1 }]);
+    expect(await journal.unresolved()).toHaveLength(1);
+  } finally {
+    executor.complete({ status: "unknown" });
+    await run.session.close();
+  }
+});
+
+test("two execution services sharing an audit serialize overlapping writes", async ({
+  profile,
+}) => {
+  const journal = await openJournal(profile, "shared-audit");
+  const reserve = gate();
+  const prepare = journal.prepare.bind(journal);
+  const prepareIntent = vi.spyOn(journal, "prepare").mockImplementationOnce(async (...args) => {
+    await reserve.wait();
+    return prepare(...args);
+  });
+  const executor = controlledExecutor();
+  const run = fixture("shared-audit", journal, executor);
+  const executeSecond = run.createRunner();
+  const first = run.execute(run.a, request(run.a));
+
+  try {
+    await beforeDeadline(run.allow(), "first write approval");
+    await beforeDeadline(reserve.entered, "first intent reservation");
+
+    const prompt = Promise.withResolvers<ApprovalPrompt>();
+    run.publish.mockImplementationOnce(prompt.resolve);
+    const call = { ...request(run.a, "second-write"), input: "/fixture/second-source" };
+    const second = executeSecond(run.a, call);
+    run.approval.decide((await beforeDeadline(prompt.promise, "second write approval")).id, {
+      kind: "allow",
+    });
+    await nextTurn();
+    expect(prepareIntent).toHaveBeenCalledTimes(1);
+
+    reserve.release();
+    await beforeDeadline(executor.entered, "first write start");
+    await nextTurn();
+    expect(executor.starts).toEqual([run.prepareCopy(run.a, request(run.a)).plan]);
+    expect(prepareIntent).toHaveBeenCalledTimes(1);
+
+    executor.complete(output);
+    expect(await beforeDeadline(first, "first write completion")).toMatchObject({ status: "ok" });
+    expect(await beforeDeadline(second, "second write completion")).toMatchObject({ status: "ok" });
+    expect(executor.starts).toEqual([
+      run.prepareCopy(run.a, request(run.a)).plan,
+      run.prepareCopy(run.a, call).plan,
+    ]);
+  } finally {
+    reserve.release();
+    executor.complete(output);
+    await run.session.close();
+  }
+});
+
+test("a lost effect remains unknown and blocks another write after reopening", async ({
+  profile,
+}) => {
+  const finishGate = gate();
+  const journal = await openJournal(profile, "lost");
+  const executor = controlledExecutor();
+  const original = fixture(
+    "lost",
+    {
+      ...journal,
+      async finish(...args: Parameters<Audit["finish"]>) {
+        await finishGate.wait();
+        await journal.finish(...args);
+      },
+    },
+    executor,
+  );
+  const call = request(original.a);
+  const pending = original.execute(original.a, call);
+  await original.allow();
+  await executor.entered;
+  executor.complete({ status: "unknown" });
+  await finishGate.entered;
+  try {
+    expect(executor.starts).toHaveLength(1);
+    await original.session.close();
+    const reopened = await openJournal(profile, "recovered");
+    expect(await reopened.unresolved()).toHaveLength(1);
+    const retryExecutor = controlledExecutor();
+    const retry = fixture("recovered", reopened, retryExecutor, { originalScope: original.a });
+    expect(retry.a.chatId).not.toBe(original.a.chatId);
+    expect(await retry.execute(retry.a, call)).toMatchObject({ status: "unknown" });
+    expect(await retry.execute(retry.a, { ...call, input: "/fixture/changed" })).toMatchObject({
+      code: "ID_REUSED",
+    });
+    const missing = { ...call, key: { ...call.key, callId: "old-missing" } };
+    expect(await retry.execute(retry.a, missing)).toMatchObject({ status: "denied" });
+    expect(await retry.execute(retry.a, request(retry.a, "other-call"))).toMatchObject({
+      status: "denied",
+    });
+    expect(retryExecutor.starts).toHaveLength(0);
+  } finally {
+    finishGate.release();
+    expect(await pending).toMatchObject({ status: "unknown" });
+  }
+  expect(await journal.entries({})).toMatchObject([{ status: "unknown", seq: 1 }]);
+  expect(await journal.unresolved()).toHaveLength(1);
+});
+
+test("after a lost RPC response, a durable outcome is replayed without output", async ({
+  profile,
+}) => {
+  const responseGate = gate();
+  const journal = await openJournal(profile, "completed");
+  const executor = controlledExecutor();
+  const original = fixture(
+    "completed",
+    {
+      ...journal,
+      async finish(...args: Parameters<Audit["finish"]>) {
+        await journal.finish(...args);
+        await responseGate.wait();
+      },
+    },
+    executor,
+  );
+  const call = request(original.a);
+  const pending = original.execute(original.a, call);
+  await original.allow();
+  await executor.entered;
+  executor.complete(output);
+  await responseGate.entered;
+  try {
+    expect(await journal.entries({})).toMatchObject([{ status: "ok", seq: 1 }]);
+    expect(await journal.unresolved()).toEqual([]);
+    await original.session.closeChat(original.a.chatId);
+    expect(original.session.current(original.b)).toBe(true);
+    const retryExecutor = controlledExecutor();
+    const reopened = await openJournal(profile, "after-rpc-loss");
+    const lookup = vi.spyOn(reopened, "lookup");
+    const retry = fixture("after-rpc-loss", reopened, retryExecutor, { originalScope: original.a });
+    expect(retry.a.chatId).not.toBe(original.a.chatId);
+    const reply = await retry.execute(retry.a, call);
+    expect(reply).toMatchObject({ status: "ok" });
+    expect(reply).not.toHaveProperty("output");
+    expect(await retry.execute(retry.a, { ...call, input: "/fixture/changed" })).toMatchObject({
+      code: "ID_REUSED",
+    });
+    lookup.mockClear();
+    const foreign = await retry.execute(retry.b, call);
+    expect(foreign).toMatchObject({ status: "denied" });
+    expect(foreign).not.toHaveProperty("output");
+    const foreignOrigin = await retry.execute(retry.a, {
+      ...call,
+      key: { ...call.key, chatId: original.b.chatId },
+    });
+    expect(foreignOrigin).toMatchObject({ status: "denied" });
+    expect(foreignOrigin).not.toHaveProperty("output");
+    expect(lookup).not.toHaveBeenCalled();
+    expect(retryExecutor.starts).toHaveLength(0);
+  } finally {
+    responseGate.release();
+    expect(await pending).not.toHaveProperty("output");
+  }
+});
+
+test("a synchronous executor rejection never confirms a dispatch", async ({ profile }) => {
+  const journal = await openJournal(profile, "start-refused");
+  const start = vi.fn(() => {
+    throw new Error("fixture refused before sending");
+  });
+  const sent = vi.spyOn(journal, "sent");
+  const run = fixture("start-refused", { ...journal, sent }, { start });
+  const pending = run.execute(run.a, request(run.a));
+  await run.allow();
+  expect(await pending).toMatchObject({ status: "notSent" });
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(sent).not.toHaveBeenCalled();
+  expect(await journal.entries({})).toEqual([]);
+  expect(await journal.unresolved()).toEqual([]);
+});
+
+test("an audit write failure prevents the executor from starting", async ({ profile }) => {
+  const journal = await openJournal(profile, "audit-refused", 0);
+  const executor = controlledExecutor();
+  const run = fixture("audit-refused", journal, executor);
+  const pending = run.execute(run.a, request(run.a));
+  await run.allow();
+  expect(await pending).toMatchObject({ code: "AUDIT_IO" });
+  expect(executor.starts).toHaveLength(0);
+  expect(await journal.entries({})).toEqual([]);
+  expect(await journal.unresolved()).toEqual([]);
+});
