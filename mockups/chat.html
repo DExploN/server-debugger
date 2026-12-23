@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Server Debugger · Чат</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#242528;--muted:#75787f;--line:#e6e6e4;--soft:#f7f7f6;--blue:#285ce6;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+body{margin:0;color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;display:flex;height:100dvh;overflow:hidden;background:#fff;letter-spacing:-.08px}
+button,input,textarea{font:inherit;color:inherit}
+button,summary,label{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:8px 12px;border:none;background:transparent;border-radius:9px;line-height:20px;font-weight:500;white-space:nowrap}
+button:hover,summary:hover{background:#efefed}
+button:disabled{cursor:default;opacity:.48}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+svg{height:18px;width:18px;flex:none;vertical-align:middle}
+svg.small{width:15px;height:15px}
+.logo{color:var(--blue);width:27px;height:27px}
+.icon{padding:7px;color:#636870}
+.primary{background:var(--blue);color:white;font-weight:550;box-shadow:0 1px 2px #001c621c,inset 0 0 0 1px #1448cd}
+.primary:hover{background:#194cdb}
+.border{border:1px solid #dedfdf;background:#fff;box-shadow:0 1px 2px #00000006}
+.row{display:flex;align-items:center;gap:9px}
+.spread{justify-content:space-between}
+.end{margin-left:auto}
+.muted{color:var(--muted);font-size:13px;font-weight:400}
+.clip{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+aside{background:#f7f7f5;width:clamp(232px,19.5vw,274px);border-right:1px solid var(--line);padding:0 13px 16px;display:flex;flex-direction:column;flex:none}
+[hidden]{display:none}
+.brand{font-weight:650;font-size:16px;letter-spacing:-.5px;height:65px;margin:0 10px;flex:none}
+.new{justify-content:flex-start;padding:10px 12px;margin:11px 0 5px;gap:10px}
+aside .item{width:100%;justify-content:flex-start;text-align:left;padding:9px 11px;gap:10px;color:#41444a;font-weight:400;font-size:13.5px}
+.item svg{color:#73777e}
+.item.active{color:#194abb;background:#e6edff;font-weight:550}
+.active svg{color:inherit}
+kbd{font-family:inherit;font-size:12px;color:var(--muted)}
+.section{font-weight:550;color:#81848b;font-size:12px;margin:26px 11px 8px}
+nav{flex:1;overflow:auto;min-height:0}
+.dot{display:inline-block;border-radius:50%;width:7px;height:7px;background:#22a46d;flex:none}
+.amber{background:#de9224}
+main{min-width:0;flex:1;display:flex;flex-direction:column}
+header{border-bottom:1px solid #efefee;min-height:64px;padding:0 26px 0 20px}
+h1,h2,p,h3{margin:0}
+h1{font-size:15px;letter-spacing:-.25px;font-weight:600;margin-left:4px}
+.journal{border-radius:0;border-left:1px solid var(--line);padding:3px 4px 3px 18px;color:#535862;font-size:13px}
+.journal:hover{color:var(--blue);background:none}
+#thread{flex:1;overflow:auto;min-height:0}
+.width{width:min(760px,calc(100% - 76px));margin-inline:auto}
+#messages{padding:clamp(24px,5vh,68px) 0 21px;font-size:15px;line-height:1.6;overflow-wrap:anywhere}
+.user{background:#f2f3f5;width:fit-content;max-width:83%;padding:13px 18px;border-radius:18px 18px 5px 18px;margin-left:auto;white-space:pre-wrap}
+.who{font-size:14px;font-weight:600;gap:9px;letter-spacing:-.2px;margin:27px 0 13px}
+.who .logo{width:23px;height:23px}
+.who time{color:#93969c;font-size:12px;font-weight:400}
+.answer{padding-left:32px}
+.answer+.user,.user+.user{margin-top:24px}
+.answer p{white-space:pre-wrap}
+code,pre{font-family:var(--mono)}
+code{font-size:.9em;background:#f3f4f5;padding:2px 5px;border-radius:5px}
+.tools{margin:0 0 13px}
+summary{display:flex;align-items:center;gap:9px;list-style:none;color:#62676f;font-size:13.5px;border-radius:6px;padding:4px 6px;margin:0 -6px;width:fit-content}
+summary::-webkit-details-marker{display:none}
+summary svg:first-child{color:#81868f}
+summary svg:last-child{color:#979ba2}
+details[open] summary svg:last-child{transform:rotate(90deg)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8f9fb;padding:13px 15px;border-radius:9px;font-size:13px;line-height:1.65;margin:7px 0}
+.approval{margin-top:19px;border:1px solid #dddfe4;border-radius:15px;box-shadow:0 2px 5px #25314b08;font-size:14px}
+.approve-head{padding:15px 17px;gap:11px}
+.db{width:34px;height:34px;display:grid;place-items:center;border-radius:9px;color:#2457d3;background:#edf2ff}
+.pending{font-size:12px;color:#956319;gap:7px}
+.approval pre{margin:0 16px;padding:13px 15px;background:#f6f7f9;color:#30374a;line-height:1.65;border-radius:9px}
+.keyword{color:#2759c7;font-weight:550}
+.function{color:#7953a5}
+.actions{padding:13px 16px;gap:8px}
+.actions .muted{font-size:12px;gap:6px}
+.quiet{color:#5f6268}
+footer{padding:7px 0 clamp(18px,4vh,48px)}
+.composer{border:1px solid #d8dade;border-radius:19px;box-shadow:0 3px 12px #17274809,0 1px 2px #17274806;padding:13px 12px 11px}
+.composer:focus-within{border-color:#93aff9;box-shadow:0 0 0 3px #285ce610}
+textarea{width:100%;resize:vertical;display:block}
+#draft{resize:none;min-height:42px;max-height:110px;outline:none;border:0;padding:1px 6px 8px;font-size:15px;line-height:1.5}
+::placeholder{color:#92959c}
+.compose-actions{gap:1px}
+.compose-actions button{font-size:13px;color:#676c75;padding:7px 5px;gap:5px}
+.compose-actions [data-action=results]{color:var(--blue);font-weight:600;padding-inline:9px;background:#f1f5ff}
+#pluginsNav{margin-top:12px}
+#pluginsNav.active{background:#e6edff;color:#194abb}
+#utilities{overflow:auto}
+#catalog{padding-block:40px}
+#catalog h2{font-size:24px}
+#catalog p{margin-top:8px;color:#5e6470}
+#catalog .approval{padding:19px;overflow-wrap:anywhere}
+#catalog .db{flex:none}
+#catalog .summary{flex:1;min-width:0}
+#studio{display:grid;grid-template-columns:minmax(0,1fr) minmax(325px,39%);flex:1;min-height:0}
+#studio[hidden]{display:none}
+#discussion{display:flex;flex-direction:column;padding:0 24px;min-width:0;min-height:0}
+#conversation{flex:1;overflow:auto;overflow-wrap:anywhere;padding-block:12px}
+#discussion form{margin:12px 0 24px}
+#wish{resize:none;border:none;padding:6px;margin-bottom:8px}
+#spec{overflow:auto;background:#f8f9fb;border-left:1px solid var(--line);padding:24px;overflow-wrap:anywhere}
+#spec pre{background:white;border:1px solid var(--line)}
+#spec input,#spec textarea{background:white;border:1px solid var(--line);border-radius:8px;padding:9px}
+#spec .field{margin:14px 0 6px}
+#spec .primary{width:100%;margin:18px 0 10px}
+.compose-actions .send{height:34px;width:34px;border-radius:50%;background:var(--blue);color:#fff}
+.send:disabled{background:#e7e9ed;opacity:1;color:#969ba4}
+dialog{width:min(688px,95vw);max-height:94dvh;border:1px solid #dedfe2;padding:0;border-radius:19px;color:inherit;box-shadow:0 18px 95px #141e3930}
+dialog::backdrop{background:#171d2a44;backdrop-filter:blur(3px)}
+.modal-title{padding:18px 23px 13px;position:sticky;top:0;background:white;z-index:1}
+h2{font-size:19px;letter-spacing:-.45px;font-weight:600}
+.body{padding:0 24px 22px}
+.body>p{color:#60646e;margin-bottom:14px}
+.body .item{justify-content:flex-start;width:100%;margin-top:5px;text-align:left;white-space:normal}
+.field{display:block;margin:13px 0 6px;font-weight:550;font-size:13px}
+input:not([type=checkbox],[type=radio]),.body textarea{width:100%;padding:9px 11px;border:1px solid #d6d9df;border-radius:9px}
+#sql{background:#f8f9fb;font:13px/1.55 var(--mono)}
+fieldset{margin:17px 0 8px;border:0;padding:0}
+legend{padding:0;font-weight:600;margin-bottom:7px}
+.mode{display:flex;gap:8px;line-height:1.4;padding:7px 5px}
+.mode small{display:block;font-size:12.5px;color:#686e77;margin-top:1px}
+input:is([type=checkbox],[type=radio]){accent-color:var(--blue);width:15px;height:15px;cursor:pointer;flex:none;vertical-align:middle}
+.modal-foot{border-top:1px solid var(--line);padding-top:15px;margin-top:17px}
+.wide{width:min(860px,95vw)}
+.table{overflow:auto;max-height:40vh;border:1px solid var(--line);border-radius:10px;margin:13px 0}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font:13px var(--mono);text-align:left}
+td,th{padding:10px;border-bottom:1px solid var(--line)}
+th{background:#f5f6f8;font-weight:550;position:sticky;top:0}
+td.off{color:#9b9ea6}
+tr:last-child td{border:0}
+tr:has(td input:checked){background:#f1f5ff}
+.result{margin:20px 0 0 32px;padding:13px 16px;border:1px solid var(--line);border-radius:12px;font-size:14px}
+.result p{white-space:pre-wrap}
+@media(max-height:760px){
+ .modal-title{padding-block:11px 8px}.mode{padding-block:4px}
+ #messages{padding-block:23px 12px}.who{margin:17px 0 8px}.user{padding:10px 16px}
+ .tools{margin-bottom:8px}.approval{margin-top:12px}.approve-head,.actions{padding-block:10px}
+ .approval pre{padding-block:9px;line-height:1.55}.composer{padding-block:10px}#draft{min-height:36px}
+ footer{padding-bottom:16px}header,.brand{min-height:55px;height:55px}.section{margin-top:18px}
+}
+@media(max-width:1100px){
+ .width{width:calc(100% - 48px)}.answer{padding-left:0}.result{margin-left:0}
+}
+@media(max-width:800px){
+ aside{position:absolute;z-index:2;height:100%;box-shadow:0 4px 34px #16182922}
+ .width{width:calc(100% - 28px)}.user{max-width:96%}.row.actions,.modal-foot,.approve-head{flex-wrap:wrap}
+ .actions .muted{display:none}header{padding-inline:9px}.pending{margin-left:0}
+}
+select{font:inherit;color:inherit;background:white;border:1px solid #d6d9df;padding:8px;border-radius:8px;max-width:230px}
+.compose-actions{flex-wrap:wrap}
+.form{padding:16px}
+.form .row{margin-top:12px}
+#terminal{height:49vh;overflow:auto;background:#f7f8fb;border-radius:10px;padding:12px}
+#terminal pre{padding:6px;margin:0;background:transparent}
+#terminal b{color:var(--blue)}
+#terminal .error,#warning{color:#ad3025}
+#terminal pre+pre{border-top:1px solid var(--line)}
+.user{overflow-wrap:anywhere}
+</style>
+<aside id="sidebar">
+  <div class="brand row"><span class="mark"></span>Server Debugger</div>
+  <button class="new border" data-action="new" data-icon="new">Новый чат</button>
+  <button class="item" data-action="search" data-icon="search">Поиск <kbd class="end">Ctrl K</kbd></button>
+  <nav aria-label="Чаты" id="chats"></nav>
+  <button class="item" id="pluginsNav" data-action="plugins" data-icon="puzzle">Плагины</button>
+</aside>
+<main id="diagnostics">
+  <header class="row">
+   <button class="icon" data-action="sidebar" data-icon="panel" aria-label="Список чатов" title="Список чатов"></button>
+   <h1 id="title" class="clip"></h1>
+   <span class="end muted">Локальное демо</span>
+   <button class="journal" data-icon="history" onclick="openAudit()">Консоль</button>
+  </header>
+  <div id="thread"><div class="width" id="messages"></div></div>
+  <footer class="width">
+   <div class="composer">
+    <textarea id="draft" rows="1" aria-label="Сообщение" placeholder="Напишите сообщение…"></textarea>
+    <div class="row compose-actions">
+     <button data-action="results" title="Результаты чата">@result</button>
+     <button data-action="send" id="send" class="send end" data-icon="up" aria-label="Отправить" title="Отправить (Enter)" disabled></button>
+    </div>
+   </div>
+  </footer>
+</main>
+<main id="utilities" hidden>
+ <header class="row">
+  <button data-action="returnChat">← К чату</button>
+  <h1>Плагины</h1>
+  <button class="end border" id="toCatalog" data-action="plugins">Каталог</button>
+ </header>
+ <section class="width" id="catalog">
+  <div class="row spread"><h2>Серверные утилиты</h2><button class="primary" data-icon="new" data-action="newPlugin">Новый плагин</button></div>
+  <p>Агент запрашивает утилиту в ходе диагностики. Server Debugger проверяет разрешения и выполняет операцию на указанном сервере.</p>
+  <div id="toolsList"></div>
+ </section>
+ <section id="studio" hidden>
+  <div id="discussion">
+   <div id="conversation" aria-live="polite"></div>
+   <form class="composer" id="requestChange">
+    <textarea rows="2" id="wish" required aria-label="Пожелание агенту" placeholder="Например, добавь фильтр по коду 502"></textarea>
+    <div class="row"><span class="muted">Разработка с агентом · без выполнения</span><button class="primary end">Отправить</button></div>
+   </form>
+  </div>
+  <form id="spec">
+   <h2>Черновик утилиты</h2>
+   <label class="field" for="toolName">Название</label><input id="toolName" required>
+   <label class="field" for="purpose">Назначение</label><textarea rows="3" id="purpose" required></textarea>
+   <div id="context"></div>
+   <div class="field">Параметры и вывод</div>
+   <div id="changes"></div>
+   <button class="primary">Сохранить в каталог</button>
+   <p class="muted">Сохранение действует до перезагрузки страницы. Оно не даёт разрешения на запуск и не отменяет подтверждения.</p>
+  </form>
+ </section>
+</main>
+<dialog id="modal" aria-labelledby="caption"></dialog>
+<script>
+const $ = id => document.getElementById(id)
+const paths = {
+ history:'M3 10a9 9 0 1 1 1 7M3 4v6h6m3-3v5l4 2',
+ terminal:'m4 6 6 6-6 6m8 0h8',
+ new:'M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7 M10 14l1-4 8-8 3 3-8 8z',
+ search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5',
+ panel:'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M9 4v16',
+ server:'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2ZM7 6.5h.5M7 17.5h.5',
+ puzzle:'M4 4h6a3 3 0 1 1 6 0h4v5a3 3 0 1 1 0 6v5h-6a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z',
+ at:'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 8v6c0 5 6 2 6-2A10 10 0 1 0 16 21',
+ up:'M12 20V4m-7 7 7-7 7 7',
+ right:'m9 6 6 6-6 6', down:'m6 9 6 6 6-6', arrow:'M4 12h16m-6-6 6 6-6 6',
+ chat:'M21 14a4 4 0 0 1-4 4H9l-6 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z',
+ db:'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
+ box:'m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
+ log:'M5 3h10l4 4v14H5ZM9 9h4m-4 4h6m-6 4h4',
+ shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5Zm-4 9 3 3 5-5',
+ close:'M6 6l12 12M18 6 6 18',
+ eye:'M2 12q10-16 20 0-10 16-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0'
+}
+function icon(key,cls=''){
+ return `<svg aria-hidden="true" viewBox="0 0 24 24" class="${cls}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[key]}"/></svg>`
+}
+const logo='<svg viewBox="0 0 32 32" class="logo" aria-hidden="true"><path fill="currentColor" d="m16 0 14 8v16l-14 8-14-8V8Z"/><path fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="m10 11 5 5-5 5m7 0h6"/></svg>'
+document.querySelector('.mark').innerHTML=logo
+document.querySelectorAll('[data-icon]').forEach(el=>el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon)))
+const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const initialSQL = `SELECT pid, application_name, now() - query_start AS wait_time,
+       pg_blocking_pids(pid) AS blocked_by
+FROM pg_stat_activity
+WHERE wait_event_type = 'Lock';`
+const demo={name:'502 на /api/orders',sql:initialSQL,mode:'private',status:'pending',extra:''}
+const sessions=[demo]
+let active=demo
+const hosts=['prod-web','stage-web']
+const logs='docker compose -p shop logs --since=2m --tail=50 nginx'
+const restart='docker compose -p shop restart nginx'
+const targetSelect=(id,target='',label='Сервер')=>`<label>${label} <select required id="${id}"><option value="">Выберите сервер</option>${hosts.map(h=>`<option ${target===h?'selected':''}>${h}</option>`).join('')}</select></label>`
+const modal=$('modal'), draft=$('draft')
+function chatButton(c){
+ return `<button class="item ${c===active&&$('utilities').hidden?'active':''}" data-index="${sessions.indexOf(c)}" ${c===active&&$('utilities').hidden?'aria-current="true"':''}>${icon('chat')}<span class="clip">${esc(c.name)}</span>${c===demo&&demo.status==='pending'?'<span class="dot amber end" aria-label="Нужно подтверждение"></span>':''}</button>`
+}
+function nav(){
+ $('chats').innerHTML='<div class="section">Диагностика</div>'+sessions.map(chatButton).join('')
+ $('title').textContent=active.name
+}
+const user = s => `<div class="user">${esc(s)}</div>`
+const assistant = (html,time='')=>`<div class="who row">${logo}Server Debugger <time>${time}</time></div><div class="answer">${html}</div>`
+function card(){
+ const pending=demo.status==='pending'
+ const states={error:'Ошибка демо',pending:'Ждёт подтверждения',cancel:'Отклонено',private:'Видно только вам',save:'Сохранено как @result',agent:'Передано агенту'}
+ const sql=esc(demo.sql).replace(/\b(SELECT|FROM|WHERE|AS)\b/gi,'<span class="keyword">$1</span>').replace(/\b(now|pg_blocking_pids)\b/g,'<span class="function">$1</span>')
+ return `<section class="approval">
+  <div class="row approve-head"><span class="db">${icon('db')}</span><div><strong>Проверка блокировок</strong><div class="muted">prod-web · PostgreSQL · shop-db</div></div>
+  <span class="row end ${pending?'pending':'muted'}">${pending?'<i class="dot amber"></i>':''}${states[demo.status]}</span></div>
+  <pre>${sql}</pre>
+  <div class="actions row"><span class="row muted">${icon('shield','small')}${demo.sql===initialSQL?'Только чтение':'Запрос изменён'}</span>
+   <div class="end"></div>
+   ${pending?'<button data-action="reject" class="quiet">Отклонить</button><button data-action="review" class="primary">Проверить запрос '+icon('arrow','small')+'</button>':
+    demo.status==='error'?'<button class="border" data-action="review">Изменить SQL</button>':
+    demo.status==='cancel'?'<button data-action="restore" class="border">Вернуть запрос</button>':
+    demo.status==='agent'?'<button data-action="all" class="border">Посмотреть данные</button>':'<button data-action="table" class="border">Открыть результат</button>'}
+  </div></section>`
+}
+function render(bottom=false){
+ nav()
+ $('messages').innerHTML=(active===demo?
+ `<div class="user">На prod-web снова 502 при оформлении заказа. Посмотри, что происходит с <code>/api/orders</code>.</div>`+
+ assistant(`<div class="tools">
+  <details><summary>${icon('log')}prod-web · Журнал nginx${icon('right','small')}</summary><pre>${esc(historyLog.text+'\n'+historyLog.output)}</pre></details>
+ </div><p>В логах nginx вижу <code>upstream timed out</code> — сервис заказов не отвечает вовремя. Проверю, нет ли блокировок в PostgreSQL.</p>${card()}`):
+ assistant('<p>'+esc(active.answer)+'</p>'))+(active.extra||'')
+ if(bottom)$('thread').scrollTop=$('thread').scrollHeight
+ else $('thread').scrollTop=0
+}
+function switchTo(c){
+ returnChat()
+ modal.close()
+ active.draft=draft.value
+ active=c
+ draft.value=c.draft||''
+ resize()
+ render(!!c.extra)
+ if(innerWidth<=800)$('sidebar').hidden=true
+}
+function show(title,html,wide=false){
+ modal.className=wide?'wide':''
+ modal.innerHTML=`<div class="row spread modal-title"><h2 id="caption">${title}</h2><button class="icon" aria-label="Закрыть" data-action="close">${icon('close')}</button></div><div class="body">${html}</div>`
+ if(!modal.open)modal.showModal()
+ modal.scrollTop=0
+ modal.querySelector('[autofocus],.modal-title button').focus()
+}
+function review(initial=true,target='',original=initialSQL){
+ if(initial){target='prod-web';original=demo.sql}
+ show('Подтверждение запроса',`
+ <form id="review">
+ ${initial?'prod-web':targetSelect('dest',target)} · shop-db · PostgreSQL через SSH
+ <p class="muted">${original===initialSQL?'SELECT читает процессы с ожиданием Lock. pg_blocking_pids показывает, кто их блокирует.':'Ваш SQL будет отправлен целиком. Проверьте изменения данных.'}</p>
+ <label class="field" for="sql">SQL-запрос</label>
+ <textarea id="sql" required rows="4" spellcheck="false">${esc(original)}</textarea>
+ <label class="field" for="why">Пояснение для агента <span class="muted" id="hint">· необязательно</span></label>
+ <textarea id="why" rows="1" placeholder="Что и почему вы изменили?"></textarea>
+ <fieldset><legend>Кому показать результат?</legend>
+ ${[['agent','Передать агенту','Весь результат появится в чате.'],['private','Показать только мне','Вы сами выберете, какие строки и столбцы передать агенту.'],['save','Сохранить как @result','Сохранится в этом чате. Данные останутся видны только вам.']].map(([key,label,help])=>
+ `<label class="mode"><input type="radio" name="mode" value="${key}" ${key==='private'?'checked':''}><span>${label}<small>${help}</small></span></label>`).join('')}
+ </fieldset>
+ <div class="muted">Демо · Текст SQL попадёт в журнал. Закрытые строки в файл не записываются.</div>
+ <div class="modal-foot row"><button class="quiet" type="button" data-action="plugin">${icon('puzzle')}Создать плагин</button>
+ <button type="button" class="end" data-action="close">Отмена</button><button class="primary">Выполнить</button></div></form>`)
+ $('review').onsubmit=e=>{
+  e.preventDefault()
+  const sql=$('sql').value, why=$('why').value.trim()
+  if(!sql.trim())return $('sql').focus()
+  const mode=e.target.elements.mode.value
+  const host=initial?target:$('dest').value
+  const op=execute('SQL',host,sql,mode)
+  if(initial)Object.assign(demo,{sql,status:op.data?mode:'error',mode})
+  if(why)active.extra+=user(why)
+  active.extra+=answer(op)
+  modal.close()
+  if(!op.data){render(true);return}
+  const results=active.results??=[]
+  if(initial)demo.resultIndex=results.length
+  results.push({host,mode,sql,...op.data})
+  useResult(results.length-1)
+  if(mode==='agent')share(rows,columns,'',true)
+  else {
+   render(true)
+   if(mode==='private')openTable()
+  }
+ }
+}
+let rows,columns,result
+function useResult(i){
+ result=active.results[i]
+ ;({rows,columns}=result)
+}
+function viewResult(i){
+ useResult(i)
+ if(result.mode==='agent')show('Передано агенту',table(rows,columns),true)
+ else openTable()
+}
+function table(data,cols){
+ return `<div class="table"><table><thead><tr>${cols.map(c=>'<th>'+c+'</th>').join('')}</tr></thead><tbody>${data.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`
+}
+let selected,fields,filter,note
+function openTable(){
+ selected=new Set()
+ fields=new Set(columns)
+ filter=note=''
+ picker()
+}
+function picker(){
+ show(result.host+' · '+(result.mode==='save'?'@result':'Результат запроса'),`
+ <pre>${esc(result.sql)}</pre>
+ <p>${icon('eye')} Видно только вам. Отметьте строки и столбцы для передачи агенту.</p>
+ <input type="search" id="filter" value="${esc(filter)}" aria-label="Поиск по таблице" placeholder="Поиск по всем столбцам">
+ <div id="data"></div>
+ <div class="row modal-foot"><span class="muted" id="counts" aria-live="polite"></span>
+ <button class="end" data-action="close">Закрыть</button><button class="primary" id="preview" data-action="preview">Предпросмотр ${icon('arrow','small')}</button></div>`,true)
+ $('filter').oninput=e=>{filter=e.target.value;grid()}
+ $('data').onchange=e=>{
+  const cb=e.target
+  if(cb.id==='toggle')visible().forEach(r=>cb.checked?selected.add(r):selected.delete(r))
+  else {
+   const set=cb.name==='field'?fields:selected
+   const value=cb.name==='field'?cb.value:rows[cb.value]
+   if(cb.checked)set.add(value)
+   else set.delete(value)
+  }
+  grid()
+  $(cb.id).focus()
+ }
+ grid()
+}
+const visible=()=>rows.filter(r=>r.join(' ').toLowerCase().includes(filter.trim().toLowerCase()))
+function grid(){
+ const matches=visible()
+ const checks=matches.filter(r=>selected.has(r)).length
+ $('data').innerHTML=`<div class="table"><table><thead><tr><th><input type="checkbox" id="toggle" aria-label="Все видимые строки" ${matches.length?'':'disabled'}></th>
+ ${columns.map((c,i)=>`<th><label><input id="f${i}" type="checkbox" name="field" value="${c}" ${fields.has(c)?'checked':''}> ${c}</label></th>`).join('')}</tr></thead><tbody>
+ ${matches.map(r=>`<tr><td><input id="r${r[0]}" type="checkbox" value="${rows.indexOf(r)}" aria-label="Строка ${r[0]}" ${selected.has(r)?'checked':''}></td>${r.map((v,i)=>`<td class="${fields.has(columns[i])?'':'off'}">${v}</td>`).join('')}</tr>`).join('')||'<tr><td colspan="5">Нет совпадений</td></tr>'}
+ </tbody></table></div>`
+ $('toggle').checked=checks>0&&checks===matches.length
+ $('toggle').indeterminate=checks>0&&checks<matches.length
+ $('counts').textContent=`Выбрано строк — ${selected.size}, столбцов — ${fields.size}`+(selected.size>checks?` · скрыто строк — ${selected.size-checks}`:'')
+ $('preview').disabled=!selected.size||!fields.size
+}
+function project(data,cols){
+ return data.map(r=>cols.map(c=>r[columns.indexOf(c)]))
+}
+function preview(){
+ const cols=columns.filter(c=>fields.has(c))
+ const data=project(rows.filter(r=>selected.has(r)),cols)
+ show('Что получит агент',table(data,cols)+`
+ <label class="field" for="note">Комментарий <span class="muted">· необязательно</span></label>
+ <textarea id="note" rows="2" placeholder="На что обратить внимание?">${esc(note)}</textarea>
+ <div class="row modal-foot"><button data-action="back">Изменить выбор</button><button id="share" class="primary end">Отправить в чат</button></div>`,true)
+ $('share').onclick=()=>share(data,cols,$('note').value)
+}
+function share(data,cols,comment,full=false){
+ const blockers=cols.includes('blocked_by')?[...new Set(data.map(r=>r[cols.indexOf('blocked_by')]))]:[]
+ const reply=blockers.length?'В переданных строках вижу блокирующие процессы с PID '+blockers.join(', ')+'. Предлагаю проверить их активные транзакции.':'Получил переданные данные.'
+ active.extra+=`<div class="result"><strong>${result.host} · ${full?'Результат запроса':'Вы передали агенту'}</strong>${table(data,cols)}<p>${esc(comment)}</p></div>`+assistant('<p>'+reply+'</p>')
+ modal.close()
+ render(true)
+}
+function resize(){
+ draft.style.height='auto'
+ draft.style.height=draft.scrollHeight+'px'
+ $('send').disabled=!draft.value.trim()
+}
+function answer(op){
+ return assistant(`<strong>${op.target} · ${op.type}</strong><pre>${esc(op.text+'\n'+op.output)}</pre>`)
+}
+function check(targets=hosts){
+ if(active.name==='Новый чат')active.name='Проверка nginx'
+ active.extra+=targets.map(h=>answer(execute('SSH',h,logs))).join('')
+ render(true)
+}
+function ssh(original='',host=''){
+ show(original===restart?'Перезапусти nginx':'Подтверждение SSH-команды',`
+ <form id="commandForm">${targetSelect('dest',host)}
+ <p>${original===restart?'docker compose управляет сервисами. -p shop выбирает проект, restart nginx перезапускает только nginx. Возможен краткий перерыв.':'Для этой команды требуется разрешение. Проверьте текст и сервер перед выполнением.'}</p>
+ <label class="field" for="command">Команда SSH · можно изменить</label>
+ <textarea id="command" required rows="3" spellcheck="false">${esc(original)}</textarea>
+ <p class="muted">В консоль попадёт окончательная команда. Не вводите секреты.</p>
+ <div class="modal-foot row"><button type="button" id="sshPlugin">Создать плагин</button>
+ <button type="button" class="end" data-action="close">Отмена</button><button class="primary">Выполнить</button></div></form>`)
+ $('sshPlugin').onclick=()=>fromCommand('command','SSH')
+ $('commandForm').onsubmit=e=>{
+  e.preventDefault()
+  if(!$('command').value.trim())return $('command').focus()
+  active.extra+=answer(execute('SSH',$('dest').value,$('command').value))
+  modal.close()
+  render(true)
+ }
+}
+function compare(){
+ modal.close()
+ render(true)
+ $('messages').insertAdjacentHTML('beforeend',assistant(`<section class="approval form"><strong>Сравнение конфигураций nginx</strong>
+ <div class="muted">Агент запросил сравнение через Server Debugger · SFTP · /etc/nginx/nginx.conf</div>
+ <div class="row">${targetSelect('source','prod-web','Источник')} → ${targetSelect('destination','stage-web','Назначение')}
+ <button class="primary" data-action="diff">Сравнить</button></div></section>`))
+ $('thread').scrollTop=$('thread').scrollHeight
+ for(const id of ['source','destination']){
+  $(id).options[0].remove()
+  $(id).onchange=()=>{
+   const other=id==='source'?'destination':'source'
+   $(other).value=hosts.find(h=>h!==$(id).value)
+  }
+ }
+}
+function diff(){
+ const from=$('source').value,to=$('destination').value
+ const a=execute('SFTP',from,'Чтение '+path),b=execute('SFTP',to,'Чтение '+path)
+ const pair=from+' → '+to
+ active.extra+=assistant(`<strong>${pair} · ${path}</strong><pre>${from}   ${esc(a.output)}\n${to}  ${esc(b.output)}</pre>`+
+ (a.output===b.output?'Файлы совпадают.':`Различается время ожидания. <button class="border" data-copy="${from}">Копировать ${pair}</button>`))
+ render(true)
+}
+function copy(from){
+ const to=hosts.find(h=>h!==from)
+ if(configs[from]===configs[to])return show('Файлы совпадают','Повторная запись не требуется.')
+ show('Подтвердите перезапись',`<strong>${from} → ${to}</strong><p>Server Debugger заменит ${path} на ${to} через SFTP. Без перезапуска nginx.</p>
+ <pre>− ${configs[to]}\n+ ${configs[from]}</pre><div class="modal-foot row"><button class="end" data-action="close">Отмена</button><button class="primary" id="write">Перезаписать на ${to}</button></div>`)
+ $('write').onclick=()=>{
+  active.extra+=answer(execute('SFTP',to,'Запись '+path+' · '+from+' → '+to,from))
+  modal.close()
+  render(true)
+ }
+}
+function send(){
+ const value=draft.value.trim()
+ if(!value)return
+ const isSQL=/^(select|with|insert|delete|update|drop|create|alter|sql\b)/i.test(value)
+ const command=value.match(/^(?:выполни|запусти)\s+(?:команду\s+)?([\s\S]+?)(?:\s+на\s+(prod-web|stage-web))?$/i)
+ if(active.name==='Новый чат')active.name=isSQL?'Запрос PostgreSQL':command?'Команда SSH':value.slice(0,42)
+ active.extra+=user(value)
+ draft.value=''
+ resize()
+ render(true)
+ const targets=hosts.filter(h=>value.toLowerCase().includes(h))
+ const host=targets.length===1?targets[0]:''
+ if(isSQL)return review(false,'',value.replace(/^sql\s+/i,''))
+ if(command)return ssh(command[1],command[2]?.toLowerCase())
+ if(/сравн|копир|перенес/i.test(value)&&/конфиг|nginx/i.test(value))return compare()
+ if(/nginx|нгинкс/i.test(value)){
+  if(/перезап|рестарт|restart/i.test(value))return ssh(restart,host)
+  return check(targets.length?targets:hosts)
+ }
+ active.extra+=assistant('Уточните задачу и сервер. Например, «Проверь nginx на обоих серверах».')
+ render(true)
+}
+function create(c){
+ c.extra=""
+ sessions.unshift(c)
+ switchTo(c)
+ draft.focus()
+}
+function search(){
+ show('Поиск по чатам','<input autofocus type="search" id="query" aria-label="Название чата" placeholder="Название чата"><div id="found"></div>')
+ $('query').oninput=()=>{$('found').innerHTML=sessions.filter(c=>c.name.toLowerCase().includes($('query').value.toLowerCase())).map(chatButton).join('')||'<p>Нет совпадений</p>'}
+ $('query').oninput()
+ $('query').focus()
+}
+const tools=[
+ {name:'Журнал nginx',purpose:'Ищет ошибки в последних строках журнала на одном или двух серверах.',changes:['По умолчанию за 2 минуты, до 50 строк']},
+ {name:'Сравнение конфигураций nginx',purpose:'Сопоставляет файлы nginx.conf по SFTP. Замена файла требует отдельного подтверждения.',changes:['Источник и назначение','Различия по строкам']},
+ {name:'Блокировки PostgreSQL',purpose:'Показывает ожидающие процессы и блокирующие PID после согласования SQL.',changes:['PID, приложение, время ожидания, блокирующий PID']}
+]
+let editing
+function returnChat(){
+ $('utilities').hidden=true
+ $('diagnostics').hidden=false
+ $('pluginsNav').classList.remove('active')
+ nav()
+}
+function plugins(){
+ modal.close()
+ $('diagnostics').hidden=true
+ $('utilities').hidden=false
+ $('pluginsNav').classList.add('active')
+ nav()
+ $('studio').hidden=$('toCatalog').hidden=true
+ $('catalog').hidden=false
+ $('toolsList').innerHTML=tools.map((tool,i)=>`
+  <article class="approval row">
+   <span class="db">${icon('terminal')}</span>
+   <div class="summary"><strong>${esc(tool.name||tool.work.name||'Новый плагин')}</strong>
+    ${tool.work?'<span class="muted"> · Черновик</span>':''}
+    <p>${esc(tool.purpose||tool.work.purpose||'Назначение пока не задано')}</p>
+    ${tool.changes?.length?`<div class="muted">${esc(tool.changes.join(' · '))}</div>`:''}</div>
+   <button class="border" data-tool="${i}">${tool.work?'Продолжить':'Редактировать'}</button>
+  </article>`).join('')
+}
+function fromCommand(id,kind){
+ const field=$(id)
+ if(!field.value.trim())return field.focus()
+ field.setCustomValidity('')
+ field.oninput=()=>field.setCustomValidity('')
+ if(/(?:password|passwd|token|secret|api[_-]?key|authorization|--user|(?:^|\s)-u\s|mysql\b.*\s-p\S|sshpass\b|:\/\/[^\s/]+@|BEGIN .*PRIVATE KEY)/i.test(field.value)){
+  field.setCustomValidity('Уберите учётные данные из команды перед созданием плагина.')
+  return field.reportValidity()
+ }
+ editTool({context:field.value,kind,work:{name:'Проверка '+kind,purpose:kind==='SQL'?'Получить выборку после согласования запроса.':'Показать вывод команды и код завершения.',changes:[]}})
+}
+function editTool(tool){
+ plugins()
+ if(!tools.includes(tool))tools.unshift(tool)
+ editing=tool
+ const work=tool.work??={name:tool.name||'',purpose:tool.purpose||'',changes:[...(tool.changes||[])]}
+ $('catalog').hidden=true
+ $('studio').hidden=$('toCatalog').hidden=false
+ $('toolName').value=work.name
+ $('purpose').value=work.purpose
+ $('context').innerHTML=tool.context?`<div class="field">Исходный текст · ${tool.kind}</div><pre>${esc(tool.context)}</pre>`:''
+ $('conversation').innerHTML=assistant('Я помогу описать серверную утилиту. '+(tool.context?'Перенёс текст из согласования. ':'')+'Какие данные нужно вернуть?')+(tool.history||'')
+ $('wish').value=work.wish||''
+ $('spec').scrollTop=0
+ updateDraft()
+ $('wish').focus()
+}
+function updateDraft(){
+ $('changes').textContent=editing.work.changes.join(' · ')||'Пока не заданы'
+ $('conversation').scrollTop=$('conversation').scrollHeight
+}
+$('toolName').oninput=e=>editing.work.name=e.target.value
+$('purpose').oninput=e=>editing.work.purpose=e.target.value
+$('wish').oninput=e=>editing.work.wish=e.target.value
+function proposal(text){
+ const code=text.match(/\b[1-5]\d\d\b/)
+ const minutes=text.match(/(\d+)\s*мин/i)
+ const lines=text.match(/(\d+)\s*строк/i)
+ const changes=[]
+ if(code)changes.push('Фильтр HTTP '+code[0])
+ if(minutes)changes.push('Период за последние '+minutes[1]+' мин')
+ if(lines)changes.push('Лимит строк — '+lines[1])
+ if(/json/i.test(text))changes.push('Формат ответа JSON')
+ if(/ошиб/i.test(text)&&!code)changes.push('Только записи с ошибками')
+ if(/диск/i.test(text))changes.push('Точка монтирования, свободное место и процент заполнения')
+ if(/hostname|имя сервера/i.test(text))changes.push('Имя сервера в каждой строке')
+ if(/время|длительн/i.test(text))changes.push('Время выполнения в миллисекундах')
+ return changes.join(' · ')||'Поле отчёта «'+text+'»'
+}
+console.assert(proposal('код 502 за 5 минут')==='Фильтр HTTP 502 · Период за последние 5 мин')
+$('wish').onkeydown=e=>{
+ if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('requestChange').requestSubmit()}
+}
+$('requestChange').onsubmit=e=>{
+ e.preventDefault()
+ const text=$('wish').value.trim()
+ if(!text)return
+ const work=editing.work
+ const change=proposal(text)
+ work.changes.push(change)
+ if(!work.name)work.name=$('toolName').value=/диск/i.test(text)?'Использование диска':text.slice(0,48)
+ if(!work.purpose)work.purpose=$('purpose').value=text
+ const turn=user(text)+assistant('Добавил в черновик пункт <strong>'+esc(change)+'</strong>.')
+ editing.history=(editing.history||'')+turn
+ $('conversation').insertAdjacentHTML('beforeend',turn)
+ work.wish=$('wish').value=''
+ updateDraft()
+}
+$('spec').onsubmit=e=>{
+ e.preventDefault()
+ const {name,purpose,changes}=editing.work
+ if(!name.trim())return $('toolName').focus()
+ if(!purpose.trim())return $('purpose').focus()
+ Object.assign(editing,{name,purpose,changes})
+ delete editing.work
+ plugins()
+}
+
+const actions={
+ close:()=>modal.close(),sidebar:()=>{$('sidebar').hidden=!$('sidebar').hidden},
+ new:()=>create({name:'Новый чат',answer:'Что проверить? Укажите prod-web, stage-web или оба сервера.'}),
+ search,send,review,
+ reject:()=>{demo.status='cancel';render(true)},
+ restore:()=>{demo.status='pending';render(true)},
+ table:()=>viewResult(demo.resultIndex),preview,back:()=>{note=$('note').value;picker()},
+ all:()=>viewResult(demo.resultIndex),
+ results:()=>show('Результаты чата',active.results?.map((r,i)=>`<button class="item border" data-result="${i}">${icon('db')}${r.host} · ${r.mode==='save'?'@result':r.mode==='agent'?'У агента':'Только вам'} <span class="clip">${esc(r.sql)}</span></button>`).join('')||'<p>В этом чате пока нет результатов запросов.</p>'),
+ diff,plugins,returnChat,newPlugin:()=>editTool({}),plugin:()=>fromCommand('sql','SQL')
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button')
+ if(!b){if(innerWidth<=800&&!e.target.closest('aside'))$('sidebar').hidden=true;return}
+ if(b.dataset.index!==undefined)switchTo(sessions[b.dataset.index])
+ else if(b.dataset.tool!==undefined)editTool(tools[b.dataset.tool])
+ else if(b.dataset.result!==undefined)viewResult(+b.dataset.result)
+ else if(b.dataset.copy)copy(b.dataset.copy)
+ else if(b.dataset.action)actions[b.dataset.action]()
+})
+draft.oninput=resize
+draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}}
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!modal.open){e.preventDefault();search()}
+ if(e.key==='Escape'&&!modal.open&&innerWidth<=800)$('sidebar').hidden=true
+})
+if(innerWidth<=800)$('sidebar').hidden=true
+</script>
+<script src="audit.js" data-theme="light"></script>
+</html>
