@@ -10,7 +10,14 @@ RUN test -x /usr/sbin/policy-rc.d \
     && rm -rf /var/lib/apt/lists/* \
     && test "$RUNNER_UID" -gt 0 && test "$RUNNER_GID" -gt 0 \
     && groupadd --gid "$RUNNER_GID" tester \
-    && useradd --uid "$RUNNER_UID" --gid tester --create-home --shell /bin/sh tester
+    && useradd --uid "$RUNNER_UID" --gid tester --create-home --shell /bin/sh tester \
+    && passwd -d tester \
+    && install -d -m 0755 /run/sshd \
+    && install -d -o tester -g tester -m 0755 /etc/nginx /var/log/nginx \
+    && install -m 0600 /dev/null /home/tester/root-only \
+    && printf '%s\n' protected > /home/tester/root-only
+
+COPY tests/environment/sshd_config /etc/ssh/server-debugger-sshd_config
 
 ENV HOME=/home/tester
 USER tester:tester

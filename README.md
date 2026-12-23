@@ -31,6 +31,8 @@ make check-images check-topology
 make check CHECK_COMMAND="node --test tests/contracts/control.test.mjs"
 node scripts/integration.mjs environment
 node scripts/lifecycle.mjs
+node scripts/integration.mjs ready-one ready-two
+node scripts/ssh-parallel.mjs
 ```
 
 Команда `pnpm test:integration environment` запускает тот же контроллер, что и `node scripts/integration.mjs environment`. Без имён контроллер выполняет все зарегистрированные сценарии по одному. Он сверяет локальный движок и образы с данными в `.run/`. После смены движка, версий или lock-файла повторите подготовку.

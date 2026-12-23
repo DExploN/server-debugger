@@ -1,0 +1,14 @@
+Port 2222
+HostKey /home/tester/.ssh/ssh_host_ed25519_key
+PidFile /home/tester/.ssh/sshd.pid
+AuthorizedKeysFile .ssh/authorized_keys
+AllowUsers tester
+PermitRootLogin no
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+DisableForwarding yes
+PermitTunnel no
+PermitUserEnvironment no
+Subsystem sftp internal-sftp

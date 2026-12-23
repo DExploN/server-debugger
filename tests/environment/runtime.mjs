@@ -5,7 +5,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
+import { checkEvidence, installFixtures } from "./observe.mjs";
 import { scenarios } from "./scenarios.mjs";
+import { seed } from "./seed.mjs";
+import { prepareSsh } from "./ssh.mjs";
 
 export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
 const runner = "test-runner";
@@ -41,6 +44,10 @@ export function createRuntime(root, engine, controller, signal) {
     );
   const exec = (scope, service, args, options) =>
     compose(scope, ["exec", "-T", service, ...args], options);
+  const runExec = (scope, service, argv, { input } = {}) => {
+    expect(Object.hasOwn(scope.config.services, service), "SERVICES");
+    return exec(scope, service, argv, { input, signal });
+  };
   const inspect = async (kind, ids) =>
     JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
 
@@ -154,6 +161,7 @@ export function createRuntime(root, engine, controller, signal) {
 
   return {
     ...controller,
+    exec: runExec,
     async prepare(scope, selection) {
       expect(uid > 0 && gid > 0, "PRIVILEGED");
       const prepared = JSON.parse(readWorkspaceInput(".run/images.json"));
@@ -238,7 +246,65 @@ export function createRuntime(root, engine, controller, signal) {
         }
       }
     },
-    async verifyInitial(scope) {
+    async verifyInitial(scope, [scenario]) {
+      const { nodes } = scenarios[scenario];
+      if (nodes) {
+        const servers = ["server-1", "server-2"].slice(0, nodes);
+        const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
+        const run = {
+          nodes,
+          exec: scope.exec,
+          readProtected(service) {
+            expect(servers.includes(service), "SERVICES");
+            return compose(
+              scope,
+              ["exec", "-T", "-u", "0", service, "cat", "/home/tester/root-only"],
+              { signal },
+            );
+          },
+        };
+        const { aliases, configPath } = await prepareSsh(run, nodes);
+        const config = await run.exec(runner, ["cat", configPath]);
+        const configuredAliases = [
+          ...new Set(
+            Array.from(config.matchAll(/^\s*Host[ \t]+([^\r\n#]+)/gim), ([, names]) =>
+              names.trim().split(/\s+/),
+            ).flat(),
+          ),
+        ];
+        expect(
+          isDeepStrictEqual(aliases, expectedAliases) &&
+            isDeepStrictEqual(configuredAliases, expectedAliases),
+          "ALIASES",
+        );
+        const keys = new Set();
+        for (const service of servers) {
+          const output = await run.exec(service, [
+            "cat",
+            "/home/tester/.ssh/ssh_host_ed25519_key.pub",
+          ]);
+          const key = /^ssh-ed25519 ([A-Za-z0-9+/]{68})(?=[ \t\r\n]|$)/.exec(output)?.[1];
+          expect(key && !keys.has(key), "HOST_KEYS");
+          keys.add(key);
+        }
+        const initialProtected = await seed(run, nodes);
+        await installFixtures(run);
+        for (const alias of aliases) {
+          await run.exec(runner, [
+            "/usr/bin/ssh",
+            "-F",
+            configPath,
+            "-T",
+            "-S",
+            "none",
+            "--",
+            alias,
+            "true",
+          ]);
+        }
+        scope.ssh = { run, initialProtected };
+        return;
+      }
       await exec(
         scope,
         runner,
@@ -247,10 +313,12 @@ export function createRuntime(root, engine, controller, signal) {
       );
     },
     async runTests(scope, selection) {
-      const tap = await exec(
+      const [scenario] = selection;
+      const { tests: files } = scenarios[scenario];
+      const environment = scope.ssh ? ["-e", `SD_SSH_READY=${scenario}`] : [];
+      const tap = await compose(
         scope,
-        runner,
-        ["node", "--test", "--test-reporter=tap", ...scenarios[selection[0]]],
+        ["exec", "-T", ...environment, runner, "node", "--test", "--test-reporter=tap", ...files],
         {
           timeout: 60_000,
           signal,
@@ -269,6 +337,11 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope) {
+      if (scope.ssh) {
+        const { run, initialProtected } = scope.ssh;
+        await checkEvidence(run, initialProtected);
+        return;
+      }
       const marker = await exec(scope, runner, ["cat", markerPath], { signal }).catch(() => null);
       expect(marker === "ok", "ASSERT");
       return marker;

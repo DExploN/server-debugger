@@ -74,13 +74,16 @@ prepare-integration:
 	snapshot="$$cli_home/input"; \
 	if test -e $(IMAGE_STATE) || test -L $(IMAGE_STATE); then stage "$$snapshot" $(IMAGE_STATE); fi; \
 	stage "$$snapshot" $(LOCKFILE) $(IMAGE_PINS) package.json tests/environment/.dockerignore \
-		tests/environment/integration.Dockerfile tests/environment/server.Dockerfile tests/environment/runner.Dockerfile; \
+		tests/environment/integration.Dockerfile tests/environment/server.Dockerfile tests/environment/runner.Dockerfile \
+		tests/environment/sshd_config; \
 	env -u TAR_OPTIONS tar -C "$$snapshot" -cf "$$cli_home/context.tar" --transform='s|^tests/environment/\.dockerignore$$|.dockerignore|' \
 		package.json $(LOCKFILE) tests/environment/.dockerignore tests/environment/integration.Dockerfile; \
 	$(docker_cli) build --builder default $(build_user) -f tests/environment/integration.Dockerfile \
 		--tag $(INTEGRATION_IMAGE) - < "$$cli_home/context.tar"; \
-	$(docker_cli) build --builder default $(build_user) \
-		--tag $(SSH_IMAGE) - < "$$snapshot/tests/environment/server.Dockerfile"; \
+	env -u TAR_OPTIONS tar -C "$$snapshot" -cf "$$cli_home/server.tar" \
+		tests/environment/server.Dockerfile tests/environment/sshd_config; \
+	$(docker_cli) build --builder default $(build_user) -f tests/environment/server.Dockerfile \
+		--tag $(SSH_IMAGE) - < "$$cli_home/server.tar"; \
 	$(build_topology); \
 	$(image_state); \
 	ssh=$$($(docker_cli) $(offline_run) "$$server_id" sh -ec '\

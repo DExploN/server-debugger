@@ -30,7 +30,7 @@ export function createRun({
   signal,
   registerCleanup = () => () => {},
 }) {
-  return async (selection) => {
+  return async (selection, { onReady } = {}) => {
     const report = reportFor(selection);
     let scope;
     let release;
@@ -54,6 +54,7 @@ export function createRun({
       scope.config = resolveCompose
         ? await resolveCompose(selection, scope.runId)
         : await controller.prepare(scope, selection);
+      scope.exec = controller.exec?.bind(controller, scope);
       const workspace = resolveCompose ? root : join(directory, "workspace");
       validateTopology(scope.config, selection, workspace);
       const config = JSON.stringify(scope.config);
@@ -90,6 +91,8 @@ export function createRun({
       }
       report.stage = "compare";
       const marker = await controller.compare(scope, selection);
+      signal?.throwIfAborted();
+      await onReady?.({ runId: scope.runId, exec: scope.exec });
       signal?.throwIfAborted();
       report.completed = completed;
       if (marker !== undefined) report.marker = marker;
@@ -152,13 +155,13 @@ async function withInterrupts(callback) {
   }
 }
 
-async function runWithSignal(selection, signal) {
+async function runWithSignal(selection, signal, options) {
   try {
     signal.throwIfAborted();
     const root = process.cwd();
     const engine = readEngine(root);
     const controller = createRuntime(root, engine, createEngineController(root), signal);
-    return await createRun({ root, engine, controller, signal })(selection);
+    return await createRun({ root, engine, controller, signal })(selection, options);
   } catch (error) {
     return {
       ...reportFor(selection),
@@ -167,8 +170,8 @@ async function runWithSignal(selection, signal) {
   }
 }
 
-export function run(selection) {
-  return withInterrupts((signal) => runWithSignal(selection, signal));
+export function run(selection, { onReady } = {}) {
+  return withInterrupts((signal) => runWithSignal(selection, signal, { onReady }));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
