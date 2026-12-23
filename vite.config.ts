@@ -34,34 +34,45 @@ function buildGraph(): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  if (mode !== "main" && mode !== "preload" && mode !== "renderer") {
+  if (mode !== "main" && mode !== "preload" && mode !== "renderer" && mode !== "desktop-test") {
     throw new Error("Use pnpm build to build main, preload and renderer.");
   }
 
   const renderer = mode === "renderer";
+  const desktopTest = mode === "desktop-test";
   const root = renderer ? resolve(project, "src/renderer") : project;
-  const input = { main: "src/main/bootstrap.ts", preload: "src/preload/index.ts" };
+  const input = {
+    main: "src/main/bootstrap.ts",
+    preload: "src/preload/index.ts",
+    renderer: "index.html",
+    "desktop-test": "tests/fixtures/desktop-main.ts",
+  };
 
   return {
     root,
     base: "./",
+    environments: { client: { keepProcessEnv: !renderer } },
     publicDir: false,
-    plugins: [buildGraph()],
+    plugins: desktopTest ? [] : [buildGraph()],
     oxc: { jsx: { runtime: "automatic" } },
     build: {
-      outDir: resolve(project, process.env.SD_OUT ?? ".", "dist", mode),
-      emptyOutDir: true,
+      outDir: resolve(project, process.env.SD_OUT ?? ".", "dist", desktopTest ? "main" : mode),
+      emptyOutDir: !desktopTest,
       rolldownOptions: {
-        input: resolve(root, renderer ? "index.html" : input[mode]),
+        input: resolve(root, input[mode]),
         external(id) {
           if (id === "electron" && !renderer) return true;
           if (!isBuiltin(id) && id !== "electron" && !id.startsWith("electron/")) return false;
-          if (mode === "main" && isBuiltin(id)) return true;
+          if ((mode === "main" || desktopTest) && isBuiltin(id)) return true;
           throw new Error(`Invalid ${mode} dependency: ${id}`);
         },
         output: renderer
           ? {}
-          : { format: "cjs", entryFileNames: "index.cjs", codeSplitting: false },
+          : {
+              format: "cjs",
+              entryFileNames: desktopTest ? "desktop-main.cjs" : "index.cjs",
+              codeSplitting: false,
+            },
       },
     },
   };

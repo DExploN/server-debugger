@@ -6,9 +6,10 @@
   "main": "dist/main/index.cjs",
   "scripts": {
     "build": "vite build --mode main && vite build --mode preload && vite build --mode renderer",
+    "start:isolated": "node scripts/start-isolated.mjs",
     "test:unit": "vitest run --project unit",
     "test:ui": "vitest run --project ui",
-    "test:e2e": "playwright test",
+    "test:e2e": "vite build --mode desktop-test && playwright test",
     "test:contracts": "sh -ec 'set -- tests/contracts/*.test.mjs; test -f \"$1\"; node --test \"$@\"'",
     "check": "pnpm check:types && pnpm check:lint && pnpm check:format && node scripts/check-imports.mjs && node --test tests/contracts/build.test.mjs",
     "check:types": "tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.host.json && tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.preload.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.tests.json",

@@ -1,0 +1,320 @@
+import { randomUUID } from "node:crypto";
+import { ipcMain } from "electron";
+import type {
+  Event,
+  IpcMainInvokeEvent,
+  WebContents,
+  WebContentsDidStartNavigationEventParams,
+  WebFrameMain,
+} from "electron";
+import {
+  hasFields,
+  isSessionIdentifier,
+  isSessionView,
+  sessionChannels,
+  sessionVersion,
+} from "../contracts/session";
+import type { SessionView } from "../contracts/session";
+
+interface Services {
+  webContents: WebContents;
+  readSession(this: void): SessionView | Promise<SessionView>;
+  onSessionChange(this: void, callback: () => void): () => void;
+}
+
+interface Binding {
+  frame: WebFrameMain;
+  attemptId: string;
+  pageToken: string;
+  confirmed: boolean;
+}
+
+interface Subscription {
+  release?: () => void;
+}
+
+const ideUrl = "app://ide/index.html";
+const denied = { ok: false, code: "DENIED" } as const;
+const accepted = { ok: true } as const;
+
+function isIdeUrl(url: string) {
+  return url === ideUrl || url.startsWith(ideUrl + "#");
+}
+
+export function registerIpc({ webContents, readSession, onSessionChange }: Services): () => void {
+  let disposed = false;
+  let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
+  let routeRevoked = false;
+  let binding: Binding | undefined;
+  let subscription: Subscription | undefined;
+
+  function isCurrentFrame(frame: WebFrameMain | null | undefined): frame is WebFrameMain {
+    return (
+      !disposed &&
+      !webContents.isDestroyed() &&
+      !!frame &&
+      !frame.isDestroyed() &&
+      !frame.detached &&
+      frame === webContents.mainFrame &&
+      frame.parent === null
+    );
+  }
+
+  function trustedFrame(frame: WebFrameMain | null | undefined): frame is WebFrameMain {
+    return isCurrentFrame(frame) && isIdeUrl(frame.url) && webContents.getURL() === frame.url;
+  }
+
+  function unsubscribe() {
+    const previous = subscription;
+    subscription = undefined;
+    previous?.release?.();
+  }
+
+  function revoke() {
+    binding = undefined;
+    unsubscribe();
+  }
+
+  function onNavigationStart(details: Event<WebContentsDidStartNavigationEventParams>) {
+    if (!details.isMainFrame) return;
+    if (details.isSameDocument) {
+      if (!isIdeUrl(details.url)) {
+        routeRevoked = true;
+        revoke();
+      }
+      return;
+    }
+
+    const frame = webContents.mainFrame;
+    // Overlapping starts cannot be matched to an abort by URL and frame alone.
+    if (navigation === undefined) {
+      navigation =
+        trustedFrame(frame) || (routeRevoked && isCurrentFrame(frame))
+          ? { frame, url: details.url }
+          : null;
+    } else if (navigation) {
+      navigation = { frame: navigation.frame };
+    }
+    revoke();
+  }
+
+  function onNavigationCommit(
+    _event: Event,
+    url: string,
+    _status: number,
+    _statusText: string,
+    isMainFrame: boolean,
+  ) {
+    if (!isMainFrame) return;
+    navigation = isIdeUrl(url) ? undefined : null;
+    routeRevoked = false;
+    revoke();
+  }
+
+  function requestRebind(frame: WebFrameMain) {
+    routeRevoked = false;
+    frame.send(sessionChannels.rebind, { version: sessionVersion });
+  }
+
+  function rebindRemainingDocument() {
+    if (!navigation || !isCurrentFrame(navigation.frame)) return;
+    const { frame } = navigation;
+    navigation = undefined;
+    if (trustedFrame(frame)) requestRebind(frame);
+  }
+
+  function onInPageNavigation(_event: Event, url: string, isMainFrame: boolean) {
+    if (!isMainFrame) return;
+    if (!isIdeUrl(url)) {
+      routeRevoked = true;
+      revoke();
+      return;
+    }
+    const frame = webContents.mainFrame;
+    if (navigation === undefined && routeRevoked && trustedFrame(frame) && frame.url === url) {
+      requestRebind(frame);
+    }
+  }
+
+  function onProvisionalFailure(
+    _event: Event,
+    errorCode: number,
+    _description: string,
+    url: string,
+    isMainFrame: boolean,
+    processId: number,
+    routingId: number,
+  ) {
+    if (
+      isMainFrame &&
+      errorCode === -3 &&
+      navigation?.url === url &&
+      trustedFrame(navigation.frame) &&
+      navigation.frame.processId === processId &&
+      navigation.frame.routingId === routingId
+    ) {
+      rebindRemainingDocument();
+    }
+  }
+
+  function onStopLoading() {
+    // Electron can stop a navigation before commit without emitting a provisional failure.
+    if (navigation && !webContents.isLoadingMainFrame()) rebindRemainingDocument();
+  }
+
+  function onNavigationPolicy(event: Event<{ isMainFrame: boolean }>) {
+    const pending = navigation;
+    if (!event.isMainFrame || pending?.url === undefined) return;
+    queueMicrotask(() => {
+      if (navigation === pending && event.defaultPrevented) rebindRemainingDocument();
+    });
+  }
+
+  function onRendererGone() {
+    navigation = null;
+    routeRevoked = false;
+    revoke();
+  }
+
+  function authorize(grant: Binding, frame: WebFrameMain) {
+    return (
+      navigation === undefined && binding === grant && grant.frame === frame && trustedFrame(frame)
+    );
+  }
+
+  const handlers = {
+    [sessionChannels.bind](frame: WebFrameMain, value: unknown) {
+      if (
+        !hasFields(value, "version", "attemptId") ||
+        value.version !== sessionVersion ||
+        !isSessionIdentifier(value.attemptId)
+      ) {
+        return denied;
+      }
+      revoke();
+      if (navigation !== undefined || !trustedFrame(frame)) return denied;
+      const pageToken = randomUUID();
+      binding = { frame, attemptId: value.attemptId, pageToken, confirmed: false };
+      return { ok: true, pageToken } as const;
+    },
+    [sessionChannels.confirm](frame: WebFrameMain, value: unknown) {
+      if (
+        !hasFields(value, "version", "attemptId", "pageToken") ||
+        value.version !== sessionVersion ||
+        !binding ||
+        binding.confirmed ||
+        !authorize(binding, frame) ||
+        value.attemptId !== binding.attemptId ||
+        value.pageToken !== binding.pageToken
+      ) {
+        return denied;
+      }
+      binding.confirmed = true;
+      return accepted;
+    },
+    [sessionChannels.snapshot]: withBinding(async (frame, grant) => {
+      try {
+        const value = await readSession();
+        if (!authorize(grant, frame) || !isSessionView(value)) return denied;
+        return {
+          ok: true,
+          value: { sessionId: value.sessionId, revision: value.revision, chats: [] },
+        } as const;
+      } catch {
+        if (!authorize(grant, frame)) return denied;
+        throw new Error("Unable to read the session");
+      }
+    }),
+    [sessionChannels.subscribe]: withBinding((frame, grant) => {
+      if (subscription) return accepted;
+      const current: Subscription = {};
+      subscription = current;
+      try {
+        const release = onSessionChange(() => {
+          if (subscription === current && authorize(grant, frame)) {
+            frame.send(sessionChannels.change, {
+              version: sessionVersion,
+              pageToken: grant.pageToken,
+            });
+          }
+        });
+        if (subscription === current) current.release = release;
+        else release();
+      } catch (error) {
+        if (subscription === current) subscription = undefined;
+        throw error;
+      }
+      return authorize(grant, frame) ? accepted : denied;
+    }),
+    [sessionChannels.unsubscribe]: withBinding(() => {
+      unsubscribe();
+      return accepted;
+    }),
+  };
+
+  function withBinding<T>(run: (frame: WebFrameMain, grant: Binding) => T) {
+    return (frame: WebFrameMain, value: unknown) => {
+      if (
+        !hasFields(value, "version", "pageToken") ||
+        value.version !== sessionVersion ||
+        !binding?.confirmed ||
+        !authorize(binding, frame) ||
+        value.pageToken !== binding.pageToken
+      ) {
+        return denied;
+      }
+      return run(frame, binding);
+    };
+  }
+
+  const registered: string[] = [];
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    navigation = undefined;
+    for (const channel of registered) ipcMain.removeHandler(channel);
+    webContents.off("did-start-navigation", onNavigationStart);
+    webContents.off("did-frame-navigate", onNavigationCommit);
+    webContents.off("did-navigate-in-page", onInPageNavigation);
+    webContents.off("did-fail-provisional-load", onProvisionalFailure);
+    webContents.off("did-stop-loading", onStopLoading);
+    webContents.off("will-frame-navigate", onNavigationPolicy);
+    webContents.off("will-navigate", onNavigationPolicy);
+    webContents.off("will-redirect", onNavigationPolicy);
+    webContents.off("render-process-gone", onRendererGone);
+    webContents.off("destroyed", dispose);
+    revoke();
+  }
+
+  try {
+    for (const [channel, handle] of Object.entries(handlers)) {
+      ipcMain.handle(channel, (event: IpcMainInvokeEvent, value: unknown, ...extra: unknown[]) => {
+        if (event.sender !== webContents || navigation !== undefined || extra.length !== 0) {
+          return denied;
+        }
+        const frame = event.senderFrame;
+        if (!trustedFrame(frame)) return denied;
+        try {
+          return handle(frame, value);
+        } catch {
+          throw new Error("Unable to handle the session request");
+        }
+      });
+      registered.push(channel);
+    }
+    webContents.on("did-start-navigation", onNavigationStart);
+    webContents.on("did-frame-navigate", onNavigationCommit);
+    webContents.on("did-navigate-in-page", onInPageNavigation);
+    webContents.on("did-fail-provisional-load", onProvisionalFailure);
+    webContents.on("did-stop-loading", onStopLoading);
+    webContents.on("will-frame-navigate", onNavigationPolicy);
+    webContents.on("will-navigate", onNavigationPolicy);
+    webContents.on("will-redirect", onNavigationPolicy);
+    webContents.on("render-process-gone", onRendererGone);
+    webContents.once("destroyed", dispose);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return dispose;
+}

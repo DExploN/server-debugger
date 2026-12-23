@@ -1,0 +1,252 @@
+import { EventEmitter } from "node:events";
+import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { registerIpc } from "../../src/main/ipc";
+
+type Handler = (event: IpcMainInvokeEvent, payload: unknown) => unknown;
+
+const handlers = vi.hoisted(() => new Map<string, Handler>());
+
+vi.mock("electron", () => ({
+  ipcMain: {
+    handle(channel: string, handler: Handler) {
+      if (handlers.has(channel)) throw new Error(`Duplicate IPC handler for ${channel}`);
+      handlers.set(channel, handler);
+    },
+    removeHandler(channel: string) {
+      handlers.delete(channel);
+    },
+  },
+}));
+
+const url = "app://ide/index.html";
+const version = 1;
+const view = { sessionId: "test-session", revision: 0, chats: [] };
+const denied = { ok: false, code: "DENIED" };
+const accepted = { ok: true };
+const snapshot = { ok: true, value: view };
+
+function frame(routingId: number, parent: object | null = null) {
+  return {
+    url,
+    routingId,
+    parent,
+    processId: 10,
+    detached: false,
+    isDestroyed: () => false,
+    send: vi.fn(),
+  };
+}
+
+function setup() {
+  let destroyed = false;
+  const contents = Object.assign(new EventEmitter(), {
+    id: 1,
+    mainFrame: frame(20),
+    getURL: () => url,
+    isDestroyed: () => destroyed,
+  });
+  const changes = new EventEmitter();
+  const services = {
+    webContents: contents as unknown as WebContents,
+    readSession: vi.fn(async () => view),
+    onSessionChange(callback: () => void) {
+      changes.on("change", callback);
+      return () => {
+        changes.off("change", callback);
+      };
+    },
+  };
+  const dispose = registerIpc(services);
+  onTestFinished(() => {
+    dispose();
+    expect(handlers.size).toBe(0);
+    expect(contents.eventNames()).toEqual([]);
+    expect(changes.listenerCount("change")).toBe(0);
+  });
+
+  function invoke(port: string, payload: object, senderFrame = contents.mainFrame) {
+    const channel = `session:${port}:v1`;
+    const handler = handlers.get(channel);
+    if (!handler) throw new Error(`No IPC handler registered for ${channel}`);
+    // Capture the sender frame at dispatch, even if the main frame changes before the reply.
+    const event = { sender: contents, senderFrame } as unknown as IpcMainInvokeEvent;
+    return Promise.resolve(handler(event, { version, ...payload }));
+  }
+
+  async function offer(attemptId: string) {
+    const reply = (await invoke("bind", { attemptId })) as { pageToken: string };
+    expect(reply).toMatchObject({ ok: true, pageToken: expect.any(String) });
+    return { attemptId, pageToken: reply.pageToken };
+  }
+
+  async function bind(attemptId: string) {
+    const pending = await offer(attemptId);
+    expect(await invoke("confirm", pending)).toEqual(accepted);
+    return { pageToken: pending.pageToken };
+  }
+
+  function startNavigation() {
+    const { processId, routingId } = contents.mainFrame;
+    contents.emit(
+      "did-start-navigation",
+      {
+        url,
+        isMainFrame: true,
+        isSameDocument: false,
+        frameProcessId: processId,
+        frameRoutingId: routingId,
+        frame: contents.mainFrame,
+      },
+      url,
+      false,
+      true,
+      processId,
+      routingId,
+    );
+  }
+
+  function cancelNavigation() {
+    const { processId, routingId } = contents.mainFrame;
+    contents.emit(
+      "did-fail-provisional-load",
+      {},
+      -3,
+      "ERR_ABORTED",
+      url,
+      true,
+      processId,
+      routingId,
+    );
+  }
+
+  function commitNavigation() {
+    const nextFrame = frame(contents.mainFrame.routingId + 1);
+    contents.mainFrame = nextFrame;
+    contents.emit(
+      "did-frame-navigate",
+      {},
+      url,
+      -1,
+      "",
+      true,
+      nextFrame.processId,
+      nextFrame.routingId,
+    );
+    contents.emit("did-navigate", {}, url, -1, "");
+    contents.emit("dom-ready");
+  }
+
+  function destroy() {
+    destroyed = true;
+    contents.emit("destroyed");
+  }
+
+  return {
+    invoke,
+    offer,
+    bind,
+    contents,
+    changes,
+    readSession: services.readSession,
+    startNavigation,
+    cancelNavigation,
+    commitNavigation,
+    destroy,
+  };
+}
+
+test("reject stale document", async () => {
+  const { bind, invoke, contents, startNavigation, cancelNavigation, readSession } = setup();
+  const original = await bind("original-preload");
+  expect(await invoke("snapshot", original)).toEqual(snapshot);
+
+  const child = frame(30, contents.mainFrame);
+  expect(await invoke("snapshot", original, child)).toEqual(denied);
+
+  startNavigation();
+  expect(await invoke("snapshot", original)).toEqual(denied);
+  expect(await invoke("bind", { attemptId: "while-navigating" })).toEqual(denied);
+  cancelNavigation();
+
+  expect(await invoke("snapshot", original)).toEqual(denied);
+  expect(readSession).toHaveBeenCalledTimes(1);
+  const fresh = await bind("rebind-after-cancel");
+  expect(fresh.pageToken).not.toBe(original.pageToken);
+  expect(await invoke("snapshot", original)).toEqual(denied);
+  expect(await invoke("snapshot", fresh)).toEqual(snapshot);
+  expect(readSession).toHaveBeenCalledTimes(2);
+});
+
+test("reject a late confirmation after a same-URL reload", async () => {
+  const { offer, invoke, contents, startNavigation, commitNavigation, readSession } = setup();
+  const oldFrame = contents.mainFrame;
+  const old = await offer("old-preload");
+  expect(await invoke("snapshot", { pageToken: old.pageToken })).toEqual(denied);
+
+  startNavigation();
+  commitNavigation();
+  expect(await invoke("confirm", old, oldFrame)).toEqual(denied);
+  expect(await invoke("confirm", old)).toEqual(denied);
+
+  const fresh = await offer("fresh-preload");
+  expect(await invoke("confirm", old)).toEqual(denied);
+  expect(await invoke("confirm", { ...fresh, attemptId: old.attemptId })).toEqual(denied);
+  expect(await invoke("snapshot", { pageToken: fresh.pageToken })).toEqual(denied);
+  expect(readSession).not.toHaveBeenCalled();
+
+  expect(await invoke("confirm", fresh)).toEqual(accepted);
+  expect(await invoke("snapshot", { pageToken: fresh.pageToken })).toEqual(snapshot);
+});
+
+test("withhold a pending snapshot reply after the same URL gets a fresh binding", async () => {
+  const { bind, invoke, readSession, startNavigation, commitNavigation } = setup();
+  const old = await bind("old-preload");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<typeof view>();
+  readSession.mockImplementationOnce(() => {
+    entered.resolve();
+    return release.promise;
+  });
+
+  const pending = invoke("snapshot", old);
+  try {
+    await entered.promise;
+    startNavigation();
+    commitNavigation();
+    const fresh = await bind("fresh-preload");
+    expect(await invoke("snapshot", fresh)).toEqual(snapshot);
+  } finally {
+    release.resolve(view);
+  }
+  expect(await pending).toEqual(denied);
+});
+
+test("unsubscribe explicitly and revoke subscriptions on navigation and destruction", async () => {
+  const { bind, invoke, changes, contents, startNavigation, cancelNavigation, destroy } = setup();
+  const old = await bind("old-preload");
+  const target = contents.mainFrame;
+  expect(await invoke("subscribe", old)).toEqual(accepted);
+  expect(changes.listenerCount("change")).toBe(1);
+  changes.emit("change");
+  expect(target.send).toHaveBeenCalledOnce();
+
+  expect(await invoke("unsubscribe", old)).toEqual(accepted);
+  expect(changes.listenerCount("change")).toBe(0);
+  expect(await invoke("subscribe", old)).toEqual(accepted);
+  expect(changes.listenerCount("change")).toBe(1);
+
+  startNavigation();
+  expect(changes.listenerCount("change")).toBe(0);
+  changes.emit("change");
+  expect(target.send).toHaveBeenCalledOnce();
+
+  cancelNavigation();
+  const fresh = await bind("fresh-preload");
+  expect(await invoke("subscribe", old)).toEqual(denied);
+  expect(await invoke("subscribe", fresh)).toEqual(accepted);
+  expect(changes.listenerCount("change")).toBe(1);
+  destroy();
+  expect(changes.listenerCount("change")).toBe(0);
+  expect(contents.eventNames()).toEqual([]);
+});

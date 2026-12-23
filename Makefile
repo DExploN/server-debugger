@@ -1,9 +1,10 @@
 .DEFAULT_GOAL := check
-.PHONY: prepare check
+.PHONY: prepare prepare-desktop check check-desktop
 
 RUNNER_UID := $(shell id -u)
 RUNNER_GID := $(shell id -g)
 RUNNER_IMAGE := server-debugger-runner:$(RUNNER_UID)-$(RUNNER_GID)
+DESKTOP_IMAGE := server-debugger-desktop:$(RUNNER_UID)-$(RUNNER_GID)
 PNPM_CACHE := server-debugger-pnpm-10.24.0-$(RUNNER_UID)-$(RUNNER_GID)
 LOCKFILE := pnpm-lock.yaml
 CHECK_INPUTS := src scripts tests package.json $(LOCKFILE) \
@@ -28,8 +29,17 @@ prepare:
 	$(local_docker) run --rm --pull=never $(store_mount) $(call bind_ro,$(LOCKFILE)) \
 		$(RUNNER_IMAGE) pnpm fetch --ignore-scripts --store-dir=/home/node/tmp
 
+prepare-desktop: prepare
+	$(local_docker) build --builder default --build-arg RUNNER_IMAGE=$(RUNNER_IMAGE) \
+		--tag $(DESKTOP_IMAGE) - < tests/environment/desktop.Dockerfile
+
+check-desktop: export CHECK_COMMAND = pnpm build && pnpm test:e2e
+check-desktop:
+	$(MAKE) check RUNNER_IMAGE=$(DESKTOP_IMAGE) CHECK_PREFIX='xvfb-run -a env SD_E2E_CONTAINER=1'
+
+# Xvfb signals readiness to xvfb-run, which must run below PID 1.
 check:
-	$(local_docker) run --rm --pull=never --network=none $(store_mount) --env CHECK_COMMAND \
+	$(local_docker) run --rm --pull=never --network=none $(if $(CHECK_PREFIX),--init) $(store_mount) --env CHECK_COMMAND \
 		$(foreach input,$(CHECK_INPUTS),$(call bind_ro,$(input))) \
 		--tmpfs /workspace/node_modules:$(tmpfs_options) --tmpfs /home/node/out:$(tmpfs_options) \
-		$(RUNNER_IMAGE) sh -ec 'pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/home/node/tmp && exec sh -ec "$$CHECK_COMMAND"'
+		$(RUNNER_IMAGE) sh -ec 'pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/home/node/tmp && exec $(if $(CHECK_PREFIX),$(CHECK_PREFIX) )sh -ec "$$CHECK_COMMAND"'
