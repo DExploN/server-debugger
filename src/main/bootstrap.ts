@@ -9,6 +9,7 @@ import { parseManifest } from "../contracts/plugin";
 import type { TargetRegistryReason } from "../contracts/session";
 import { isHostnameTemplate } from "../domain/action";
 import { openAudit } from "../host/audit/jsonl";
+import { createCodexHost } from "../host/codex/runtime";
 import { readPluginManifest } from "../host/plugins/read";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
@@ -118,6 +119,7 @@ async function startDesktop() {
   });
   const services = {
     session,
+    codex: createCodexHost(app.getPath("userData")),
     catalog,
     ssh: profile && createSshCommands({ profile, sshPath, session, catalog, facts }),
     files:
@@ -157,9 +159,11 @@ async function startDesktop() {
   } catch (error) {
     if (!win.isDestroyed()) win.destroy();
     await closed?.catch(() => {});
+    await services.codex.close().catch(() => {});
     throw error;
   }
   await closed.catch(() => {});
+  await services.codex.close();
   app.quit();
 }
 

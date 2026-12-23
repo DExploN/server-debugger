@@ -1,0 +1,34 @@
+#!/bin/sh
+# Run from make check with the isolated QEMU probe image.
+set -eu
+test "$(id -u):$(id -g)" = 1000:1000
+work=$(mktemp -d "$SD_OUT/codex-qemu-XXXXXX")
+guest="$work/root"
+mkdir -p "$guest/bin" "$guest/dev" "$guest/proc" "$guest/etc" "$guest/tmp" "$guest/workspace"
+cp /bin/busybox "$guest/bin/busybox"
+ln -s busybox "$guest/bin/sh"
+mkdir -p "$guest/usr/bin"
+ln -s /bin/busybox "$guest/usr/bin/sh"
+for path in /usr/local/bin/node /usr/bin/bwrap /usr/lib/server-debugger/codex; do
+  mkdir -p "$guest$(dirname "$path")"
+  cp "$path" "$guest$path"
+done
+ldd /usr/local/bin/node | awk '/=> \/|^[[:space:]]*\/.*ld-linux/ {
+  for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i;break}
+}' | while IFS= read -r path; do
+  mkdir -p "$guest$(dirname "$path")"
+  cp -L "$path" "$guest$path"
+done
+pnpm exec tsc --target ES2024 --module NodeNext --lib ES2024 --types node --strict \
+  --rootDir . --outDir "$guest/workspace" tests/fixtures/codex/qemu.ts
+printf '{"type":"module"}\n' > "$guest/workspace/package.json"
+printf 'root:x:0:0:root:/:/bin/sh\nnode:x:1000:1000:Node:/home/node:/bin/sh\n' > "$guest/etc/passwd"
+printf 'root:x:0:\nnode:x:1000:\n' > "$guest/etc/group"
+cp tests/environment/codex-qemu-init.sh "$guest/init"
+chmod 755 "$guest/init"
+(cd "$guest" && find . -print0 | cpio --null --create --format=newc --owner=0:0 --quiet) | gzip -1 > "$work/guest.cpio.gz"
+timeout 120 qemu-system-x86_64 -machine pc,accel=tcg -cpu max -m 1024 -smp 2 \
+  -no-user-config -nodefaults -nic none -display none -serial stdio -no-reboot \
+  -kernel /vmlinuz -initrd "$work/guest.cpio.gz" \
+  -append 'console=ttyS0 quiet panic=1 rootfstype=ramfs init=/init' 2>&1 | tee "$work/guest.log"
+tr -d '\r' < "$work/guest.log" | grep -Fx 'T30_GUEST_RESULT=0'

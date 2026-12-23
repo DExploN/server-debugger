@@ -1,0 +1,397 @@
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
+import type { AgentContext, AgentMode, PreparedCodex } from "./process.js";
+import { decodeResult } from "./protocol.js";
+import type { ClientRequest, RpcReply } from "./protocol.js";
+
+export type { AgentContext, AgentMode } from "./process.js";
+
+type ErrorCode =
+  | "ISOLATION_UNVERIFIED"
+  | "AUTH_REQUIRED"
+  | "AUTH_UNVERIFIED"
+  | "POLICY_UNVERIFIED"
+  | "DENIED"
+  | "TURN_FAILED";
+
+const messages: Record<ErrorCode, string> = {
+  ISOLATION_UNVERIFIED: "Codex operating system isolation could not be confirmed",
+  AUTH_REQUIRED: "Sign in with a ChatGPT subscription in the private Codex profile",
+  AUTH_UNVERIFIED: "Codex subscription status could not be verified",
+  POLICY_UNVERIFIED: "Codex diagnostic policy could not be verified",
+  DENIED: "This operation is unavailable in the current Codex session",
+  TURN_FAILED: "The Codex turn could not be started",
+};
+
+export class CodexError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    readonly cleanupFailed = false,
+  ) {
+    super(messages[code]);
+  }
+}
+
+export type AgentPort = Readonly<{
+  closed: Promise<void>;
+  resume(threadId: string): Promise<never>;
+  close(): Promise<void>;
+}>;
+
+export type VerifiedSession = Readonly<{
+  startTurn(text: string): Promise<void>;
+}>;
+
+const states = new WeakMap<
+  AgentPort,
+  {
+    mode: AgentMode;
+    verify(): Promise<VerifiedSession>;
+  }
+>();
+
+const tool = {
+  type: "function",
+  name: "describe_tool",
+  description: "Describe a fixture tool",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  deferLoading: false,
+} as const;
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new CodexError("POLICY_UNVERIFIED");
+  }
+  return value as Record<string, unknown>;
+}
+
+function same(actual: unknown, expected: unknown) {
+  if (!isDeepStrictEqual(actual, expected)) throw new CodexError("POLICY_UNVERIFIED");
+}
+
+const profileKeys = [
+  ...Object.keys(diagnosticSettings).filter((key) => key !== "features"),
+  ...Object.keys(diagnosticSettings.features).map((key) => "features." + key),
+];
+
+// None of these optional fields may introduce values in the diagnostic profile.
+const unsetKeys = new Set(
+  `
+model review_model model_context_window model_auto_compact_token_limit model_auto_compact_token_limit_scope
+model_provider approvals_reviewer sandbox_workspace_write forced_chatgpt_workspace_id forced_login_method
+instructions developer_instructions compact_prompt model_reasoning_effort model_reasoning_summary model_verbosity
+service_tier analytics apps browser_use computer_use desktop personality mcp_enterprise_managed_auth notify
+auto_review plan_mode_reasoning_effort experimental_realtime_ws_backend_prompt allow_symlinked_codex_home
+tool_output_token_limit mcp_oauth_callback_port thread_unload_delay_secs otel daybreak audio js_repl_node_path
+realtime check_for_update_on_startup feedback experimental_realtime_start_instructions
+experimental_realtime_ws_startup_context experimental_use_unified_exec_tool openai_base_url
+experimental_realtime_ws_model mcp_oauth_callback_url orchestrator experimental_realtime_webrtc_call_base_url
+code_mode show_raw_agent_reasoning mcp_optional_startup_grace_ms suppress_unstable_features_warning
+ghost_snapshot rollout_trace notice default_permissions hooks model_instructions_file js_repl_node_module_dirs
+apps_mcp_product_sku responses responses_api_metadata skills experimental_thread_store_endpoint
+experimental_thread_store experimental_realtime_ws_base_url permissions experimental_compact_prompt_file profile
+oss_provider log_dir disable_paste_burst model_catalog_json tui cloud goals windows projects agents memories
+sqlite_home tool_suggest model_post_turn_compact_threshold_percent tools
+`
+    .trim()
+    .split(/\s+/),
+);
+
+const configDefaults: Record<string, unknown> = {
+  hide_agent_reasoning: false,
+  mcp_servers: {},
+  background_terminal_max_timeout: 300000,
+  include_apps_instructions: true,
+  project_doc_max_bytes: 32768,
+  project_doc_fallback_filenames: [],
+  history: { persistence: "save-all", max_bytes: null },
+  marketplaces: {},
+  project_root_markers: [".git"],
+  plugins: {},
+  model_providers: {},
+  profiles: {},
+  include_collaboration_mode_instructions: true,
+  cli_auth_credentials_store: "file",
+  mcp_oauth_credentials_store: "auto",
+  include_environment_context_time: true,
+  file_opener: "vscode",
+  include_permissions_instructions: true,
+  include_environment_context: true,
+  chatgpt_base_url: "https://chatgpt.com/backend-api/",
+  shell_environment_policy: {
+    inherit: null,
+    ignore_default_excludes: null,
+    exclude: null,
+    set: null,
+    include_only: null,
+    filters: null,
+    experimental_use_profile: null,
+  },
+};
+
+const featureDefaults: Record<string, unknown> = {
+  network_proxy: null,
+  api_key_cyber_access_programs: true,
+  api_key_model_discovery: true,
+  auth_elicitation: true,
+  background_paginated_rollout_migration: false,
+  codex_apps_mcp_2026_07_28: false,
+  daybreak_program_propagation: false,
+  mcp_2026_07_28: false,
+  mcp_connection_sharing: true,
+  mcp_lazy_stdio_startup: true,
+  mcp_shared_repl_cwd: true,
+  memories: false,
+  mentions_v2: true,
+  realtime_frames_local: false,
+  remote_control: false,
+  chatgpt_account_switching: false,
+  tool_suggest: true,
+  windows_sandbox_service: false,
+};
+
+function checkConfiguration(value: Record<string, unknown>, codexHome: string) {
+  const { config, origins, layers } = value;
+  same(Object.keys(value).sort(), ["config", "layers", "origins"]);
+  if (!Array.isArray(layers) || layers.length !== 2) throw new CodexError("POLICY_UNVERIFIED");
+  const [user, system] = layers.map(record);
+  if (!user || !system) throw new CodexError("POLICY_UNVERIFIED");
+  same(user.name, { type: "user", file: join(codexHome, "config.toml"), profile: null });
+  same(user.config, diagnosticSettings);
+  same(system.name, { type: "system", file: "/etc/codex/config.toml" });
+  same(system.config, {});
+  for (const layer of [user, system]) {
+    same(Object.keys(layer).sort(), ["config", "name", "version"]);
+    if (typeof layer.version !== "string" || !layer.version)
+      throw new CodexError("POLICY_UNVERIFIED");
+  }
+  const origin = { name: user.name, version: user.version };
+  same(origins, Object.fromEntries(profileKeys.map((key) => [key, origin])));
+
+  const effective = record(config);
+  same(effective.mcp_servers, {});
+  same(effective.plugins, {});
+  const { features, ...required } = diagnosticSettings;
+  for (const [key, expected] of Object.entries(required)) same(effective[key], expected);
+  const allowed: Record<string, unknown> = { ...configDefaults, ...required };
+  for (const [key, value] of Object.entries(effective)) {
+    if (key !== "features") same(value, unsetKeys.has(key) ? null : allowed[key]);
+  }
+  const activeFeatures = record(effective.features);
+  for (const [key, expected] of Object.entries(features)) same(activeFeatures[key], expected);
+  const allowedFeatures: Record<string, unknown> = { ...featureDefaults, ...features };
+  for (const [key, value] of Object.entries(activeFeatures)) same(value, allowedFeatures[key]);
+}
+
+export async function openAgent(mode: AgentMode, context: AgentContext): Promise<AgentPort> {
+  let prepared: PreparedCodex | undefined;
+  try {
+    prepared = await context.prepare(mode);
+  } catch (error) {
+    throw new CodexError("ISOLATION_UNVERIFIED", error instanceof CodexPreparationCleanupError);
+  }
+  if (!prepared) throw new CodexError("ISOLATION_UNVERIFIED");
+  const { cwd, codexHome } = prepared;
+  let connection: ReturnType<PreparedCodex["start"]>;
+  try {
+    connection = prepared.start();
+  } catch {
+    const cleanupFailed = await Promise.resolve()
+      .then(() => prepared.close())
+      .then(
+        () => false,
+        () => true,
+      );
+    throw new CodexError("ISOLATION_UNVERIFIED", cleanupFailed);
+  }
+
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  let nextId = 0;
+  const { transport } = connection;
+  const completion = Promise.withResolvers<void>();
+  completion.promise.catch(() => {});
+  const port: AgentPort = Object.freeze({
+    closed: completion.promise,
+    async resume() {
+      throw new CodexError("DENIED");
+    },
+    close() {
+      closed = true;
+      if (!closing) {
+        closing = Promise.resolve()
+          .then(() => connection.close())
+          .catch(() => {
+            throw new CodexError("ISOLATION_UNVERIFIED");
+          });
+        closing.then(
+          () => completion.resolve(),
+          (error: unknown) => completion.reject(error),
+        );
+      }
+      return closing;
+    },
+  });
+  transport.closed.then(() => port.close()).catch(() => {});
+
+  async function rpc(request: OmitId<ClientRequest>, errorCode: ErrorCode) {
+    if (closed) throw new CodexError("DENIED");
+    try {
+      const frame = { ...request, id: nextId++ } as ClientRequest;
+      const response: RpcReply = await transport.request(frame);
+      if (response.id !== frame.id || !("result" in response)) throw new CodexError(errorCode);
+      return record(decodeResult(frame.method, response.result));
+    } catch {
+      throw new CodexError(errorCode);
+    }
+  }
+
+  async function checkPolicy() {
+    const config = await rpc(
+      { method: "config/read", params: { cwd, includeLayers: true } },
+      "POLICY_UNVERIFIED",
+    );
+    checkConfiguration(config, codexHome);
+    const limits = await rpc(
+      { method: "configRequirements/read", params: {} },
+      "POLICY_UNVERIFIED",
+    );
+    same(limits.requirements, null);
+  }
+
+  // T31 will route authorized calls. For now every server-initiated action is denied.
+  try {
+    transport.onFrame((_epoch, frame) => {
+      if ("id" in frame && "method" in frame) {
+        transport.respond(frame.id, { id: frame.id, error: { code: -32601, message: "Denied" } });
+      }
+    });
+    const hello = await rpc(
+      {
+        method: "initialize",
+        params: {
+          clientInfo: { name: "server_debugger", title: null, version: "0" },
+          capabilities: { experimentalApi: true, requestAttestation: false },
+        },
+      },
+      "POLICY_UNVERIFIED",
+    );
+    same(hello.codexHome, codexHome);
+    same(hello.platformOs, "linux");
+    same(hello.platformFamily, "unix");
+    if (
+      typeof hello.userAgent !== "string" ||
+      !hello.userAgent.startsWith("server_debugger/0.179.0 ")
+    ) {
+      throw new CodexError("POLICY_UNVERIFIED");
+    }
+  } catch (error) {
+    const cleanupFailed = await port.close().then(
+      () => false,
+      () => true,
+    );
+    if (error instanceof CodexError && !cleanupFailed) throw error;
+    throw new CodexError(
+      error instanceof CodexError ? error.code : "POLICY_UNVERIFIED",
+      cleanupFailed,
+    );
+  }
+
+  let verification: Promise<VerifiedSession> | undefined;
+  states.set(port, {
+    mode,
+    verify() {
+      if (closed) return Promise.reject(new CodexError("DENIED"));
+      verification ??= verify().catch(async (error: unknown) => {
+        await port.close().catch(() => {});
+        throw error;
+      });
+      return verification;
+    },
+  });
+  return port;
+
+  async function verify(): Promise<VerifiedSession> {
+    await checkPolicy();
+    const status = await rpc(
+      { method: "account/read", params: { refreshToken: false } },
+      "AUTH_UNVERIFIED",
+    );
+    if (status.account === null) throw new CodexError("AUTH_REQUIRED");
+    const account = record(status.account);
+    if (
+      account.type !== "chatgpt" ||
+      !["plus", "pro", "business", "enterprise", "edu", "team"].includes(String(account.planType))
+    ) {
+      throw new CodexError("AUTH_REQUIRED");
+    }
+    const result = await rpc(
+      {
+        method: "thread/start",
+        params: {
+          cwd,
+          approvalPolicy: "never",
+          sandbox: "read-only",
+          ephemeral: true,
+          isolatedDynamicTools: true,
+          baseInstructions: "Use only the diagnostic tools provided by Server Debugger.",
+          developerInstructions: "",
+          environments: [],
+          dynamicTools: [tool],
+        },
+      },
+      "POLICY_UNVERIFIED",
+    );
+
+    same(result.cwd, cwd);
+    same(result.approvalPolicy, "never");
+    same(result.approvalsReviewer, "user");
+    same(result.sandbox, { type: "readOnly", networkAccess: false });
+    same(result.isolatedDynamicTools, true);
+    same(result.instructionSources, []);
+    same(result.runtimeWorkspaceRoots, []);
+    const thread = record(result.thread);
+    same(thread.cwd, cwd);
+    same(thread.ephemeral, true);
+    const threadId = thread.id;
+    if (typeof threadId !== "string" || !threadId) throw new CodexError("POLICY_UNVERIFIED");
+
+    let starting = false;
+    return Object.freeze({
+      async startTurn(text: string) {
+        if (starting || closed || typeof text !== "string") throw new CodexError("DENIED");
+        starting = true;
+        try {
+          await checkPolicy();
+          await rpc(
+            {
+              method: "turn/start",
+              params: {
+                threadId,
+                environments: [],
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly", networkAccess: false },
+                input: [{ type: "text", text, text_elements: [] }],
+              },
+            },
+            "TURN_FAILED",
+          );
+        } catch (error) {
+          await port.close().catch(() => {});
+          throw error;
+        } finally {
+          starting = false;
+        }
+      },
+    });
+  }
+}
+
+type OmitId<T> = T extends ClientRequest ? Omit<T, "id"> : never;
+
+export async function verifyDiagnostic(port: AgentPort): Promise<VerifiedSession> {
+  const state = states.get(port);
+  if (!state || state.mode !== "diagnostic") throw new CodexError("DENIED");
+  return state.verify();
+}

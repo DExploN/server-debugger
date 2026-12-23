@@ -71,7 +71,11 @@ const turn = {
 test.each([
   [
     "config/read",
-    { config: { approval_policy: "never", sandbox_mode: "read-only" }, origins: {}, layers: null },
+    {
+      config: { approval_policy: "never", sandbox_mode: "read-only", mcp_servers: {}, plugins: {} },
+      origins: {},
+      layers: null,
+    },
     { config: [], origins: {}, layers: null },
   ],
   ["account/read", accountResult, { ...accountResult, requiresOpenaiAuth: "yes" }],

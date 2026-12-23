@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   oxc: { jsx: { runtime: "automatic" } },
@@ -9,11 +9,19 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
+          exclude: [...configDefaults.exclude, "tests/contracts/codex-isolation.test.ts"],
           include: [
             "tests/unit/**/*.test.ts",
             "tests/contracts/**/*.test.ts",
             "plugins/hostname/tests/hostname.test.ts",
           ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "codex-isolation",
+          include: ["tests/contracts/codex-isolation.test.ts"],
         },
       },
       {

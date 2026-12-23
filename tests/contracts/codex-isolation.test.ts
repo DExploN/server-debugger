@@ -1,0 +1,484 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { access, chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { beforeAll, expect, onTestFinished, test } from "vitest";
+import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation.js";
+import { codexContext } from "../../src/host/codex/process.js";
+import type { CodexLaunch } from "../../src/host/codex/process.js";
+import type { ClientRequest } from "../../src/host/codex/protocol.js";
+import {
+  BWRAP_BINARY,
+  CODEX_BINARY,
+  createCodexHost,
+  reserveDiagnosticRuntime,
+} from "../../src/host/codex/runtime.js";
+import { fakeProvider } from "../fixtures/codex/provider.js";
+
+const binary = CODEX_BINARY;
+const bwrap = BWRAP_BINARY;
+const output = process.env.SD_OUT;
+const inProbe = Boolean(
+  output &&
+  process.getuid?.() === 1000 &&
+  process.getgid?.() === 1000 &&
+  existsSync(binary) &&
+  existsSync(bwrap) &&
+  existsSync("/.dockerenv") &&
+  readFileSync("/proc/net/dev", "utf8")
+    .trimEnd()
+    .split("\n")
+    .slice(2)
+    .every((line) => line.trim().startsWith("lo:")),
+);
+
+beforeAll(() => {
+  if (!inProbe)
+    throw new Error(
+      "Run codex-isolation in the offline server-debugger-codex:qemu-t30 container with UID:GID 1000:1000 and the pinned binaries",
+    );
+});
+
+async function scratch() {
+  if (!output) throw new Error("Expected isolated Codex probe runner");
+  const directory = await mkdtemp(join(output, "codex-isolation-"));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+// This lease is solely for offline protocol checks in the probe container.
+// The shared container alone cannot attest denial of sibling fixture resources.
+function protocolLease(launch: CodexLaunch) {
+  let stop: (() => Promise<void>) | undefined;
+  let pid: number | undefined;
+  return {
+    start() {
+      const child = spawn(launch.binary, launch.args, {
+        cwd: launch.cwd,
+        env: launch.env,
+        shell: false,
+        stdio: [...launch.stdio],
+      });
+      const stopped = once(child, "close");
+      pid = child.pid;
+      stop = async () => {
+        child.kill();
+        await stopped;
+      };
+      return child;
+    },
+    async close() {
+      await stop?.();
+    },
+    get pid() {
+      return pid;
+    },
+  };
+}
+
+test("real App Server verifies the clean configuration and requires login", async () => {
+  const directory = await scratch();
+  let seen: CodexLaunch | undefined;
+  let lease: ReturnType<typeof protocolLease> | undefined;
+  const context = codexContext({
+    directory,
+    binary,
+    reserve(launch) {
+      seen = launch;
+      lease = protocolLease(launch);
+      return Promise.resolve(lease);
+    },
+  });
+  const port = await openAgent("diagnostic", context);
+  onTestFinished(() => port.close());
+  expect(seen?.args).toEqual(["app-server"]);
+  expect(seen?.env).not.toHaveProperty("SSH_AUTH_SOCK");
+  expect(seen?.env.HOME).not.toBe(seen?.env.CODEX_HOME);
+  const pid = lease?.pid;
+  expect(pid).toBeTypeOf("number");
+  await expect(port.resume("fixture")).rejects.toMatchObject({ code: "DENIED" });
+  await expect(verifyDiagnostic(port)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+  await expect(access(seen?.sessionDirectory ?? "", constants.F_OK)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  if (pid !== undefined) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+});
+
+test("releases the profile when App Server exits between RPCs", async () => {
+  const directory = await scratch();
+  let launched: CodexLaunch | undefined;
+  let pid: number | undefined;
+  let stops = 0;
+  const context = codexContext({
+    directory,
+    binary,
+    reserve(launch) {
+      launched = launch;
+      const lease = protocolLease(launch);
+      return Promise.resolve({
+        start() {
+          const child = lease.start();
+          pid = child.pid;
+          return child;
+        },
+        close() {
+          stops++;
+          return lease.close();
+        },
+      });
+    },
+  });
+  const port = await openAgent("diagnostic", context);
+  onTestFinished(() => port.close());
+  if (!pid || !launched) throw new Error("Expected a running App Server");
+  const path = launched.sessionDirectory;
+  process.kill(pid, "SIGKILL");
+  await expect.poll(() => existsSync(path)).toBe(false);
+  await port.close();
+  expect(stops).toBe(1);
+});
+
+test("a corrupt frame between RPCs closes the still-running App Server", async () => {
+  const directory = await scratch();
+  let corrupt: (() => void) | undefined;
+  let launched: CodexLaunch | undefined;
+  let pid: number | undefined;
+  let stops = 0;
+  const context = codexContext({
+    directory,
+    binary,
+    reserve(launch) {
+      launched = launch;
+      const lease = protocolLease(launch);
+      return Promise.resolve({
+        start() {
+          const child = lease.start();
+          pid = child.pid;
+          corrupt = () => {
+            child.stdout.push(Buffer.from("{invalid}\n"));
+          };
+          return child;
+        },
+        close() {
+          stops++;
+          return lease.close();
+        },
+      });
+    },
+  });
+  const port = await openAgent("diagnostic", context);
+  onTestFinished(() => port.close());
+  if (!corrupt || !pid || !launched) throw new Error("Expected a live connection");
+  const childPid = pid;
+  expect(process.kill(childPid, 0)).toBe(true);
+  corrupt();
+  await port.closed;
+  expect(() => process.kill(childPid, 0)).toThrow(/ESRCH/);
+  expect(existsSync(launched.sessionDirectory)).toBe(false);
+  await expect(verifyDiagnostic(port)).rejects.toMatchObject({ code: "DENIED" });
+  await port.close();
+  expect(stops).toBe(1);
+});
+
+test("adapter checks the real thread before the first synthetic provider payload", async () => {
+  const directory = await scratch();
+  const provider = await fakeProvider();
+  const routing = {
+    name: "Fixture",
+    base_url: provider.baseUrl,
+    wire_api: "responses",
+    requires_openai_auth: false,
+  };
+  onTestFinished(() => provider.close());
+  const calls: ClientRequest[] = [];
+  let launchSeen: CodexLaunch | undefined;
+  let observedThread: unknown;
+  const context = codexContext({
+    directory,
+    binary,
+    async reserve(launch) {
+      launchSeen = launch;
+      const profile = join(launch.env.CODEX_HOME ?? "", "config.toml");
+      // The test profile changes only routing, which is asserted and removed from
+      // config/read before handing it to the production policy. No real login.
+      await rm(profile);
+      await writeFile(
+        profile,
+        [
+          'model = "fixture"',
+          'model_provider = "fixture"',
+          launch.profile,
+          "[model_providers.fixture]",
+          ...Object.entries(routing).map(([key, value]) => key + " = " + JSON.stringify(value)),
+        ].join("\n") + "\n",
+        { mode: 0o400, flag: "wx" },
+      );
+      return protocolLease(launch);
+    },
+  });
+  const port = await openAgent("diagnostic", {
+    async prepare(mode) {
+      const prepared = await context.prepare(mode);
+      if (!prepared) return;
+      return {
+        ...prepared,
+        start() {
+          const connection = prepared.start();
+          return {
+            ...connection,
+            transport: {
+              ...connection.transport,
+              async request(frame) {
+                calls.push(frame);
+                const reply = await connection.transport.request(frame);
+                if (frame.method === "thread/start" && "result" in reply)
+                  observedThread = reply.result;
+                if ("error" in reply) return reply;
+                if (frame.method === "config/read") {
+                  const result = reply.result as {
+                    config: Record<string, unknown>;
+                    origins: Record<string, unknown>;
+                    layers: { config: Record<string, unknown> }[];
+                  };
+                  expect(result.config).toMatchObject({
+                    model: "fixture",
+                    model_provider: "fixture",
+                    model_providers: { fixture: routing },
+                  });
+                  const user = result.layers[0];
+                  if (!user) throw new Error("Expected user layer");
+                  expect(user.config).toMatchObject({
+                    model: "fixture",
+                    model_provider: "fixture",
+                    model_providers: { fixture: routing },
+                  });
+                  delete user.config.model;
+                  delete user.config.model_provider;
+                  delete user.config.model_providers;
+                  delete result.origins.model;
+                  delete result.origins.model_provider;
+                  for (const key of Object.keys(routing))
+                    delete result.origins["model_providers.fixture." + key];
+                  result.config.model = null;
+                  result.config.model_provider = null;
+                  result.config.model_providers = {};
+                  return reply;
+                }
+                if (frame.method !== "account/read") return reply;
+                return {
+                  id: frame.id,
+                  result: {
+                    account: {
+                      type: "chatgpt",
+                      email: "user@example.test",
+                      planType: "plus",
+                      workspaceName: null,
+                    },
+                    userId: null,
+                    requiresOpenaiAuth: true,
+                    workspaceRouting: null,
+                  },
+                };
+              },
+            },
+          };
+        },
+      };
+    },
+  });
+  onTestFinished(() => port.close());
+  await expect(port.resume("fixture")).rejects.toMatchObject({ code: "DENIED" });
+  const session = await verifyDiagnostic(port);
+  expect(observedThread).toMatchObject({
+    cwd: launchSeen?.cwd,
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+    sandbox: { type: "readOnly", networkAccess: false },
+    isolatedDynamicTools: true,
+    instructionSources: [],
+    runtimeWorkspaceRoots: [],
+    thread: { cwd: launchSeen?.cwd, ephemeral: true },
+  });
+  expect(provider.requests).toEqual([]);
+  expect(
+    calls.filter(({ method }) => method === "turn/start" || method === "thread/resume"),
+  ).toEqual([]);
+  await session.startTurn("fixture");
+  expect(calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+  expect(
+    calls.filter(({ method }) => method === "config/read").map(({ params }) => params),
+  ).toEqual([
+    { cwd: launchSeen?.cwd, includeLayers: true },
+    { cwd: launchSeen?.cwd, includeLayers: true },
+  ]);
+  await expect
+    .poll(() => provider.requests[0])
+    .toMatchObject({
+      tools: [expect.objectContaining({ type: "function", name: "describe_tool" })],
+    });
+});
+
+test("rejects unavailable launchers before starting App Server", async () => {
+  const directory = await scratch();
+  const invalid = reserveDiagnosticRuntime(join(directory, "missing"));
+  let starts = 0;
+  await expect(
+    openAgent(
+      "diagnostic",
+      codexContext({
+        directory,
+        binary,
+        async reserve(launch) {
+          const lease = await invalid(launch);
+          if (!lease) return;
+          return {
+            ...lease,
+            start() {
+              starts++;
+              return lease.start();
+            },
+          };
+        },
+      }),
+    ),
+  ).rejects.toMatchObject({ code: "ISOLATION_UNVERIFIED" });
+  expect(starts).toBe(0);
+  expect(await readdir(directory)).toEqual([]);
+});
+
+test.each([
+  ["prepare", "ISOLATION_UNVERIFIED"],
+  ["start", "ISOLATION_UNVERIFIED"],
+  ["initialize", "POLICY_UNVERIFIED"],
+] as const)("tracks a failed profile removal during %s without masking %s", async (stage, code) => {
+  if (!output) throw new Error("Expected isolated Codex probe runner");
+  const reserve = reserveDiagnosticRuntime();
+  for (const blockRemoval of [true, false]) {
+    const directory = await mkdtemp(join(output, "codex-opening-"));
+    let codexHome: string | undefined;
+    let sessionDirectory: string | undefined;
+    let starts = 0;
+    let stops = 0;
+    let stop: (() => Promise<void>) | undefined;
+    const host = createCodexHost(directory, async (launch) => {
+      codexHome = launch.env.CODEX_HOME;
+      sessionDirectory = launch.sessionDirectory;
+      if (!codexHome) throw new Error("Missing fixture profile");
+      if (blockRemoval) await chmod(codexHome, 0o500);
+      if (stage === "prepare") {
+        const preflight = await reserve(launch);
+        await preflight?.close();
+        return;
+      }
+      return {
+        start() {
+          starts++;
+          if (stage === "start") throw new Error("Synthetic start failure");
+          const child = spawn(
+            process.execPath,
+            [
+              "-e",
+              'process.stdin.once("data", () => process.stdout.write(\'{"id":0,"result":{}}\\n\')); process.stdin.resume();',
+            ],
+            {
+              cwd: launch.cwd,
+              env: launch.env,
+              stdio: ["pipe", "pipe", "pipe"],
+              shell: false,
+            },
+          );
+          const exited = once(child, "close");
+          stop = async () => {
+            child.kill();
+            await exited;
+          };
+          return child;
+        },
+        async close() {
+          stops++;
+          await stop?.();
+        },
+      };
+    });
+    try {
+      const opened = host.openAgent("diagnostic");
+      const shutdown = host.close();
+      await expect(opened).rejects.toMatchObject({ code, cleanupFailed: blockRemoval });
+      expect(starts).toBe(stage === "prepare" ? 0 : 1);
+      expect(stops).toBe(stage === "prepare" ? 0 : 1);
+      if (!codexHome || !sessionDirectory) throw new Error("Expected a created fixture profile");
+      if (blockRemoval) {
+        const config = join(codexHome, "config.toml");
+        expect(existsSync(config)).toBe(true);
+        await expect(shutdown).rejects.toMatchObject({ code: "ISOLATION_UNVERIFIED" });
+        await chmod(codexHome, 0o700);
+        expect(host.close()).toBe(shutdown);
+        await expect(host.close()).rejects.toMatchObject({ code: "ISOLATION_UNVERIFIED" });
+        expect(existsSync(config)).toBe(true);
+        expect(stops).toBe(stage === "prepare" ? 0 : 1);
+      } else {
+        await expect(shutdown).resolves.toBeUndefined();
+        expect(existsSync(sessionDirectory)).toBe(false);
+      }
+    } finally {
+      if (codexHome && existsSync(codexHome)) await chmod(codexHome, 0o700);
+      await host.close().catch(() => {});
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test("uses the production factory and checks the real preflight argv", async () => {
+  const directory = await scratch();
+  let status: string | undefined;
+  let argv: readonly string[] | undefined;
+  let starts = 0;
+  const reserve = reserveDiagnosticRuntime(bwrap, (result, args) => {
+    status = result;
+    argv = args;
+  });
+  const port = openAgent(
+    "diagnostic",
+    codexContext({
+      directory,
+      binary,
+      async reserve(launch) {
+        const lease = await reserve(launch);
+        if (!lease) return;
+        return {
+          ...lease,
+          start() {
+            starts++;
+            return lease.start();
+          },
+        };
+      },
+    }),
+  );
+  const result = await port.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  expect(argv).toContain("--unshare-user");
+  expect(argv).toContain("--disable-userns");
+  expect(argv?.slice(-3)).toEqual(["--", binary, "--version"]);
+  const host = createCodexHost(directory);
+  onTestFinished(() => host.close());
+  if (status === "namespace-denied") {
+    expect(result).toMatchObject({ error: { code: "ISOLATION_UNVERIFIED" } });
+    expect(starts).toBe(0);
+    await expect(host.openAgent("diagnostic")).rejects.toMatchObject({
+      code: "ISOLATION_UNVERIFIED",
+    });
+    return;
+  }
+  expect(status).toBe("available");
+  expect(starts).toBe(1);
+  if (!("value" in result)) throw result.error;
+  onTestFinished(() => result.value.close());
+  await expect(verifyDiagnostic(result.value)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+  await expect(verifyDiagnostic(await host.openAgent("diagnostic"))).rejects.toMatchObject({
+    code: "AUTH_REQUIRED",
+  });
+});

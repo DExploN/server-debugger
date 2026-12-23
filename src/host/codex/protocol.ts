@@ -49,14 +49,25 @@ type RequestParams = {
     capabilities: { experimentalApi: true; requestAttestation: boolean };
   };
   "config/read": { includeLayers?: boolean; cwd?: string | null };
+  "configRequirements/read": Record<string, never>;
   "account/read": { refreshToken?: boolean };
   "thread/start": ThreadOptions & {
     ephemeral?: boolean | null;
     isolatedDynamicTools?: boolean;
     dynamicTools?: readonly DynamicTool[] | null;
+    baseInstructions?: string;
+    developerInstructions?: string;
+    environments?: readonly [];
   };
   "thread/resume": ThreadOptions & { threadId: string };
-  "turn/start": { threadId: string; input: readonly TextInput[] };
+  "turn/start": {
+    threadId: string;
+    input: readonly TextInput[];
+    cwd?: string;
+    approvalPolicy?: "never";
+    sandboxPolicy?: { type: "readOnly"; networkAccess: false };
+    environments?: readonly [];
+  };
   "turn/interrupt": { threadId: string; turnId: string };
 };
 
@@ -180,10 +191,18 @@ export function decodeFrame(line: string): IncomingFrame {
   check(object(frame));
   if (Object.hasOwn(frame, "id")) readId(frame.id);
   if (!Object.hasOwn(frame, "method")) return decodeReply(frame);
-  check(fields(frame, "id", "method", "params") && string(frame.method) && frame.method.length > 0);
+  const request = Object.hasOwn(frame, "id");
+  check(
+    (request
+      ? fields(frame, "id", "method", "params")
+      : fields(frame, "method", "params", "emittedAtMs")) &&
+      optional(frame, "emittedAtMs", integer) &&
+      string(frame.method) &&
+      frame.method.length > 0,
+  );
 
   const { method, params } = frame;
-  if (Object.hasOwn(frame, "id")) {
+  if (request) {
     if (method === "item/tool/call") {
       check(
         object(params) &&
@@ -256,6 +275,8 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
     case "config/read":
       check(
         object(result.config) &&
+          object(result.config.mcp_servers) &&
+          object(result.config.plugins) &&
           optional(
             result.config,
             "approval_policy",
@@ -280,6 +301,12 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
                 result.workspaceRouting.accountRoutingOverride === "us_cr"))),
       );
       break;
+    case "configRequirements/read":
+      check(
+        (result.requirements === null || object(result.requirements)) &&
+          boolean(result.supportsIndependentSpeedModes),
+      );
+      break;
     case "thread/start":
     case "thread/resume":
       check(
@@ -293,6 +320,15 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
             result.approvalsReviewer === "guardian_subagent") &&
           isSandbox(result.sandbox),
       );
+      if (method === "thread/start") {
+        check(
+          optional(result, "isolatedDynamicTools", boolean) &&
+            Array.isArray(result.instructionSources) &&
+            result.instructionSources.every(string) &&
+            Array.isArray(result.runtimeWorkspaceRoots) &&
+            result.runtimeWorkspaceRoots.every(string),
+        );
+      }
       break;
     case "turn/start":
       check(isTurn(result.turn));
@@ -444,6 +480,9 @@ export function decodeRequest(frame: unknown): ClientRequest {
           optional(params, "cwd", nullableString),
       );
       break;
+    case "configRequirements/read":
+      check(fields(params));
+      break;
     case "account/read":
       check(fields(params, "refreshToken") && optional(params, "refreshToken", boolean));
       break;
@@ -457,10 +496,16 @@ export function decodeRequest(frame: unknown): ClientRequest {
           "ephemeral",
           "isolatedDynamicTools",
           "dynamicTools",
+          "baseInstructions",
+          "developerInstructions",
+          "environments",
         ) &&
           isThreadOptions(params) &&
           optional(params, "ephemeral", (value) => value === null || boolean(value)) &&
           optional(params, "isolatedDynamicTools", boolean) &&
+          optional(params, "baseInstructions", string) &&
+          optional(params, "developerInstructions", string) &&
+          optional(params, "environments", (value) => Array.isArray(value) && value.length === 0) &&
           optional(
             params,
             "dynamicTools",
@@ -477,10 +522,30 @@ export function decodeRequest(frame: unknown): ClientRequest {
       break;
     case "turn/start":
       check(
-        fields(params, "threadId", "input") &&
+        fields(
+          params,
+          "threadId",
+          "input",
+          "cwd",
+          "approvalPolicy",
+          "sandboxPolicy",
+          "environments",
+        ) &&
           string(params.threadId) &&
           Array.isArray(params.input) &&
-          params.input.every(isTextInput),
+          params.input.every(isTextInput) &&
+          optional(params, "cwd", string) &&
+          optional(params, "environments", (value) => Array.isArray(value) && value.length === 0) &&
+          optional(params, "approvalPolicy", (value) => value === "never") &&
+          optional(
+            params,
+            "sandboxPolicy",
+            (value) =>
+              object(value) &&
+              fields(value, "type", "networkAccess") &&
+              value.type === "readOnly" &&
+              value.networkAccess === false,
+          ),
       );
       break;
     case "turn/interrupt":

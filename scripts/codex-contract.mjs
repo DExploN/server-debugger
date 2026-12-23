@@ -39,6 +39,7 @@ import type { InitializeResponse } from "./bindings/InitializeResponse";
 import type { AgentMessageDeltaNotification } from "./bindings/v2/AgentMessageDeltaNotification";
 import type { ConfigReadParams } from "./bindings/v2/ConfigReadParams";
 import type { ConfigReadResponse } from "./bindings/v2/ConfigReadResponse";
+import type { ConfigRequirementsReadResponse } from "./bindings/v2/ConfigRequirementsReadResponse";
 import type { DynamicToolCallParams } from "./bindings/v2/DynamicToolCallParams";
 import type { DynamicToolCallResponse } from "./bindings/v2/DynamicToolCallResponse";
 import type { GetAccountParams } from "./bindings/v2/GetAccountParams";
@@ -67,13 +68,16 @@ const initialized = {
 
 const configRead = { includeLayers: true, cwd } satisfies ConfigReadParams;
 const config = {
-  config: { approval_policy: "never", sandbox_mode: "read-only" },
+  config: { approval_policy: "never", sandbox_mode: "read-only", mcp_servers: {}, plugins: {} },
   origins: {},
   layers: null,
 } satisfies Pick<ConfigReadResponse, "origins" | "layers"> & {
-  config: Pick<ConfigReadResponse["config"], "approval_policy" | "sandbox_mode">;
+  config: Pick<ConfigReadResponse["config"], "approval_policy" | "sandbox_mode" | "mcp_servers" | "plugins">;
 };
 const accountRead = { refreshToken: false } satisfies GetAccountParams;
+const requirements = {
+  supportsIndependentSpeedModes: true, requirements: null,
+} satisfies ConfigRequirementsReadResponse;
 const account = {
   account: null, userId: null, requiresOpenaiAuth: true, workspaceRouting: null,
 } satisfies GetAccountResponse;
@@ -86,6 +90,7 @@ const signedInAccounts = [
 
 const threadStart = {
   cwd, approvalPolicy: "never", sandbox: "read-only",
+  ephemeral: true, baseInstructions: "fixture", developerInstructions: "", environments: [],
   isolatedDynamicTools: true,
   dynamicTools: [{
     type: "function", name: "describe_tool", description: "Describe a fixture tool",
@@ -107,9 +112,14 @@ const thread = {
   cwd, approvalPolicy: "never", approvalsReviewer: "user",
   sandbox: { type: "readOnly", networkAccess: false },
 } satisfies ObservedThread<ThreadStartResponse> & ObservedThread<ThreadResumeResponse>;
+const diagnosticThread = {
+  ...thread, isolatedDynamicTools: true, instructionSources: [], runtimeWorkspaceRoots: [],
+} satisfies ObservedThread<ThreadStartResponse> &
+  Required<Pick<ThreadStartResponse, "isolatedDynamicTools" | "instructionSources" | "runtimeWorkspaceRoots">>;
 
 const turnStart = {
-  threadId, input: [{ type: "text", text: "fixture", text_elements: [] }],
+  threadId, environments: [], approvalPolicy: "never", sandboxPolicy: { type: "readOnly", networkAccess: false },
+  input: [{ type: "text", text: "fixture", text_elements: [] }],
 } satisfies TurnStartParams;
 const turnResult = {
   turn: {

@@ -9,8 +9,8 @@ import {
   decodeResult,
   decodeToolResult,
   ProtocolError,
-} from "./protocol";
-import type { ClientRequest, IncomingFrame, RpcId, RpcReply } from "./protocol";
+} from "./protocol.js";
+import type { ClientRequest, IncomingFrame, RpcId, RpcReply } from "./protocol.js";
 
 export type Stdio = { stdin: Writable; stdout: Readable; stderr: Readable };
 
@@ -219,6 +219,7 @@ type IncomingCall = {
 };
 
 export type Transport = {
+  readonly closed: Promise<void>;
   request(frame: ClientRequest): Promise<RpcReply>;
   respond(id: RpcId, reply: RpcReply): void;
   onFrame(listener: FrameListener): () => void;
@@ -244,6 +245,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
   const listeners = new Set<FrameListener>();
   let handshake: "new" | "initializing" | "ready" = "new";
   let closed: ReturnType<typeof failure> | undefined;
+  const completion = Promise.withResolvers<void>();
 
   const frames = createFrameTransport(io, limits, {
     onFrame: receive,
@@ -254,6 +256,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
       clientIds.clear();
       serverIds.clear();
       listeners.clear();
+      completion.resolve();
     },
   });
 
@@ -373,6 +376,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
   }
 
   return {
+    closed: completion.promise,
     async request(input) {
       if (closed) throw closed;
       const frame = decodeRequest(input);
