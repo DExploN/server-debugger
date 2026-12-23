@@ -1,3 +1,4 @@
+import type { ToolSpec } from "../contracts/plugin";
 import type { Plan } from "../domain/action";
 import {
   containerTemplate,
@@ -9,7 +10,7 @@ import {
 import type { ContainerInstance, ContainerOp } from "../domain/container";
 import { samePlan, snapshotPlan } from "./approval";
 import { hasFields } from "./fields";
-import type { ActionKey, ActionRequest, PreparedAction } from "./ports";
+import type { ActionGuard, ActionKey, ActionRequest, PreparedAction } from "./ports";
 import type { ContainerRouteBinding, Scope, Session, Target } from "./session";
 import { hasSelectedTarget } from "./targets";
 
@@ -64,10 +65,13 @@ export function createContainers({
     }
   }
 
-  async function openRoute(scope: Scope, serverId: string) {
+  async function openRoute(scope: Scope, serverId: string, guard?: ActionGuard) {
     assertSelected(scope, serverId);
+    if (!guardCurrent(guard)) throw new Error("Container operation is obsolete");
     const route = await engine(scope, serverId);
-    const binding = session.bindContainerRoute(scope, serverId, route.fingerprint);
+    const binding = guardCurrent(guard)
+      ? session.bindContainerRoute(scope, serverId, route.fingerprint)
+      : undefined;
     if (binding) return { route, binding };
     await route.release();
     throw new Error("Container route is unavailable");
@@ -102,6 +106,7 @@ export function createContainers({
     ref: ContainerRef,
     binding: ContainerRouteBinding,
     op?: ContainerOp,
+    guard?: ActionGuard,
   ) {
     if (
       !(await session.requestContainer(
@@ -115,7 +120,9 @@ export function createContainers({
             : "Diagnose the selected container instance",
         },
         binding,
+        guard,
       )) ||
+      guard?.current() === false ||
       !granted(scope, ref, binding)
     ) {
       throw new Error("Container access is not granted");
@@ -126,12 +133,15 @@ export function createContainers({
     scope: Scope,
     ref: ContainerRef,
     expected: ContainerRouteBinding,
+    guard?: ActionGuard,
   ) {
-    const { route, binding } = await openRoute(scope, ref.serverId);
+    const { route, binding } = await openRoute(scope, ref.serverId, guard);
     try {
       if (
         binding !== expected ||
+        guard?.current() === false ||
         identity(await inspect(scope, route, ref.serverId, ref.name)) !== identity(ref) ||
+        !guardCurrent(guard) ||
         !granted(scope, ref, binding)
       ) {
         throw new Error("Container changed while awaiting access");
@@ -171,8 +181,9 @@ export function createContainers({
     binding: ContainerRouteBinding,
     callId: string,
     utilityVersion: string,
+    input?: ToolSpec["input"],
   ): Plan {
-    const template = containerTemplate(op);
+    const template = { ...containerTemplate(op), ...(input && { input }) };
     return snapshotPlan({
       scope,
       callId,
@@ -190,6 +201,10 @@ export function createContainers({
     });
   }
 
+  function guardCurrent(guard?: ActionGuard) {
+    return guard?.current() ?? true;
+  }
+
   async function prepareOnRoute(
     scope: Scope,
     serverId: string,
@@ -197,15 +212,24 @@ export function createContainers({
     op: ContainerOp,
     callId: string,
     utilityVersion: string,
-    options: { final?: boolean; expected?: ExpectedContainer } = {},
+    options: {
+      final?: boolean;
+      expected?: ExpectedContainer;
+      input?: ToolSpec["input"];
+      guard?: ActionGuard;
+    } = {},
   ): Promise<PreparedAction> {
-    if (!isContainerOp(op)) throw new Error("Unsupported container operation");
+    const { guard } = options;
+    if (!isContainerOp(op) || !guardCurrent(guard))
+      throw new Error("Unavailable container operation");
     const operation = { kind: op.kind };
-    const { route, binding } = await openRoute(scope, serverId);
+    const { route, binding } = await openRoute(scope, serverId, guard);
     let local: LocalAction | undefined;
     let retained = false;
     try {
+      if (!guardCurrent(guard)) throw new Error("Container operation is obsolete");
       const ref = await inspect(scope, route, serverId, name);
+      if (!guardCurrent(guard)) throw new Error("Container operation is obsolete");
       validateOperation(ref, operation);
       if (options.expected) {
         if (
@@ -216,18 +240,23 @@ export function createContainers({
           throw new Error("Container reference is stale");
         }
       } else if (!options.final) {
-        await consent(scope, ref, binding, operation);
-        await verifyAfterConsent(scope, ref, binding);
+        await consent(scope, ref, binding, operation, guard);
+        await verifyAfterConsent(scope, ref, binding, guard);
       }
-      const plan = buildPlan(scope, ref, operation, binding, callId, utilityVersion);
-      if (!granted(scope, ref, binding)) throw new Error("Container access was revoked");
+      const plan = buildPlan(scope, ref, operation, binding, callId, utilityVersion, options.input);
+      if (!guardCurrent(guard) || !granted(scope, ref, binding))
+        throw new Error("Container access was revoked");
       if (options.final) {
         local = await route.prepare(ref, operation);
-        if (identity(ref) !== identity(await inspect(scope, route, serverId, name))) {
+        if (
+          !guardCurrent(guard) ||
+          identity(ref) !== identity(await inspect(scope, route, serverId, name))
+        ) {
           throw new Error("Container identity changed during preparation");
         }
       }
-      if (!granted(scope, ref, binding)) throw new Error("Container access was revoked");
+      if (!guardCurrent(guard) || !granted(scope, ref, binding))
+        throw new Error("Container access was revoked");
       const facts: PreparedAction["facts"] = {
         targetIds,
         grants: {
@@ -332,19 +361,16 @@ export function createContainers({
       serverId: string,
       name: string,
       request: ActionRequest,
+      input: ToolSpec["input"],
       final?: boolean,
     ): Promise<PreparedAction> {
       if (!isContainerName(name)) throw new Error("Invalid container name");
       return track(scope, () =>
-        prepareOnRoute(
-          scope,
-          serverId,
-          name,
-          logs,
-          request.key.callId,
-          request.utilityVersion,
-          final ? { final } : {},
-        ),
+        prepareOnRoute(scope, serverId, name, logs, request.key.callId, request.utilityVersion, {
+          input,
+          ...(final && { final }),
+          ...(request.guard && { guard: request.guard }),
+        }),
       );
     },
   };

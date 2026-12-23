@@ -36,8 +36,8 @@ function publicText(field: DeliveredOutput["stdout"]) {
 interface Pending {
   readonly owner: Scope;
   readonly fingerprint: string;
-  readonly guard: ActionRequest["guard"];
-  readonly resultAudience: ActionRequest["resultAudience"];
+  readonly recipient: object | undefined;
+  started: boolean;
   readonly reply: Promise<ActionReply>;
 }
 
@@ -136,6 +136,7 @@ export function createExecution(ports: ExecutionPorts) {
     request: ActionRequest,
     identity: EffectIdentity,
     permits: (plan: Plan) => boolean,
+    markStarted: () => void,
   ): Promise<ActionReply> {
     const callId = JSON.stringify(request.key);
     const ownsPlan = (plan: Plan) =>
@@ -181,7 +182,16 @@ export function createExecution(ports: ExecutionPorts) {
           if (
             !current() ||
             !ownsPlan(plan) ||
-            !(await session.requestContainer(scope, targetId, containerId))
+            !(await (request.guard
+              ? session.requestContainer(
+                  scope,
+                  targetId,
+                  containerId,
+                  undefined,
+                  undefined,
+                  request.guard,
+                )
+              : session.requestContainer(scope, targetId, containerId)))
           ) {
             return undefined;
           }
@@ -249,9 +259,13 @@ export function createExecution(ports: ExecutionPorts) {
           ),
         };
 
+    const canDeliver = () =>
+      authorized(scope, request.key) &&
+      (request.guard?.afterStart?.() ?? request.guard?.current() ?? true);
+
     function deliver(outcome: Outcome): Exclude<ActionReply, { status: "denied" }> {
       const { status, reason } = outcome;
-      if (!current()) return { status };
+      if (!canDeliver()) return { status };
       const reply = { status, ...(reason !== undefined && { reason }) };
       if (status === "notSent") return reply;
       if (status === "unknown") {
@@ -259,7 +273,7 @@ export function createExecution(ports: ExecutionPorts) {
       }
       if (outcome.operatorTable && ports.publishOperatorResult) {
         const id = results.save(scope, outcome.operatorTable, "private");
-        if (current()) ports.publishOperatorResult(scope, id);
+        if (canDeliver()) ports.publishOperatorResult(scope, id);
       }
       if (status === "withheld") return reply;
       if (outcome.table !== undefined) {
@@ -270,10 +284,12 @@ export function createExecution(ports: ExecutionPorts) {
           if (error instanceof ResultLimitError) return { ...reply, code: "RESULT_LIMIT" };
           throw error;
         }
-        if (plan.action.kind === "sql" && plan.delivery === "private" && current()) {
+        if (plan.action.kind === "sql" && plan.delivery === "private" && canDeliver()) {
           ports.publishOperatorResult?.(scope, id);
         }
-        const result = results.read(scope, id, { kind: request.resultAudience ?? "agent" });
+        const result = results.read(scope, id, {
+          kind: request.pluginRecipient ? "plugin" : "agent",
+        });
         return result.kind === "denied" || result.kind === "page" ? reply : { ...reply, result };
       }
       if (plan.delivery !== "agent") return reply;
@@ -342,6 +358,7 @@ export function createExecution(ports: ExecutionPorts) {
                 reply = notSent;
               }
               if (result) {
+                markStarted();
                 try {
                   audit.sent(intent);
                 } catch {
@@ -416,6 +433,7 @@ export function createExecution(ports: ExecutionPorts) {
     scope: Scope,
     request: ActionRequest,
     identity: EffectIdentity,
+    markStarted: () => void,
   ): Promise<ActionReply> {
     const current = () => authorized(scope, request.key) && (request.guard?.current() ?? true);
     if (!current()) return denied;
@@ -439,6 +457,7 @@ export function createExecution(ports: ExecutionPorts) {
       request,
       identity,
       (plan) => plan.scope === scope && current() && permitsMutation(plan, unresolved),
+      markStarted,
     );
   }
 
@@ -447,7 +466,7 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    const { utilityVersion, guard, resultAudience } = request;
+    const { utilityVersion, guard, pluginRecipient } = request;
     const current = () => authorized(scope, key) && (guard?.current() ?? true);
     if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
@@ -461,6 +480,7 @@ export function createExecution(ports: ExecutionPorts) {
       return denied;
     }
 
+    const recipient = pluginRecipient?.owner;
     const id = JSON.stringify(fields);
     let work = pending.get(id);
     if (work) {
@@ -476,23 +496,27 @@ export function createExecution(ports: ExecutionPorts) {
               utilityVersion,
               input,
               ...(guard && { guard }),
-              ...(resultAudience && { resultAudience }),
+              ...(pluginRecipient && { pluginRecipient }),
             },
             { key: id, fingerprint },
+            () => {
+              pendingWork.started = true;
+            },
           ),
         )
         .catch((): ActionReply => auditIo)
         .finally(() => pending.delete(id));
-      work = { owner: scope, guard, resultAudience, fingerprint, reply };
-      pending.set(id, work);
+      const pendingWork = { owner: scope, recipient, fingerprint, reply, started: false };
+      pending.set(id, pendingWork);
+      work = pendingWork;
     }
 
     const reply = await work.reply;
-    if (!current()) return reply.status === "unknown" ? unknown : denied;
-    if (
-      (scope !== work.owner || guard !== work.guard || resultAudience !== work.resultAudience) &&
-      reply.status !== "denied"
-    )
+    const authorizedDelivery =
+      authorized(scope, key) &&
+      ((work.started ? guard?.afterStart?.() : undefined) ?? guard?.current() ?? true);
+    if (!authorizedDelivery) return reply.status === "unknown" ? unknown : denied;
+    if ((scope !== work.owner || recipient !== work.recipient) && reply.status !== "denied")
       return { status: reply.status };
     return reply;
   };

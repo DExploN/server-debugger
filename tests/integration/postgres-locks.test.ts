@@ -190,7 +190,7 @@ WHERE wait_event_type = 'Lock';`;
         key.sessionId === scope.sessionId && key.chatId === scope.chatId,
     });
     const invokeTool = createToolInvoker(catalog, async () => assert.fail("Unexpected SSH tool"), {
-      query: (scope, call, guard) => queries.query(scope, call, guard),
+      query: (...args) => queries.query(...args),
     });
     const invoke = (callId: string, args: unknown = { connectionId }) =>
       invokeTool(scope, {

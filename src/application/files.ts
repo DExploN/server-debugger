@@ -80,7 +80,7 @@ export function createFiles(
   const version = "1.0.0";
   const pending = new Map<
     string,
-    { scope: Scope; fingerprint: string; reply: Promise<ActionReply> }
+    { scope: Scope; fingerprint: string; owner: object | undefined; reply: Promise<ActionReply> }
   >();
   let active = 0;
 
@@ -182,10 +182,15 @@ export function createFiles(
       permits(scope, resources) &&
       ports.authorizeReplay(scope, action.key) &&
       (action.guard?.current() ?? true);
+    const canFinishRead = () =>
+      permits(scope, resources) &&
+      ports.authorizeReplay(scope, action.key) &&
+      (action.guard?.afterStart?.() ?? action.guard?.current() ?? true);
     if (!current()) return denied;
     let fingerprint: string | undefined;
     const files: Uint8Array[] = [];
     for (const [index, ref] of pair.entries()) {
+      if (!current()) return denied;
       const step =
         index === 0
           ? action
@@ -218,7 +223,7 @@ export function createFiles(
               current()
                 ? route.transfer(approved, {
                     kind: "read",
-                    current,
+                    current: canFinishRead,
                     receive: (bytes) => files.push(new Uint8Array(bytes)),
                   })
                 : Promise.resolve({ status: "notSent" }),
@@ -234,7 +239,9 @@ export function createFiles(
     const [from, to] = pair;
     if (equal(source, destination)) {
       publish({ kind: "equal", from, to });
-      return action.guard ? { status: "ok", comparison: { kind: "equal" } } : { status: "ok" };
+      return action.pluginRecipient
+        ? { status: "ok", comparison: { kind: "equal" } }
+        : { status: "ok" };
     }
     const id = ports.id();
     if (snapshots.size >= ports.maxPending) snapshots.values().next().value?.dispose();
@@ -259,7 +266,7 @@ export function createFiles(
       },
     });
     publish(view);
-    return action.guard
+    return action.pluginRecipient
       ? { status: "ok", comparison: { kind: "different", diffId: id } }
       : { status: "ok" };
   }
@@ -300,16 +307,21 @@ export function createFiles(
         key.actionId,
       ]);
       const fingerprint = ports.audit.fingerprint(request.utilityVersion, request.input);
+      const owner = request.pluginRecipient?.owner;
       const existing = pending.get(id);
       if (existing) {
         if (existing.scope !== scope) return denied;
         if (existing.fingerprint !== fingerprint) return { status: "denied", code: "ID_REUSED" };
         const reply = await existing.reply;
-        return permits(scope, pair.map(read)) &&
-          ports.authorizeReplay(scope, key) &&
-          (request.guard?.current() ?? true)
+        if (
+          !permits(scope, pair.map(read)) ||
+          !ports.authorizeReplay(scope, key) ||
+          request.guard?.current() === false
+        )
+          return denied;
+        return existing.owner === owner || reply.status === "denied"
           ? reply
-          : denied;
+          : { status: reply.status };
       }
       if (pending.size >= ports.maxPending) return denied;
       const reply = Promise.resolve()
@@ -319,7 +331,7 @@ export function createFiles(
           ),
         )
         .finally(() => pending.delete(id));
-      pending.set(id, { scope, fingerprint, reply });
+      pending.set(id, { scope, fingerprint, owner, reply });
       return reply;
     },
 

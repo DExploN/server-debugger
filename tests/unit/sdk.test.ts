@@ -1,3 +1,5 @@
+import compareManifest from "../../plugins/nginx-compare/plugin.json";
+import { gate } from "../fixtures/gate";
 import { expect, test, vi } from "vitest";
 import {
   destination,
@@ -279,4 +281,154 @@ test("compiled completion cannot reuse a reply owned by another invocation", asy
   f.ports.run = (_ctx, _args, host) =>
     Promise.resolve({ ...host.complete({ ok: true, stdout: "42" }) });
   expect(await f.sdk.handleSdk(f.root, child())).toEqual({ ok: false, code: "FAILED" });
+});
+
+const compareMessage = { op: "compare", from: source, to: destination };
+
+test.each([
+  ["remove", "between"],
+  ["update", "between"],
+  ["remove", "waiting"],
+  ["update", "waiting"],
+] as const)("SDK compare checks revision after %s when %s reads", async (change, phase) => {
+  const firstRead = gate();
+  const f = await sdkFixture(phase === "between" ? { afterRead: () => firstRead.wait() } : {});
+  const pending = f.sdk.handleSdk(f.root, compareMessage);
+  const first = await vi.waitUntil(() => f.actionPrompts[0]);
+  f.actionApproval.decide(first.id, { kind: "allow" });
+  const second = phase === "waiting" ? await vi.waitUntil(() => f.actionPrompts[1]) : undefined;
+  try {
+    if (!second) await firstRead.entered;
+    if (change === "remove") f.catalog.remove(compareManifest.id);
+    else
+      await f.catalog.refresh(
+        compareManifest.id,
+        () => Promise.resolve({ raw: { ...compareManifest, description: "Updated comparison" } }),
+        () => Promise.resolve(true),
+      );
+    expect(f.actionApproval.pendingCount()).toBe(0);
+    if (second) expect(() => f.actionApproval.decide(second.id, { kind: "allow" })).toThrow();
+    firstRead.release();
+    expect(await pending).toEqual(denied);
+    expect(f.transfers.mock.calls).toEqual([["read"]]);
+    expect(f.diffs).toEqual([]);
+  } finally {
+    firstRead.release();
+  }
+});
+
+test.each([false, true])(
+  "only the originating SDK recipient sees comparison metadata (equal=%s)",
+  async (equal) => {
+    const f = await sdkFixture();
+    if (equal) f.storage.set(destination.path, f.storage.get(source.path)!);
+    const tool = f.catalog.describe(f.scope, compareManifest.id)!;
+    const call = {
+      toolId: tool.id,
+      revision: tool.revision,
+      key: f.key,
+      args: {
+        from_server_id: source.serverId,
+        from_path: source.path,
+        to_server_id: destination.serverId,
+        to_path: destination.path,
+      },
+    };
+    const directCall = { ...call, key: { ...f.key, callId: "agent" } };
+    const direct = f.ports.invokeTool(f.scope, directCall);
+    const directRepeat = f.ports.invokeTool(f.scope, directCall);
+    for (let i = 0; i < 2; i++)
+      f.actionApproval.decide((await vi.waitUntil(() => f.actionPrompts[i])).id, { kind: "allow" });
+    expect(await direct).toEqual({ status: "ok" });
+    expect(await directRepeat).toEqual({ status: "ok" });
+
+    const recipient = { pluginRecipient: { owner: {} } };
+    const sdk = f.ports.invokeTool(f.scope, call, recipient);
+    const same = f.ports.invokeTool(f.scope, call, recipient);
+    const other = f.ports.invokeTool(f.scope, call, { pluginRecipient: { owner: {} } });
+    const agent = f.ports.invokeTool(f.scope, call);
+    for (let i = 2; i < 4; i++)
+      f.actionApproval.decide((await vi.waitUntil(() => f.actionPrompts[i])).id, { kind: "allow" });
+    const result = await sdk;
+    expect(result).toMatchObject({
+      status: "ok",
+      comparison: equal ? { kind: "equal" } : { kind: "different", diffId: expect.any(String) },
+    });
+    expect(await same).toEqual(result);
+    expect(await other).toEqual({ status: "ok" });
+    expect(await agent).toEqual({ status: "ok" });
+    expect(await f.ports.invokeTool(f.scope, call, recipient)).toEqual({ status: "ok" });
+    expect(f.transfers).toHaveBeenCalledTimes(4);
+  },
+);
+
+test("parallel duplicates for one recipient receive the output and later replay receives status", async () => {
+  const f = await sdkFixture();
+  const tool = f.catalog.describe(f.scope, "hostname")!;
+  const call = {
+    toolId: tool.id,
+    revision: tool.revision,
+    key: f.key,
+    args: { target: prod.alias },
+  };
+  const first = f.ports.invokeTool(f.scope, call);
+  const duplicate = f.ports.invokeTool(f.scope, call);
+  const replies = await Promise.all([first, duplicate]);
+  expect(replies[0]).toMatchObject({ output: { stdout: { value: publicRow } } });
+  expect(replies[1]).toEqual(replies[0]);
+  expect(await f.ports.invokeTool(f.scope, call)).toEqual({ status: "ok" });
+  expect(f.sshStarts).toHaveBeenCalledOnce();
+
+  const sdkCall = { ...call, key: { ...call.key, callId: "sdk-recipient" } };
+  const sdkRecipient = { pluginRecipient: { owner: {} } };
+  const origin = f.ports.invokeTool(f.scope, sdkCall, sdkRecipient);
+  const otherOwner = f.ports.invokeTool(f.scope, sdkCall, { pluginRecipient: { owner: {} } });
+  const otherAudience = f.ports.invokeTool(f.scope, sdkCall);
+  expect(await origin).toMatchObject({ output: { stdout: { value: publicRow } } });
+  expect(await otherOwner).toEqual({ status: "ok" });
+  expect(await otherAudience).toEqual({ status: "ok" });
+  expect(f.sshStarts).toHaveBeenCalledTimes(2);
+});
+
+test("pipeline cannot replace the reviewed list of stages by editing args", async () => {
+  const f = await sdkFixture();
+  function revision(id: string) {
+    return f.catalog.describe(f.scope, id)!.revision;
+  }
+  const cat = {
+    toolId: "cat",
+    revision: revision("cat"),
+    target: prod.alias,
+    path: "/fixture/source",
+  };
+  const grep = { toolId: "grep", revision: revision("grep"), target: prod.alias, pattern: "test" };
+  const tail = { toolId: "tail", revision: revision("tail"), target: prod.alias, lines: 1 };
+  const sink = { mode: "replace", target: prod.alias, path: "/fixture/destination" };
+  const request = f.sdk.handleSdk(f.root, {
+    op: "runPipeline",
+    args: { stages: [cat, grep], sink },
+  });
+  const prompt = await vi.waitUntil(() => f.actionPrompts[0]);
+  f.actionApproval.decide(prompt.id, {
+    kind: "edit",
+    input: { toolId: "pipeline", revision: "1", args: { stages: [cat, tail], sink } },
+  });
+  expect(await request).toEqual(denied);
+  expect(f.actionPrompts).toHaveLength(1);
+  expect(f.sshStarts).not.toHaveBeenCalled();
+});
+
+test("deleting SQL closes an SDK approval without dispatching the driver", async () => {
+  const f = await sdkFixture();
+  const running = f.sdk.handleSdk(f.root, {
+    op: "query",
+    connectionId: f.connectionId,
+    sql: "SELECT 42",
+  });
+  const prompt = await f.prompt(0);
+  f.catalog.remove("sql-exec");
+  expect(f.approval.pendingCount()).toBe(0);
+  expect(() => f.approval.decide(prompt.id, { kind: "allow" })).toThrow();
+  expect(await running).toEqual(denied);
+  expect(f.sqlStarts).not.toHaveBeenCalled();
 });

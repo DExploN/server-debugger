@@ -1,12 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createApproval } from "../../src/application/approval";
 import { createContainers } from "../../src/application/containers";
 import { createExecution } from "../../src/application/execute";
 import { createCatalog } from "../../src/application/plugins/catalog";
-import { createToolInvoker } from "../../src/application/plugins/invoke";
+import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
 import { createSession, type Scope } from "../../src/application/session";
 import { reviewTemplate } from "../../src/application/templates";
 import { isSessionView } from "../../src/contracts/session";
@@ -21,6 +21,8 @@ import {
   createContainerEngine as createRemoteEngine,
 } from "../../src/host/ssh/container-command";
 import { createSshCommands } from "../../src/host/ssh/hostname";
+import { gate } from "../fixtures/gate";
+import { pendingRequest } from "../fixtures/session";
 import { createContainerEngine, nginx } from "../fixtures/container-engine";
 
 const restart = { kind: "restart" } as const;
@@ -141,9 +143,12 @@ test("container commands stay pinned to one instance through access and action a
     expect(await callLogs("logs-1")).toEqual({ status: "ok" });
     expect(reads).toEqual([nginx.id]);
 
-    const templateReview = reviewTemplate(containerTemplate(logs), (key) => {
-      allowedTemplates.add(key);
-    });
+    const templateReview = reviewTemplate(
+      { ...containerTemplate(logs), input: tool.input },
+      (key) => {
+        allowedTemplates.add(key);
+      },
+    );
     templateReview.allowTemplate(templateReview.key);
     expect(await callLogs("logs-2")).toEqual({ status: "ok" });
     expect(reads).toEqual([nginx.id, nginx.id]);
@@ -303,3 +308,122 @@ test("metadata failures and invalid names produce no access prompt", async () =>
   expect(session.snapshot().chats[0]?.containerRequests).toEqual([]);
   expect(commands).toHaveLength(1);
 });
+
+test.each(["waiting", "shared", "inspect"] as const)(
+  "deleting nginx-logs revokes only its container access consumer (%s)",
+  async (phase) => {
+    const directory = await mkdtemp(join(tmpdir(), "sd-container-refresh-"));
+    const target = { id: "stage", alias: "stage" };
+    const session = createSession([target], "containers-refresh");
+    const chat = session.openChat("Container logs");
+    session.setServers(chat, [target.id]);
+    const scope = session.scope(chat);
+    const inspect = gate();
+    const released = vi.fn();
+    const { engine, reads } = createContainerEngine();
+    const opened = vi.fn(async () => {
+      const route = await engine(scope, target.id);
+      return {
+        ...route,
+        async inspect(name: string) {
+          if (phase === "inspect") await inspect.wait();
+          return route.inspect(name);
+        },
+        async release() {
+          released();
+          await route.release();
+        },
+      };
+    });
+    const containers = createContainers({ session, targets: [target], engine: opened });
+    const catalog = createCatalog(parseManifest);
+    catalog.register(await readPluginManifest(process.cwd(), nginxLogsId));
+    const tool = catalog.describe(scope, nginxLogsId)!;
+    const audit = await openAudit(directory, {
+      sessionId: scope.sessionId,
+      now: Date.now,
+      maxValueBytes: 1024,
+      describe: () => ({ chat: "A", target: "stage" }),
+    });
+    const propose = vi.fn(() => Promise.resolve({ kind: "deny" } as const));
+    const prepare = createToolPreparation(catalog, {
+      resolveTarget: () => target,
+      facts: () => {
+        throw new Error("Expected the container preparation");
+      },
+      prepareLogs: containers.prepareLogs,
+    });
+    let preparationError: unknown;
+    const execute = createExecution({
+      session,
+      audit,
+      maxPending: 4,
+      authorizeReplay: () => true,
+      approval: { propose, consume: () => false },
+      executor: {
+        start() {
+          throw new Error("Unexpected start");
+        },
+      },
+      async prepareAction(owner, request, final) {
+        try {
+          return await prepare(owner, request, final);
+        } catch (error) {
+          preparationError = error;
+          throw error;
+        }
+      },
+    });
+    const invoke = createToolInvoker(catalog, execute);
+    const call = invoke(scope, {
+      toolId: tool.id,
+      revision: tool.revision,
+      key: {
+        profileId: "fixture",
+        sessionId: scope.sessionId,
+        chatId: chat,
+        dialogId: "test",
+        turnId: "1",
+        callId: phase,
+      },
+      args: { target: target.alias, container: nginx.name },
+    });
+    try {
+      const id = await Promise.race([
+        phase === "inspect" ? inspect.entered : pendingRequest(session, chat, target.id, nginx.id),
+        call.then((reply) => {
+          throw new Error(
+            `Container preparation ended before the checkpoint: ${JSON.stringify(reply)}`,
+            { cause: preparationError },
+          );
+        }),
+      ]);
+      let shared: Promise<boolean> | undefined;
+      if (phase === "shared") {
+        const binding = session.bindContainerRoute(scope, target.id, "fixture:stage")!;
+        shared = session.requestContainer(scope, target.id, nginx.id, undefined, binding);
+      }
+      catalog.remove(tool.id);
+      inspect.release();
+      expect(await call).toMatchObject({ status: "denied" });
+      expect(released).toHaveBeenCalledOnce();
+      expect(propose).not.toHaveBeenCalled();
+      expect(reads).toEqual([]);
+      if (id && shared) {
+        expect(session.snapshot().chats[0]?.containerRequests).toHaveLength(1);
+        session.decideContainer(id, true);
+        expect(await shared).toBe(true);
+      } else {
+        expect(session.snapshot().chats[0]?.containerRequests).toEqual([]);
+        if (id) expect(() => session.decideContainer(id, true)).toThrow();
+        expect(session.containerDecisions(scope, target.id, "fixture:stage").has(nginx.id)).toBe(
+          false,
+        );
+      }
+    } finally {
+      inspect.release();
+      await session.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

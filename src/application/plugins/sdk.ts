@@ -42,7 +42,8 @@ interface Access {
 
 export interface SdkPorts {
   readonly session: Pick<Session, "current">;
-  readonly catalog: Pick<ReturnType<typeof createCatalog>, "describe">;
+  readonly catalog: Pick<ReturnType<typeof createCatalog>, "describe"> &
+    Partial<Pick<ReturnType<typeof createCatalog>, "subscribe">>;
   readonly invokeTool: ReturnType<typeof createToolInvoker>;
   readonly files: Pick<ReturnType<typeof createFiles>, "copy">;
   readonly results: Pick<
@@ -80,6 +81,7 @@ interface State {
   active: boolean;
   requestsOpen: boolean;
   running: boolean;
+  compiled: boolean;
 }
 
 const capabilities = {
@@ -143,9 +145,15 @@ export function createSdk(ports: SdkPorts) {
 
   const states = new WeakMap<Invocation, State>();
   const replies = new WeakMap<SdkReply, { owner: State; guard: ActionGuard | undefined }>();
-  const forms = createForms(ports.forms, ports.results, (scope, notify) =>
-    ports.onChange(scope, notify),
-  );
+  function onChange(scope: Scope, notify: () => void) {
+    const access = ports.onChange(scope, notify);
+    const catalog = ports.catalog.subscribe?.(notify);
+    return () => {
+      access();
+      catalog?.();
+    };
+  }
+  const forms = createForms(ports.forms, ports.results, onChange);
 
   function createInvocation(
     scope: Scope,
@@ -168,6 +176,7 @@ export function createSdk(ports: SdkPorts) {
       active: true,
       requestsOpen: true,
       running: false,
+      compiled: false,
     };
     states.set(ctx, state);
     return ctx;
@@ -217,37 +226,41 @@ export function createSdk(ports: SdkPorts) {
     const { scope } = state.ctx;
     const path = [...state.path, state];
     let lost = false;
-    function current(): boolean {
-      if (lost) return false;
+    function valid(afterStart: boolean): boolean {
       try {
         const access = ports.access(scope);
-        lost =
-          !access ||
-          !ports.session.current(scope) ||
-          !ports.authorize(scope, state.tree.key) ||
-          access.revision !== state.tree.accessRevision ||
-          !required.every((cap) => access.capabilities.includes(cap)) ||
-          !path.every((step, index) => {
-            const tool = ports.describe(scope, step.ctx.toolId);
+        return (
+          !!access &&
+          ports.session.current(scope) &&
+          ports.authorize(scope, state.tree.key) &&
+          access.revision === state.tree.accessRevision &&
+          required.every((cap) => access.capabilities.includes(cap)) &&
+          path.every((step, index) => {
+            const retained = step.compiled && (completion || afterStart);
+            const tool = retained ? undefined : ports.describe(scope, step.ctx.toolId);
+            const allowed = (cap: SdkCapability) =>
+              step.grants.has(cap) && (retained || tool?.capabilities.includes(cap) === true);
             return (
               step.active &&
               (step.requestsOpen || (completion && step === state)) &&
-              tool?.id === step.ctx.toolId &&
-              tool.revision === step.ctx.revision &&
-              required.every((cap) => step.grants.has(cap) && tool.capabilities.includes(cap)) &&
+              (retained || (tool?.id === step.ctx.toolId && tool.revision === step.ctx.revision)) &&
+              required.every(allowed) &&
               (index === path.length - 1 ||
-                (step.grants.has("invoke") &&
-                  tool.capabilities.includes("invoke") &&
-                  access.capabilities.includes("invoke")))
+                (allowed("invoke") && access.capabilities.includes("invoke")))
             );
-          });
+          })
+        );
       } catch {
-        lost = true;
+        return false;
       }
+    }
+    function current(): boolean {
+      lost ||= !valid(false);
       return !lost;
     }
     return {
       current,
+      afterStart: () => valid(true),
       subscribe(cancel) {
         const revoke = () => {
           if (!current()) cancel();
@@ -261,7 +274,7 @@ export function createSdk(ports: SdkPorts) {
           accessSub?.();
         }
         try {
-          accessSub = ports.onChange(scope, revoke);
+          accessSub = onChange(scope, revoke);
           revoke();
           return unsubscribe;
         } catch (error) {
@@ -286,7 +299,7 @@ export function createSdk(ports: SdkPorts) {
       const reply = await ports.invokeTool(
         scope,
         { toolId: id, revision: selected, key, args },
-        guard,
+        { guard, pluginRecipient: { owner: state.ctx } },
       );
       return actionReply(reply);
     }
@@ -372,6 +385,11 @@ export function createSdk(ports: SdkPorts) {
     const lifecycle = guardFor(state, [], true);
     try {
       if (!lifecycle.current()) return denied;
+      const tool = ports.catalog.describe(ctx.scope, ctx.toolId);
+      if (tool?.program) {
+        if (tool.revision !== ctx.revision || !matchesToolInput(tool.input, args)) return invalid;
+        state.compiled = true;
+      }
       const reply = await ports.run(ctx, args, {
         args,
         current: () => lifecycle.current(),

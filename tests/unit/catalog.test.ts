@@ -264,8 +264,8 @@ test("catalog is not authority", async ({ profile }) => {
     });
     expect(
       await execute(a, {
-        ...first,
         key: { ...first.key, callId: "mismatched-tool-revision" },
+        utilityVersion: first.utilityVersion,
         input: { toolId: replacement.id, revision: tool.revision, args: validArgs },
       }),
     ).toMatchObject({ status: "denied", code: "PREPARE_FAILED" });

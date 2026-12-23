@@ -21,7 +21,7 @@ export function createPipelinePlanner(
     const target = resolveTarget(source.target);
     if (!target) throw new TypeError("Unavailable pipeline target");
 
-    const limits = pipelineLimits(catalog, scope, parsed.stages);
+    const templates = pipelineLimits(catalog, scope, parsed.stages);
 
     const resources: Resource[] = [
       { kind: "file", targetId: target.id, path: source.path, access: "read" },
@@ -41,7 +41,7 @@ export function createPipelinePlanner(
       effect: destination ? "write" : "read",
       action: {
         kind: "ssh",
-        command: { kind: "pipeline", stages: parsed.stages, limits },
+        command: { kind: "pipeline", stages: parsed.stages, ...templates },
         targetIds: [target.id],
         resources,
         ...(destination && {

@@ -25,7 +25,8 @@ export interface ToolSpec extends ToolSummary {
   readonly version: string;
   readonly sdkVersion: string;
   readonly input: Readonly<Record<string, InputField>>;
-  readonly capabilities: readonly ("ssh" | "sftp" | "sql")[];
+  readonly capabilities: readonly (SdkCapability | "sftp")[];
+  readonly program?: PluginProgram;
   readonly templates: readonly SshTemplate[];
   readonly result: {
     readonly type: "text" | "json";
@@ -34,6 +35,25 @@ export interface ToolSpec extends ToolSummary {
   readonly proposalSql?: string;
   readonly streams: readonly ("stdout" | "stderr")[];
 }
+
+export interface PluginProgram {
+  readonly entry: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export const pluginExamples = "tests/contract.json";
+const sdkCapabilities: readonly SdkCapability[] = [
+  "ssh",
+  "ssh-proposal",
+  "files",
+  "sql",
+  "pipeline",
+  "form",
+  "editor",
+  "table",
+  "results",
+  "invoke",
+];
 
 export interface ToolCall {
   readonly key: {
@@ -99,7 +119,7 @@ function text(value: unknown, max: number): value is string {
   );
 }
 
-function identifier(value: unknown): value is string {
+export function pluginId(value: unknown): value is string {
   return text(value, 128) && /^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*$/.test(value);
 }
 
@@ -173,7 +193,7 @@ function parseInput(raw: unknown, toolId: string): ToolSpec["input"] {
     !keys.every((key) => typeof key === "string") ||
     !keys.every(
       (key) =>
-        (identifier(key) || (isSqlTool(toolId) && key === "connectionId")) &&
+        (pluginId(key) || (isSqlTool(toolId) && key === "connectionId")) &&
         !Object.hasOwn(Object.prototype, key),
     )
   ) {
@@ -186,7 +206,7 @@ function parseInput(raw: unknown, toolId: string): ToolSpec["input"] {
 function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): SshTemplate {
   if (!hasFields(raw, "id", "target", "executable", "args")) invalid("templates");
   const { id, target, executable } = raw;
-  if (!identifier(id) || !identifier(target) || !Object.hasOwn(input, target)) invalid("templates");
+  if (!pluginId(id) || !pluginId(target) || !Object.hasOwn(input, target)) invalid("templates");
   const field = input[target];
   if (field?.type !== "string" || !field.required) invalid("templates.target");
   if (
@@ -225,11 +245,13 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
 }
 
 export function parseManifest(raw: unknown): ToolSpec {
-  const hasEntry = hasFields(raw, ...manifestFields, "entry");
+  const legacyEntry = hasFields(raw, ...manifestFields, "entry");
+  if (legacyEntry) throw new ManifestError("UNSUPPORTED", "TypeScript plugins are unavailable");
+  const hasEntry = hasFields(raw, ...manifestFields, "entry", "files");
   const hasProposal = hasFields(raw, ...manifestFields, "proposalSql");
   if (!hasEntry && !hasProposal && !hasFields(raw, ...manifestFields)) invalid("manifest");
   const { id, name, description, version: release } = raw;
-  if (!identifier(id)) invalid("id");
+  if (!pluginId(id) || id === "pipeline" || id === "container-restart") invalid("id");
   const proposalSql = hasProposal ? raw.proposalSql : undefined;
   if (id === postgresLocksId ? !text(proposalSql, 65_536) : hasProposal) invalid("proposalSql");
   if (!text(name, 128)) invalid("name");
@@ -241,16 +263,22 @@ export function parseManifest(raw: unknown): ToolSpec {
   }
 
   const input = parseInput(raw.input, id);
-  const capabilities = list<"ssh" | "sftp" | "sql">(
+  const capabilities = list<ToolSpec["capabilities"][number]>(
     raw.capabilities,
-    1,
+    hasEntry ? sdkCapabilities.length : 1,
     "capabilities",
     (capability) => {
-      const expected = isSqlTool(id) ? "sql" : id === "nginx-compare" ? "sftp" : "ssh";
-      if (capability !== expected) invalid("capabilities");
-      return expected;
+      if (hasEntry) {
+        const found = sdkCapabilities.find((item) => item === capability);
+        if (found) return found;
+      } else {
+        const expected = isSqlTool(id) ? "sql" : id === "nginx-compare" ? "sftp" : "ssh";
+        if (capability === expected) return expected;
+      }
+      return invalid("capabilities");
     },
   );
+  if (new Set(capabilities).size !== capabilities.length) invalid("capabilities");
   const templates = list(raw.templates, 16, "templates", (item) => parseTemplate(item, input, id));
   if (
     new Set(templates.map((item) => item.id)).size !== templates.length ||
@@ -273,18 +301,52 @@ export function parseManifest(raw: unknown): ToolSpec {
   });
   if (new Set(streams).size !== streams.length) invalid("streams");
 
+  let program: PluginProgram | undefined;
   if (hasEntry) {
-    const { entry } = raw;
+    const { entry, files } = raw;
+    const source = /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.ts$/;
+    if (typeof entry !== "string" || !source.test(entry)) invalid("entry");
+    if (files === null || typeof files !== "object") invalid("files");
+    const paths = Reflect.ownKeys(files);
     if (
-      typeof entry !== "string" ||
-      entry.length > 256 ||
-      !/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.ts$/.test(entry)
-    ) {
-      invalid("entry");
-    }
-    throw new ManifestError("UNSUPPORTED", "TypeScript plugins are unavailable");
-  }
-  if (id === "nginx-compare") {
+      paths.length > 65 ||
+      !paths.every(
+        (path): path is string =>
+          typeof path === "string" &&
+          path.length <= 256 &&
+          (path === pluginExamples || source.test(path)),
+      ) ||
+      !hasFields(files, ...paths) ||
+      !Object.hasOwn(files, entry) ||
+      !Object.hasOwn(files, pluginExamples)
+    )
+      invalid("files");
+    program = {
+      entry,
+      files: Object.fromEntries(
+        paths.sort().map((path) => {
+          const hash = files[path];
+          if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) invalid("files");
+          return [path, hash];
+        }),
+      ),
+    };
+    if (templates.length || streams.length || result.type !== "text") invalid("program");
+    if (
+      [
+        "hostname",
+        "ssh-command",
+        "cat",
+        "grep",
+        "tail",
+        "nginx-compare",
+        "nginx-logs",
+        sqlExecId,
+        postgresLocksId,
+      ].includes(id)
+    )
+      invalid("id");
+  } else if (id === "nginx-compare") {
     if (templates.length !== 0 || !capabilities.includes("sftp")) invalid("capabilities");
     if (result.type !== "json" || streams.length !== 0) invalid("result");
     const fields = ["from_server_id", "from_path", "to_server_id", "to_path"] as const;
@@ -360,6 +422,7 @@ export function parseManifest(raw: unknown): ToolSpec {
     templates,
     result: { type: result.type, maxBytes: result.maxBytes },
     streams,
+    ...(program && { program }),
     ...(typeof proposalSql === "string" && { proposalSql }),
   };
 }

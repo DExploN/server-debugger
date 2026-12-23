@@ -105,6 +105,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     utilityId: tool.id,
     executable: template.executable,
     args: template.args,
+    input: tool.input,
     description: tool.description,
     effect: "read",
   });

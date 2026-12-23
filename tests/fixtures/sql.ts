@@ -118,7 +118,7 @@ export async function sqlFixture(factory: DriverFactory, open?: () => Promise<vo
     async () => {
       throw new Error("Unexpected SSH dispatch");
     },
-    { query: (scope, call) => queries.query(scope, call) },
+    { query: (...args) => queries.query(...args) },
   );
   function key(scope: Scope, callId: string) {
     return {

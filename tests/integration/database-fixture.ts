@@ -201,7 +201,7 @@ export async function fixtures(t: TestContext, name: string, options: readonly F
     async () => {
       throw new Error("Unexpected tool");
     },
-    { query: (scope, call) => queries.query(scope, call) },
+    { query: (...args) => queries.query(...args) },
   );
   const passwords = options.map((entry) => entry.password ?? process.env.SD_DB_PASSWORD);
   function checked<T>(value: T, channel: "REPLY" | "APPROVAL" | "AUDIT"): T {

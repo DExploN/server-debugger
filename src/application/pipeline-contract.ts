@@ -34,13 +34,14 @@ export function pipelineLimits(
   catalog: Catalog,
   scope: Scope,
   stages: readonly Stage[],
-): PipelineLimits {
+): { readonly limits: PipelineLimits; readonly templateInputs: readonly ToolSpec["input"][] } {
   let maxBytes = 4096;
   let streams: ToolSpec["streams"] = ["stdout", "stderr"];
+  const templateInputs: ToolSpec["input"][] = [];
   for (const stage of stages) {
     const tool = catalog.describe(scope, stage.toolId);
     const input = tool && pipelineInput(tool, stage.toolId);
-    if (!input || tool?.revision !== stage.revision)
+    if (!tool || !input || tool.revision !== stage.revision)
       throw new TypeError("Unavailable pipeline template");
     const { argument, target } = input;
     const value =
@@ -58,8 +59,9 @@ export function pipelineLimits(
     ) {
       throw new TypeError("Pipeline argument exceeds template limits");
     }
+    templateInputs.push(tool.input);
     maxBytes = Math.min(maxBytes, tool.result.maxBytes);
     streams = streams.filter((stream) => tool.streams.includes(stream));
   }
-  return { maxBytes, streams };
+  return { limits: { maxBytes, streams }, templateInputs };
 }

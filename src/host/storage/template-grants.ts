@@ -33,6 +33,34 @@ function isKeyArgument(value: unknown): boolean {
   );
 }
 
+function isInputKey(input: unknown): boolean {
+  if (!Array.isArray(input) || input.length > 64) return false;
+  let previous = "";
+  for (const field of input as unknown[]) {
+    if (!Array.isArray(field)) return false;
+    const [name, type, required, min, max] = field as unknown[];
+    if (typeof name !== "string" || name <= previous || typeof required !== "boolean") return false;
+    previous = name;
+    if (type === "boolean" && field.length === 3) continue;
+    if (
+      field.length !== 5 ||
+      typeof min !== "number" ||
+      typeof max !== "number" ||
+      !Number.isFinite(min) ||
+      !Number.isFinite(max) ||
+      min > max ||
+      (type !== "number" &&
+        (type !== "string" ||
+          min < 0 ||
+          max > 65_536 ||
+          !Number.isInteger(min) ||
+          !Number.isInteger(max)))
+    )
+      return false;
+  }
+  return true;
+}
+
 function isReadTemplateKey(key: unknown): key is TemplateKey {
   if (typeof key !== "string") return false;
   let value: unknown;
@@ -41,15 +69,16 @@ function isReadTemplateKey(key: unknown): key is TemplateKey {
   } catch {
     return false;
   }
-  if (!Array.isArray(value) || value.length !== 4) return false;
+  if (!Array.isArray(value) || (value.length !== 4 && value.length !== 5)) return false;
 
-  const [utilityId, executable, args, effect] = value;
+  const [utilityId, executable, args, effect, input] = value as unknown[];
   return (
     typeof utilityId === "string" &&
     typeof executable === "string" &&
     Array.isArray(args) &&
     args.every(isKeyArgument) &&
     effect === "read" &&
+    (value.length === 4 || isInputKey(input)) &&
     JSON.stringify(value) === key
   );
 }

@@ -1,4 +1,5 @@
 import type { Grants } from "../domain/access";
+import type { ActionGuard } from "./approval";
 
 export type ChatId = string;
 
@@ -71,6 +72,7 @@ export interface Session {
     containerId: string,
     details?: ContainerRequestDetails,
     binding?: ContainerRouteBinding,
+    guard?: ActionGuard,
   ): Promise<boolean>;
   decideContainer(requestId: string, allow: boolean): void;
   snapshot(): SessionSnapshot;
@@ -85,6 +87,7 @@ interface PendingRequest {
   readonly grants: Grants;
   readonly binding: ContainerRouteBinding | undefined;
   readonly decision: PromiseWithResolvers<boolean>;
+  readonly consumers: Set<() => boolean>;
 }
 
 export function createContainerRequests(
@@ -138,42 +141,69 @@ export function createContainerRequests(
     containerId: string,
     details?: ContainerRequestDetails,
     binding?: ContainerRouteBinding,
+    guard?: ActionGuard,
   ): Promise<boolean> {
     if (typeof containerId !== "string" || containerId.length > 256 || !containerId.trim()) {
       return false;
     }
     const grants = currentGrants(scope);
-    if (!grants?.serverIds.has(serverId) || bindingFor(grants, serverId) !== binding) return false;
-
-    const saved = grants.containerDecisions.get(serverId)?.get(containerId);
-    if (saved === false) return false;
-    let answer: boolean | Promise<boolean> = true;
-    if (saved === undefined) {
-      let request = Array.from(pending.values()).find(
-        ({ grants: owner, view }) =>
-          owner === grants && view.serverId === serverId && view.containerId === containerId,
-      );
-      if (!request) {
-        const requestId = `${sessionId}:container:${++nextRequestId}`;
-        request = {
-          view: { requestId, serverId, containerId, ...details },
-          scope,
-          grants,
-          binding,
-          decision: Promise.withResolvers<boolean>(),
-        };
-        pending.set(requestId, request);
-        changed();
-      }
-      answer = request.decision.promise;
+    const active = () => guard?.current() ?? true;
+    if (!grants?.serverIds.has(serverId) || bindingFor(grants, serverId) !== binding || !active()) {
+      return false;
     }
-    return (
-      (await answer) &&
+
+    const granted = () =>
+      active() &&
       currentGrants(scope) === grants &&
       grants.serverIds.has(serverId) &&
       bindingFor(grants, serverId) === binding &&
-      grants.containerDecisions.get(serverId)?.get(containerId) === true
+      grants.containerDecisions.get(serverId)?.get(containerId) === true;
+    const saved = grants.containerDecisions.get(serverId)?.get(containerId);
+    if (saved !== undefined) return Promise.resolve(saved).then((allowed) => allowed && granted());
+    const existing = Array.from(pending.values()).find(
+      ({ grants: owner, view }) =>
+        owner === grants && view.serverId === serverId && view.containerId === containerId,
     );
+    const request = existing ?? {
+      view: {
+        requestId: `${sessionId}:container:${++nextRequestId}`,
+        serverId,
+        containerId,
+        ...details,
+      },
+      scope,
+      grants,
+      binding,
+      decision: Promise.withResolvers<boolean>(),
+      consumers: new Set<() => boolean>(),
+    };
+    const { requestId } = request.view;
+    const cancelled = Promise.withResolvers<boolean>();
+    function remove() {
+      request.consumers.delete(active);
+      if (request.consumers.size === 0 && pending.get(requestId) === request) {
+        pending.delete(requestId);
+        request.decision.resolve(false);
+        changed();
+      }
+    }
+
+    request.consumers.add(active);
+    if (!existing) pending.set(requestId, request);
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = guard?.subscribe(() => {
+        if (active()) return;
+        remove();
+        cancelled.resolve(false);
+      });
+      if (!active()) return false;
+      if (!existing) changed();
+      return (await Promise.race([request.decision.promise, cancelled.promise])) && granted();
+    } finally {
+      unsubscribe?.();
+      remove();
+    }
   }
 
   function decideContainer(requestId: string, allow: boolean): void {
@@ -181,9 +211,10 @@ export function createContainerRequests(
     if (!request) throw new Error("Container request is no longer active");
     pending.delete(requestId);
 
-    const { grants, scope, view, binding, decision } = request;
+    const { grants, scope, view, binding, decision, consumers } = request;
     const { serverId, containerId } = view;
     const current =
+      [...consumers].some((active) => active()) &&
       currentGrants(scope) === grants &&
       grants.serverIds.has(serverId) &&
       bindingFor(grants, serverId) === binding;

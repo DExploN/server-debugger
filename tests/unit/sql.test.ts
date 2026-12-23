@@ -277,3 +277,103 @@ test("a tunnel closed after the prompt prevents dispatch", async () => {
   expect(await f.audit.entries({})).toEqual([]);
   expect(await f.audit.unresolved()).toEqual([]);
 });
+
+test.each(["agent", "private", "save"] as const)(
+  "SQL delivery %s uses the recipient selected by the trusted caller",
+  async (delivery) => {
+    const f = await sqlFixture(() => ({
+      execute: async () => ({
+        columns: [
+          { id: 0, heading: "public" },
+          { id: 1, heading: "private" },
+        ],
+        rows: [
+          {
+            id: 0,
+            cells: [
+              { value: "public-cell", sources: ["public"] },
+              { value: "private-cell", sources: ["private"] },
+            ],
+          },
+        ],
+      }),
+    }));
+    const connectionId = await f.connectDb(f.login);
+    const tool = f.catalog.describe(f.owner, "sql-exec")!;
+    for (const [index, sdk] of [false, true].entries()) {
+      const args = { connectionId, sql: "SELECT 42" };
+      const call = {
+        toolId: tool.id,
+        revision: tool.revision,
+        key: f.key(f.owner, String(index)),
+        args,
+      };
+      const recipient = sdk ? { pluginRecipient: { owner: {} } } : undefined;
+      const running = f.queries.query(f.owner, call, recipient);
+      f.approval.decide((await f.prompt(index * 2)).id, {
+        kind: "edit",
+        input: { ...args, delivery },
+      });
+      f.approval.decide((await f.prompt(index * 2 + 1)).id, { kind: "allow" });
+      const reply = await running;
+      const result = reply.status === "ok" ? reply.result : undefined;
+      if (sdk || delivery === "agent") {
+        expect(result).toMatchObject({ kind: "data", rows: [["public-cell"]] });
+      } else if (delivery === "private") {
+        expect(result).toEqual({ kind: "status", mode: "private" });
+      } else {
+        expect(result).toMatchObject({ kind: "reference", mode: "save" });
+        expect(result).not.toHaveProperty("rows");
+      }
+      expect(JSON.stringify(reply)).not.toContain("private-cell");
+      expect(await f.queries.query(f.owner, call, recipient)).toEqual({ status: "ok" });
+    }
+  },
+);
+
+test.each(["remove", "update", "after-allow"] as const)(
+  "direct SQL query cannot start after revision loss (%s)",
+  async (change) => {
+    const start = vi.fn(async () => ({ columns: [], rows: [] }));
+    const f = await sqlFixture(() => ({ execute: start }));
+    const connectionId = await f.connectDb(f.login);
+    const tool = f.catalog.describe(f.owner, "sql-exec")!;
+    const { revision, ...manifest } = tool;
+    const barrier = gate();
+    if (change === "after-allow") {
+      const prepare = f.audit.prepare.bind(f.audit);
+      vi.spyOn(f.audit, "prepare").mockImplementation(async (...args) => {
+        const intent = await prepare(...args);
+        await barrier.wait();
+        return intent;
+      });
+    }
+    const effect = f.queries.query(f.owner, {
+      toolId: tool.id,
+      revision,
+      key: f.key(f.owner, change),
+      args: { connectionId, sql: "SELECT 42" },
+    });
+    try {
+      const prompt = await f.prompt(0);
+      if (change === "after-allow") {
+        f.approval.decide(prompt.id, { kind: "allow" });
+        await barrier.entered;
+      }
+      if (change === "update") {
+        await f.catalog.refresh(
+          tool.id,
+          () => Promise.resolve({ raw: { ...manifest, description: "Updated SQL tool" } }),
+          () => Promise.resolve(true),
+        );
+      } else f.catalog.remove(tool.id);
+      expect(f.approval.pendingCount()).toBe(0);
+      expect(() => f.approval.decide(prompt.id, { kind: "allow" })).toThrow();
+      barrier.release();
+      expect(await effect).toEqual({ status: "denied" });
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      barrier.release();
+    }
+  },
+);

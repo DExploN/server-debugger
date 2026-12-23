@@ -44,6 +44,7 @@ export async function sdkFixture(
     maxDepth?: number;
     grants?: readonly SdkCapability[];
     finalPrepare?: () => Promise<void>;
+    afterRead?: () => Promise<void>;
   } = {},
 ) {
   const sqlStarts = vi.fn((_statement: string) =>
@@ -132,28 +133,28 @@ export async function sdkFixture(
       return {
         fingerprint: "fixture",
         async release() {},
-        transfer(plan, operation) {
-          if (!operation.current() || plan.action.kind !== "sftp")
-            return Promise.resolve({ status: "notSent" });
+        async transfer(plan, operation) {
+          if (!operation.current() || plan.action.kind !== "sftp") return { status: "notSent" };
           const { source, destination } = plan.action;
           const bytes = storage.get(source.path);
-          if (!bytes) return Promise.resolve({ status: "notSent" });
+          if (!bytes) return { status: "notSent" };
           if (operation.kind === "read") operation.receive(bytes);
           else {
             const old = destination && storage.get(destination.path);
             if (!destination || !old || !operation.matches(bytes, old))
-              return Promise.resolve({ status: "notSent" });
+              return { status: "notSent" };
             storage.set(destination.path, new Uint8Array(operation.bytes));
           }
           transfers(operation.kind);
-          return Promise.resolve({ status: "ok" });
+          if (operation.kind === "read") await options.afterRead?.();
+          return { status: "ok" };
         },
       };
     },
   });
   const diffs: Awaited<ReturnType<typeof files.compare>>[] = [];
   const invokeTool = createToolInvoker(catalog, execute, {
-    query: (owner, call, guard) => queries.query(owner, call, guard),
+    query: (...args) => queries.query(...args),
     compare: (owner, pair, request) =>
       files.invokeCompare(owner, pair, request, (diff) => {
         diffs.push(diff);

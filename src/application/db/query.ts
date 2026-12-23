@@ -5,7 +5,7 @@ import type { Facts } from "../../domain/policy";
 import { createExecution } from "../execute";
 import { hasFields } from "../fields";
 import { isSqlTool, postgresLocksId, sqlExecId, type createCatalog } from "../plugins/catalog";
-import type { ActionGuard, ActionKey, ActionReply, ExecutionPorts } from "../ports";
+import type { ActionKey, ActionReply, ExecutionPorts, ToolInvocationOptions } from "../ports";
 import { capResultData } from "../results";
 import type { Scope } from "../session";
 import type { createConnections } from "./connections";
@@ -58,7 +58,7 @@ export function createSqlQueries({
   connections,
   ...ports
 }: Omit<ExecutionPorts, "executor" | "prepareAction"> & {
-  catalog: Pick<ReturnType<typeof createCatalog>, "describe">;
+  catalog: Pick<ReturnType<typeof createCatalog>, "describe" | "actionGuard">;
   connections: Pick<ReturnType<typeof createConnections>, "owns" | "target" | "driver">;
 }) {
   const execute = createExecution({
@@ -164,7 +164,7 @@ export function createSqlQueries({
     version: string,
     budget: number,
     postgresOnly = false,
-    guard?: ActionGuard,
+    options?: ToolInvocationOptions,
   ): Promise<ActionReply> {
     if (
       key.sessionId !== scope.sessionId ||
@@ -179,14 +179,18 @@ export function createSqlQueries({
         key: { ...key, actionId },
         utilityVersion: version,
         input,
-        ...(guard && { guard, resultAudience: "plugin" }),
+        ...options,
       }),
       budget,
     );
   }
 
   return {
-    async query(scope: Scope, call: ToolCall, guard?: ActionGuard): Promise<ActionReply> {
+    async query(
+      scope: Scope,
+      call: ToolCall,
+      options?: ToolInvocationOptions,
+    ): Promise<ActionReply> {
       if (!isSqlTool(call.toolId)) return invalid;
       const tool = catalog.describe(scope, call.toolId);
       if (!tool) return { status: "denied", code: "UNAVAILABLE" };
@@ -222,7 +226,7 @@ export function createSqlQueries({
         tool.revision,
         tool.result.maxBytes,
         tool.id === postgresLocksId,
-        guard,
+        { ...options, guard: catalog.actionGuard(tool.id, tool.revision, options?.guard) },
       );
     },
     async submitSql(scope: Scope, key: ToolCall["key"], input: unknown): Promise<ActionReply> {

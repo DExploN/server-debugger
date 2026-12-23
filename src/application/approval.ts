@@ -6,6 +6,8 @@ import type { Verdict } from "../domain/policy";
 export interface ActionGuard {
   current(): boolean;
   subscribe(cancel: () => void): () => void;
+  /** Rechecks delivery permissions after this action has reached its executor. */
+  afterStart?(): boolean;
   acceptsInput?(input: unknown): boolean;
 }
 
@@ -186,7 +188,7 @@ function describeCommand(
     const { kind, text, stdin } = command;
     return { kind, text, ...(stdin !== undefined && { stdin }) };
   }
-  const { utilityId, executable, description, effect } = command.template;
+  const { utilityId, executable, description, effect, input } = command.template;
   const parameters: Record<string, string | number> = Object.create(null);
   const args = command.template.args.map((arg) => {
     if (typeof arg === "string") return arg;
@@ -202,7 +204,7 @@ function describeCommand(
   });
   return {
     kind: "template",
-    template: { utilityId, executable, description, args, effect },
+    template: { utilityId, executable, description, args, effect, ...(input && { input }) },
     parameters,
   };
 }

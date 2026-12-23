@@ -17,12 +17,19 @@ export interface ActionKey {
   readonly actionId: string;
 }
 
-export interface ActionRequest {
+export interface PluginRecipient {
+  readonly owner: object;
+}
+
+export interface ToolInvocationOptions {
+  readonly guard?: ActionGuard;
+  readonly pluginRecipient?: PluginRecipient;
+}
+
+export interface ActionRequest extends ToolInvocationOptions {
   readonly key: ActionKey;
   readonly utilityVersion: string;
   readonly input: unknown;
-  readonly guard?: ActionGuard;
-  readonly resultAudience?: "plugin";
 }
 
 export type { ActionGuard } from "./approval";

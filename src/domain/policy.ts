@@ -184,12 +184,14 @@ function assessSsh(
     )
       return "deny";
 
-    for (const stage of stages) {
+    for (const [index, stage] of stages.entries()) {
+      const input = command.templateInputs?.[index];
       if (
         !facts.isTemplateAllowed(
           templateKey({
             ...pipelineTemplate(stage.toolId),
             utilityId: stage.toolId,
+            ...(input && { input }),
             description: "",
             effect: "read",
           }),

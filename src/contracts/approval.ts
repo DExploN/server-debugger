@@ -1,3 +1,4 @@
+import type { ToolSpec } from "./plugin";
 import type { DbDestination } from "./database";
 
 type FileResource<Access extends "read" | "write" = "read" | "write"> = {
@@ -43,6 +44,7 @@ type Command =
         readonly description: string;
         readonly args: readonly TemplateArgument[];
         readonly effect: ApprovalPrompt["effect"];
+        readonly input?: ToolSpec["input"];
       };
       readonly parameters: Readonly<Record<string, string | number>>;
     };

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
-import { createFileTools } from "../application/plugins/invoke";
+import { createCompiledPluginInvoker, createFileTools } from "../application/plugins/invoke";
 import { createConnections, type DbTarget } from "../application/db/connections";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
@@ -16,58 +16,13 @@ import { mysql } from "../host/db/mysql";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
-import { readPluginManifest } from "../host/plugins/read";
+import { pluginLimits, watchPlugins } from "../host/plugins/watch";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
 import { createTargetResolver, loadSshProfile, type SshProfile } from "../host/ssh/target";
 import { createTunnelAdapter } from "../host/ssh/tunnel";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
-
-async function loadCatalog() {
-  const catalog = createCatalog(parseManifest);
-  // The launchers run from the checkout even when the main bundle is outside it.
-  const projectRoot = process.cwd();
-  const launcher = await lstat(join(projectRoot, "scripts", "start-isolated.mjs")).catch(
-    () => undefined,
-  );
-  if (!launcher?.isFile()) {
-    console.warn("SSH plugins unavailable: expected the application project root");
-    return catalog;
-  }
-
-  for (const plugin of [
-    "hostname",
-    "ssh-command",
-    "cat",
-    "grep",
-    "tail",
-    "nginx-compare",
-    "nginx-logs",
-    "sql-exec",
-    "postgres-locks",
-  ]) {
-    try {
-      const result = catalog.register(await readPluginManifest(projectRoot, plugin));
-      if (result.code !== "OK") {
-        // Allow only fixed parser messages through the startup log.
-        const reason =
-          result.code === "UNSUPPORTED" && result.message === "TypeScript plugins are unavailable"
-            ? "ISOLATION_UNAVAILABLE"
-            : result.code === "UNSUPPORTED" && result.message === "Unsupported plugin SDK version"
-              ? result.message
-              : result.code;
-        console.warn(`Plugin ${plugin} unavailable: ${reason}`);
-      }
-    } catch (error) {
-      // Parser and filesystem errors may include manifest text or local paths.
-      const reason =
-        error instanceof SyntaxError ? "invalid manifest JSON" : "manifest unavailable";
-      console.warn(`Plugin ${plugin} unavailable: ${reason}`);
-    }
-  }
-  return catalog;
-}
 
 async function loadTargetRegistry(directory: string): Promise<{
   profile?: SshProfile;
@@ -93,7 +48,7 @@ async function startDesktop() {
   const { profile, reason } = await loadTargetRegistry(app.getPath("userData"));
   const targets = profile?.targets ?? [];
   const session = createSession(targets, sessionId);
-  const catalog = await loadCatalog();
+  const catalog = createCatalog(parseManifest);
   const sshPath = "/usr/bin/ssh";
   const targetIds = new Set(targets.map(({ id }) => id));
   function facts(scope: Scope) {
@@ -143,11 +98,29 @@ async function startDesktop() {
       worker: resolve(__dirname, "../workers/index.cjs"),
       sandbox: resolve(__dirname, "../workers/sandbox.node"),
     });
+  // Launchers keep the trusted checkout as cwd even when the bundle is in SD_OUT.
+  const projectRoot = process.cwd();
+  const launcher = await lstat(join(projectRoot, "scripts", "start-isolated.mjs")).catch(
+    () => undefined,
+  );
+  const watcher =
+    launcher?.isFile() &&
+    watchPlugins({
+      projectRoot,
+      catalog,
+      ...(plugins && { runPlugin: plugins.runPlugin }),
+      report: (id, reason) =>
+        console.warn(id ? `Plugin ${id}: ${reason}` : `Plugin catalog: ${reason}`),
+    });
+  if (watcher) await watcher.ready;
+  else console.warn("Plugin catalog unavailable: expected the application project root");
   const services = {
     session,
     codex: createCodexHost(app.getPath("userData")),
     catalog,
     plugins,
+    runPlugin:
+      plugins && createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
     ssh: profile && createSshCommands({ profile, sshPath, session, catalog, facts }),
     files:
       profile &&
@@ -206,12 +179,16 @@ async function startDesktop() {
     await closed?.catch(() => {});
     await Promise.allSettled([
       services.codex.close(),
-      services.plugins && services.plugins.close(),
+      Promise.all([watcher && watcher.close(), services.plugins && services.plugins.close()]),
     ]);
     throw error;
   }
   await closed.catch(() => {});
-  await Promise.all([services.codex.close(), services.plugins && services.plugins.close()]);
+  await Promise.all([
+    services.codex.close(),
+    watcher && watcher.close(),
+    services.plugins && services.plugins.close(),
+  ]);
   app.quit();
 }
 

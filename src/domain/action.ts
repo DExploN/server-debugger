@@ -13,12 +13,24 @@ type Substitution = { readonly parameter: string } & (
   | { readonly type: "path" }
 );
 
+type TemplateInput = Readonly<
+  Record<
+    string,
+    { readonly required: boolean } & (
+      | { readonly type: "string"; readonly minLength: number; readonly maxLength: number }
+      | { readonly type: "number"; readonly min: number; readonly max: number }
+      | { readonly type: "boolean" }
+    )
+  >
+>;
+
 export interface Template {
   readonly utilityId: string;
   readonly executable: string;
   readonly description: string;
   readonly args: readonly (string | Substitution)[];
   readonly effect: Effect;
+  readonly input?: TemplateInput;
 }
 
 export function isHostnameTemplate(template: Pick<Template, "executable" | "args">): boolean {
@@ -47,7 +59,23 @@ export function templateKey(template: Template): TemplateKey {
     if (arg.type === "integer") return [arg.parameter, arg.type, arg.min, arg.max];
     return [arg.parameter, arg.type];
   });
-  return JSON.stringify([template.utilityId, template.executable, args, template.effect]);
+  const input =
+    template.input &&
+    Object.entries(template.input)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, field]) => {
+        const base = [name, field.type, field.required];
+        if (field.type === "string") return [...base, field.minLength, field.maxLength];
+        if (field.type === "number") return [...base, field.min, field.max];
+        return base;
+      });
+  return JSON.stringify([
+    template.utilityId,
+    template.executable,
+    args,
+    template.effect,
+    ...(input ? [input] : []),
+  ]);
 }
 
 type FileResource<Access extends "read" | "write" = "read" | "write"> = {
@@ -70,6 +98,7 @@ type Command =
       readonly kind: "pipeline";
       readonly stages: readonly Stage[];
       readonly limits: PipelineLimits;
+      readonly templateInputs?: readonly TemplateInput[];
     }
   | {
       readonly kind: "template";

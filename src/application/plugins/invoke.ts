@@ -2,7 +2,6 @@ import type {
   PluginInvocation,
   PluginLimits,
   PluginRunReply,
-  PluginStart,
 } from "../../contracts/plugin-runtime";
 import type { SdkReply } from "../../contracts/sdk";
 import type { ToolCall, ToolSpec } from "../../contracts/plugin";
@@ -23,12 +22,15 @@ import type {
   ActionRequest,
   DeliveredOutput,
   ExecutionPorts,
+  ToolInvocationOptions,
 } from "../ports";
 import type { Scope, Target } from "../session";
 import { catId, compareId, isSqlTool, sshCommandId } from "./catalog";
-import type { createCatalog } from "./catalog";
+import type { CompiledBundle, createCatalog } from "./catalog";
+import type { Lease } from "./refresh";
 
-type Catalog = Pick<ReturnType<typeof createCatalog>, "describe">;
+type Catalog = Pick<ReturnType<typeof createCatalog>, "describe"> &
+  Partial<Pick<ReturnType<typeof createCatalog>, "actionGuard">>;
 const actionId = "tool";
 
 function validString(
@@ -49,6 +51,7 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
   const tool = catalog.describe(scope, id);
   if (!tool) return { status: "denied", code: "UNAVAILABLE" } as const;
   if (revision !== tool.revision) return { status: "denied", code: "STALE" } as const;
+  if (tool.program) return { status: "denied", code: "UNAVAILABLE" } as const;
 
   if (tool.id === compareId) {
     if (
@@ -175,7 +178,7 @@ export function createToolInvoker(
     compare,
     query,
   }: {
-    query?: (scope: Scope, call: ToolCall, guard?: ActionGuard) => Promise<ActionReply>;
+    query?: (scope: Scope, call: ToolCall, options?: ToolInvocationOptions) => Promise<ActionReply>;
     compare?: (
       scope: Scope,
       pair: readonly [FileRef, FileRef],
@@ -183,44 +186,73 @@ export function createToolInvoker(
     ) => Promise<ActionReply>;
   } = {},
 ) {
-  return async (scope: Scope, call: ToolCall, guard?: ActionGuard): Promise<ActionReply> => {
-    if (guard && !guard.current()) return { status: "denied", code: "DENIED" };
+  return async (
+    scope: Scope,
+    call: ToolCall,
+    options: ToolInvocationOptions = {},
+  ): Promise<ActionReply> => {
+    const { guard: parent, pluginRecipient } = options;
+    if (parent && !parent.current()) return { status: "denied", code: "DENIED" };
     const { toolId, revision } = call;
-    const guarded = guard
-      ? {
-          guard: {
-            current: () => guard.current(),
-            subscribe: (cancel: () => void) => guard.subscribe(cancel),
-            acceptsInput: (input: unknown) =>
-              hasFields(input, "toolId", "revision", "args") &&
-              input.toolId === toolId &&
-              input.revision === revision &&
-              (guard.acceptsInput?.(input) ?? true),
-          },
-        }
-      : {};
+    if (isSqlTool(toolId)) {
+      return query ? query(scope, call, options) : { status: "denied", code: "UNAVAILABLE" };
+    }
+    const guard =
+      toolId === pipelineId ? parent : (catalog.actionGuard?.(toolId, revision, parent) ?? parent);
+    const checkedGuard = (
+      selected: ActionGuard | undefined,
+      acceptsArgs?: (args: unknown) => boolean,
+    ) =>
+      selected
+        ? {
+            guard: {
+              current: () => selected.current(),
+              subscribe: (cancel: () => void) => selected.subscribe(cancel),
+              afterStart: () => selected.afterStart?.() ?? selected.current(),
+              acceptsInput: (input: unknown) =>
+                hasFields(input, "toolId", "revision", "args") &&
+                input.toolId === toolId &&
+                input.revision === revision &&
+                (acceptsArgs?.(input.args) ?? true) &&
+                (selected.acceptsInput?.(input) ?? true),
+            },
+          }
+        : {};
     if (call.toolId === pipelineId) {
       if (call.revision !== pipelineRevision) return { status: "denied", code: "STALE" };
       const args = parsePipeline(call.args);
       if (!args) return { status: "denied", code: "INVALID" };
       let limits: PipelineLimits;
       try {
-        limits = pipelineLimits(catalog, scope, args.stages);
+        limits = pipelineLimits(catalog, scope, args.stages).limits;
       } catch {
         return { status: "denied", code: "UNAVAILABLE" };
       }
+      const stages = args.stages.reduce(
+        (parent, stage) => catalog.actionGuard?.(stage.toolId, stage.revision, parent) ?? parent,
+        guard,
+      );
       const reply = await execute(scope, {
         key: { ...call.key, actionId },
         utilityVersion: pipelineRevision,
         input: { toolId: pipelineId, revision: pipelineRevision, args },
-        ...guarded,
+        ...(pluginRecipient && { pluginRecipient }),
+        ...checkedGuard(stages, (input) => {
+          const edited = parsePipeline(input);
+          return (
+            edited !== undefined &&
+            edited.stages.length === args.stages.length &&
+            edited.stages.every(
+              (stage, index) =>
+                stage.toolId === args.stages[index]?.toolId &&
+                stage.revision === args.stages[index]?.revision,
+            )
+          );
+        }),
       });
       if (reply.status === "denied") return reply;
       const { output, result: _result, ...status } = reply;
       return output ? { ...status, output: limitOutput(output, limits) } : status;
-    }
-    if (isSqlTool(call.toolId)) {
-      return query ? query(scope, call, guard) : { status: "denied", code: "UNAVAILABLE" };
     }
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if ("code" in checked) return checked;
@@ -231,6 +263,7 @@ export function createToolInvoker(
         utilityVersion: checked.tool.version,
         input: JSON.stringify([checked.tool.id, call.revision, checked.pair]),
         ...(guard && { guard }),
+        ...(pluginRecipient && { pluginRecipient }),
       });
     }
     const { tool, args } = checked;
@@ -238,7 +271,8 @@ export function createToolInvoker(
       key: { ...call.key, actionId },
       utilityVersion: tool.version,
       input: { toolId: tool.id, revision: tool.revision, args },
-      ...guarded,
+      ...(pluginRecipient && { pluginRecipient }),
+      ...checkedGuard(guard),
     });
     if (reply.status === "denied") return reply;
 
@@ -312,7 +346,7 @@ export function createToolPreparation(
     const target = ports.resolveTarget(alias);
     if ("container" in checked) {
       if (!target || !ports.prepareLogs) throw new TypeError("Container tool is unavailable");
-      return ports.prepareLogs(scope, target.id, checked.container, request, final);
+      return ports.prepareLogs(scope, target.id, checked.container, request, tool.input, final);
     }
     if ("command" in checked && !target) throw new TypeError("Unavailable tool target");
     const path = "path" in checked ? checked.path : undefined;
@@ -342,6 +376,7 @@ export function createToolPreparation(
                     args: checked.template.args,
                     description: tool.description,
                     effect: "read",
+                    input: tool.input,
                   },
                   parameters: path === undefined ? {} : { path },
                 },
@@ -351,10 +386,14 @@ export function createToolPreparation(
   };
 }
 
-type CompiledBundle = Pick<PluginStart, "entry" | "modules">;
-
 export function createCompiledPluginInvoker(
-  select: (id: string, revision: string) => CompiledBundle | undefined,
+  select: (
+    id: string,
+    revision: string,
+  ) =>
+    | CompiledBundle
+    | Lease<{ readonly bundle: CompiledBundle | undefined; readonly maxBytes: number }>
+    | undefined,
   limits: PluginLimits,
   runPlugin: (
     bundle: CompiledBundle,
@@ -367,14 +406,19 @@ export function createCompiledPluginInvoker(
     _args: PluginInvocation["args"],
     host: PluginInvocation & { complete(reply: PluginRunReply): SdkReply },
   ): Promise<SdkReply> => {
-    const bundle = select(ctx.toolId, ctx.revision);
-    return host.complete(
-      bundle
-        ? await runPlugin(bundle, host, limits)
-        : {
-            ok: false,
-            code: "ISOLATION_UNAVAILABLE",
-          },
-    );
+    const selected = select(ctx.toolId, ctx.revision);
+    const lease = selected && "release" in selected ? selected : undefined;
+    const bundle = selected && "entry" in selected ? selected : lease?.value.bundle;
+    try {
+      if (!bundle) return host.complete({ ok: false, code: "ISOLATION_UNAVAILABLE" });
+      const result = await runPlugin(bundle, host, limits);
+      return host.complete(
+        result.ok && lease && utf8Size(result.stdout) > lease.value.maxBytes
+          ? { ok: false, code: "RESPONSE_LIMIT" }
+          : result,
+      );
+    } finally {
+      lease?.release();
+    }
   };
 }

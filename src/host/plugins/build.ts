@@ -1,5 +1,6 @@
+import { createRequire } from "node:module";
 import { basename, dirname, join, posix } from "node:path";
-import ts from "typescript";
+import type ts from "typescript";
 import { sdkModule } from "../../contracts/plugin-runtime";
 
 export interface SourceSet {
@@ -31,7 +32,11 @@ function resolveImport(from: string, specifier: string, files: ReadonlyMap<strin
   if (files.has(path)) return path;
 }
 
-function checkImports(source: ts.SourceFile, files: ReadonlyMap<string, string>) {
+function checkImports(
+  ts: typeof import("typescript"),
+  source: ts.SourceFile,
+  files: ReadonlyMap<string, string>,
+) {
   if (
     source.referencedFiles.length ||
     source.typeReferenceDirectives.length ||
@@ -84,9 +89,14 @@ export async function buildPlugin(input: SourceSet): Promise<Bundle> {
   const entry = sourceRoot + input.entry;
   if (!files.has(entry)) throw new BuildError("INVALID_SOURCE");
 
+  // The trusted checkout owns the compiler even when the application bundle is in SD_OUT.
+  const requireCompiler = createRequire(join(process.cwd(), "package.json"));
+  const compiler = requireCompiler.resolve("typescript");
+  const ts = requireCompiler(compiler) as typeof import("typescript");
+
   for (const [path, code] of files) {
     if (/@ts-(?:ignore|expect-error|nocheck)\b/.test(code)) throw new BuildError("TYPE_ERROR");
-    checkImports(ts.createSourceFile(path, code, ts.ScriptTarget.ES2022, true), files);
+    checkImports(ts, ts.createSourceFile(path, code, ts.ScriptTarget.ES2022, true), files);
   }
 
   const options: ts.CompilerOptions = {
@@ -100,7 +110,9 @@ export async function buildPlugin(input: SourceSet): Promise<Bundle> {
     noEmit: true,
   };
   const host = ts.createCompilerHost(options);
-  const trustedLib = dirname(ts.getDefaultLibFilePath(options));
+  const trustedLib = dirname(compiler);
+  host.getDefaultLibLocation = () => trustedLib;
+  host.getDefaultLibFileName = (opts) => join(trustedLib, ts.getDefaultLibFileName(opts));
   const readCompilerFile = host.readFile.bind(host);
   host.readFile = (file) => {
     if (file === sdkDeclaration)

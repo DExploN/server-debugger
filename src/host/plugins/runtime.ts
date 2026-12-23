@@ -68,6 +68,7 @@ export function createPluginRuntime({ node, worker, sandbox }: Artifacts) {
       await Promise.all(workers.map(([, done]) => done));
     },
     runPlugin(
+      this: void,
       bundle: Bundle,
       ctx: PluginInvocation,
       limits: PluginLimits,
