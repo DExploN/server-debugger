@@ -8,20 +8,38 @@ export const sessionChannels = {
   unsubscribe: "session:unsubscribe:v1",
   change: "session:change:v1",
   rebind: "session:rebind:v1",
+  openChat: "session:openChat:v1",
+  setServers: "session:setServers:v1",
+  decideContainer: "session:decideContainer:v1",
+  closeChat: "session:closeChat:v1",
 } as const;
+
+interface ContainerRequestView {
+  readonly requestId: string;
+  readonly serverId: string;
+  readonly containerId: string;
+}
+
+interface ChatView {
+  readonly id: string;
+  readonly title: string;
+  readonly serverIds: readonly string[];
+  readonly containerRequests: readonly ContainerRequestView[];
+}
 
 export interface SessionView {
   readonly sessionId: string;
   readonly revision: number;
-  // shortcut: only empty sessions are implemented in T02, add the chat schema in T03.
-  readonly chats: readonly never[];
+  readonly chats: readonly ChatView[];
 }
-
-export const initialSessionView: SessionView = { sessionId: "local", revision: 0, chats: [] };
 
 export interface Ide {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
+  openChat(title: string): Promise<string>;
+  setServers(chatId: string, serverIds: readonly string[]): Promise<void>;
+  decideContainer(requestId: string, allow: boolean): Promise<void>;
+  closeChat(chatId: string): Promise<void>;
 }
 
 export function hasFields<K extends string>(
@@ -44,6 +62,43 @@ export function isSessionIdentifier(value: unknown): value is string {
   return typeof value === "string" && value.length <= 256 && value.trim().length > 0;
 }
 
+function isArrayOf<T>(
+  value: unknown,
+  isItem: (item: unknown) => item is T,
+  limit = Infinity,
+): value is readonly T[] {
+  if (!Array.isArray(value) || value.length > limit) return false;
+  if (Reflect.ownKeys(value).length !== value.length + 1) return false;
+  for (let index = 0; index < value.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(value, index);
+    if (!item || !Object.hasOwn(item, "value") || !isItem(item.value)) return false;
+  }
+  return true;
+}
+
+export function isServerSelection(value: unknown): value is readonly string[] {
+  return isArrayOf(value, isSessionIdentifier, 256);
+}
+
+function isContainerRequest(value: unknown): value is ContainerRequestView {
+  return (
+    hasFields(value, "requestId", "serverId", "containerId") &&
+    isSessionIdentifier(value.requestId) &&
+    isSessionIdentifier(value.serverId) &&
+    isSessionIdentifier(value.containerId)
+  );
+}
+
+function isChat(value: unknown): value is ChatView {
+  return (
+    hasFields(value, "id", "title", "serverIds", "containerRequests") &&
+    isSessionIdentifier(value.id) &&
+    isSessionIdentifier(value.title) &&
+    isServerSelection(value.serverIds) &&
+    isArrayOf(value.containerRequests, isContainerRequest)
+  );
+}
+
 export function isSessionView(value: unknown): value is SessionView {
   return (
     hasFields(value, "sessionId", "revision", "chats") &&
@@ -51,8 +106,6 @@ export function isSessionView(value: unknown): value is SessionView {
     typeof value.revision === "number" &&
     Number.isSafeInteger(value.revision) &&
     value.revision >= 0 &&
-    Array.isArray(value.chats) &&
-    value.chats.length === 0 &&
-    Reflect.ownKeys(value.chats).length === 1
+    isArrayOf(value.chats, isChat)
   );
 }

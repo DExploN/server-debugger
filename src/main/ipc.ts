@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { ipcMain } from "electron";
 import type {
+  BrowserWindow,
   Event,
   IpcMainInvokeEvent,
   WebContents,
   WebContentsDidStartNavigationEventParams,
   WebFrameMain,
 } from "electron";
+import type { Session } from "../application/session";
 import {
   hasFields,
+  isServerSelection,
   isSessionIdentifier,
   isSessionView,
   sessionChannels,
@@ -20,6 +23,7 @@ interface Services {
   webContents: WebContents;
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
+  actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat">;
 }
 
 interface Binding {
@@ -41,7 +45,12 @@ function isIdeUrl(url: string) {
   return url === ideUrl || url.startsWith(ideUrl + "#");
 }
 
-export function registerIpc({ webContents, readSession, onSessionChange }: Services): () => void {
+export function registerIpc({
+  webContents,
+  readSession,
+  onSessionChange,
+  actions,
+}: Services): () => void {
   let disposed = false;
   let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
   let routeRevoked = false;
@@ -216,10 +225,7 @@ export function registerIpc({ webContents, readSession, onSessionChange }: Servi
       try {
         const value = await readSession();
         if (!authorize(grant, frame) || !isSessionView(value)) return denied;
-        return {
-          ok: true,
-          value: { sessionId: value.sessionId, revision: value.revision, chats: [] },
-        } as const;
+        return { ok: true, value } as const;
       } catch {
         if (!authorize(grant, frame)) return denied;
         throw new Error("Unable to read the session");
@@ -250,12 +256,61 @@ export function registerIpc({ webContents, readSession, onSessionChange }: Servi
       unsubscribe();
       return accepted;
     }),
+    [sessionChannels.openChat]: withAction((value) => {
+      if (!isSessionIdentifier(value.title)) return denied;
+      const id = actions.openChat(value.title);
+      return isSessionIdentifier(id) ? { ok: true, value: id } : denied;
+    }, "title"),
+    [sessionChannels.setServers]: withAction(
+      (value) => {
+        if (!isSessionIdentifier(value.chatId) || !isServerSelection(value.serverIds))
+          return denied;
+        return complete(actions.setServers(value.chatId, value.serverIds));
+      },
+      "chatId",
+      "serverIds",
+    ),
+    [sessionChannels.decideContainer]: withAction(
+      (value) => {
+        if (!isSessionIdentifier(value.requestId) || typeof value.allow !== "boolean")
+          return denied;
+        return complete(actions.decideContainer(value.requestId, value.allow));
+      },
+      "requestId",
+      "allow",
+    ),
+    [sessionChannels.closeChat]: withAction((value) => {
+      if (!isSessionIdentifier(value.chatId)) return denied;
+      return complete(actions.closeChat(value.chatId));
+    }, "chatId"),
   };
 
-  function withBinding<T>(run: (frame: WebFrameMain, grant: Binding) => T) {
+  async function complete(result: unknown) {
+    return (await result) === undefined ? accepted : denied;
+  }
+
+  function withAction<K extends string, T>(run: (value: Record<K, unknown>) => T, ...fields: K[]) {
+    return withBinding(
+      async (frame, grant, value) => {
+        try {
+          const reply = await run(value);
+          return authorize(grant, frame) ? reply : denied;
+        } catch {
+          if (!authorize(grant, frame)) return denied;
+          throw new Error("Unable to handle the session command");
+        }
+      },
+      ...fields,
+    );
+  }
+
+  function withBinding<K extends string, T>(
+    run: (frame: WebFrameMain, grant: Binding, value: Record<K, unknown>) => T,
+    ...fields: K[]
+  ) {
     return (frame: WebFrameMain, value: unknown) => {
       if (
-        !hasFields(value, "version", "pageToken") ||
+        !hasFields<K | "version" | "pageToken">(value, "version", "pageToken", ...fields) ||
         value.version !== sessionVersion ||
         !binding?.confirmed ||
         !authorize(binding, frame) ||
@@ -263,7 +318,7 @@ export function registerIpc({ webContents, readSession, onSessionChange }: Servi
       ) {
         return denied;
       }
-      return run(frame, binding);
+      return run(frame, binding, value);
     };
   }
 
@@ -317,4 +372,34 @@ export function registerIpc({ webContents, readSession, onSessionChange }: Servi
     throw error;
   }
   return dispose;
+}
+
+export function attachSession(
+  win: BrowserWindow,
+  session: Session,
+  overrides?: Pick<Services, "readSession" | "onSessionChange">,
+): Promise<void> {
+  const dispose = registerIpc({
+    webContents: win.webContents,
+    readSession: overrides?.readSession ?? (() => session.snapshot()),
+    onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
+    actions: session,
+  });
+  const closed = Promise.withResolvers<void>();
+  win.once("closed", () => {
+    try {
+      dispose();
+    } catch (error) {
+      console.error("Unable to dispose session IPC", error);
+    }
+    try {
+      closed.resolve(session.close());
+    } catch (error) {
+      closed.reject(error);
+    }
+  });
+  void closed.promise.catch((error: unknown) =>
+    console.error("Unable to close the session", error),
+  );
+  return closed.promise;
 }

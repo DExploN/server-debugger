@@ -1,15 +1,20 @@
 import { EventEmitter } from "node:events";
 import { app } from "electron";
+import { createSession } from "../../src/application/session";
 import type { SessionView } from "../../src/contracts/session";
-import { registerIpc } from "../../src/main/ipc";
+import { attachSession } from "../../src/main/ipc";
 import { openWindow, prepareDesktop } from "../../src/main/window";
+import { targets } from "./session";
 
 const changes = new EventEmitter();
-const initial: SessionView = { sessionId: "local", revision: 0, chats: [] };
+const session = createSession(targets, "local");
 const firstRead = Promise.withResolvers<void>();
 const entered = Promise.withResolvers<void>();
 let holdNext = false;
 const release = Promise.withResolvers<SessionView>();
+const liveResources = new Set<string>();
+const releasedResources: string[] = [];
+let closing: Promise<void>;
 
 const controls = {
   waitForFirstRead() {
@@ -22,13 +27,32 @@ const controls = {
     return entered.promise;
   },
   releaseRead() {
-    release.resolve({ ...initial, revision: 1 });
+    const snapshot = session.snapshot();
+    release.resolve({ ...snapshot, revision: snapshot.revision + 1 });
   },
   emitChange() {
     changes.emit("change");
   },
   listenerCount() {
     return changes.listenerCount("change");
+  },
+  ownResource(chatId: string, resource: string) {
+    const scope = session.scope(chatId);
+    liveResources.add(resource);
+    session.own(scope, () => {
+      releasedResources.push(resource);
+      liveResources.delete(resource);
+      return Promise.resolve();
+    });
+  },
+  resources() {
+    return { released: [...releasedResources].sort(), live: [...liveResources].sort() };
+  },
+  requestContainer(chatId: string, serverId: string, containerId: string) {
+    return session.requestContainer(session.scope(chatId), serverId, containerId);
+  },
+  waitForClosedSession() {
+    return closing;
   },
 };
 
@@ -46,18 +70,21 @@ app
   .whenReady()
   .then(async () => {
     const win = openWindow();
-    registerIpc({
-      webContents: win.webContents,
+    closing = attachSession(win, session, {
       readSession: async () => {
         firstRead.resolve();
-        if (!holdNext) return initial;
+        if (!holdNext) return session.snapshot();
         holdNext = false;
         entered.resolve();
         return release.promise;
       },
       onSessionChange(callback) {
+        const unsubscribe = session.onChange(callback);
         changes.on("change", callback);
-        return () => changes.off("change", callback);
+        return () => {
+          changes.off("change", callback);
+          unsubscribe();
+        };
       },
     });
     await win.loadURL("app://ide/index.html");

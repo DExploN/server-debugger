@@ -1,4 +1,4 @@
-import { isSessionView } from "../../contracts/session";
+import { isSessionIdentifier, isSessionView } from "../../contracts/session";
 import type { Ide } from "../../contracts/session";
 
 declare global {
@@ -15,5 +15,25 @@ export const ide: Ide = {
   },
   onChange(callback) {
     return window.ide.onChange(callback);
+  },
+  async openChat(title) {
+    const id: unknown = await window.ide.openChat(title);
+    if (!isSessionIdentifier(id)) throw new Error("Invalid chat ID");
+    return id;
+  },
+  async setServers(chatId, serverIds) {
+    if ((await window.ide.setServers(chatId, serverIds)) !== undefined) {
+      throw new Error("Invalid server selection response");
+    }
+  },
+  async decideContainer(requestId, allow) {
+    if ((await window.ide.decideContainer(requestId, allow)) !== undefined) {
+      throw new Error("Invalid container decision response");
+    }
+  },
+  async closeChat(chatId) {
+    if ((await window.ide.closeChat(chatId)) !== undefined) {
+      throw new Error("Invalid close chat response");
+    }
   },
 };

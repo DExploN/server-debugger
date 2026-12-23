@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
   hasFields,
+  isServerSelection,
   isSessionIdentifier,
   isSessionView,
   sessionChannels,
@@ -66,6 +67,35 @@ function currentBinding() {
   return binding;
 }
 
+type MutationChannel = (typeof sessionChannels)["setServers" | "decideContainer" | "closeChat"];
+type BoundChannel = (typeof sessionChannels)["snapshot" | "openChat"] | MutationChannel;
+
+async function invokeBound(
+  channel: BoundChannel,
+  fields?: Record<string, unknown>,
+): Promise<unknown> {
+  const token = await currentBinding();
+  await subscription;
+  if (token !== pageToken) throw new Error("Session binding expired");
+  const reply: unknown = await ipcRenderer.invoke(channel, {
+    ...fields,
+    version: sessionVersion,
+    pageToken: token,
+  });
+  if (token !== pageToken) throw new Error("Session binding expired");
+  return reply;
+}
+
+async function mutate(channel: MutationChannel, fields: Record<string, unknown>): Promise<void> {
+  try {
+    const reply = await invokeBound(channel, fields);
+    if (hasFields(reply, "ok") && reply.ok === true) return;
+  } catch {
+    // Electron errors are private to preload.
+  }
+  throw new Error("Unable to handle the session command");
+}
+
 ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
   if (!hasFields(message, "version") || message.version !== sessionVersion) return;
   const ownGeneration = ++generation;
@@ -85,25 +115,46 @@ ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
 const ide: Ide = {
   async snapshot() {
     try {
-      const token = await currentBinding();
-      await subscription;
-      if (token !== pageToken) throw new Error("Session binding expired");
-      const reply: unknown = await ipcRenderer.invoke(sessionChannels.snapshot, {
-        version: sessionVersion,
-        pageToken: token,
-      });
-      if (
-        token === pageToken &&
-        hasFields(reply, "ok", "value") &&
-        reply.ok === true &&
-        isSessionView(reply.value)
-      ) {
+      const reply = await invokeBound(sessionChannels.snapshot);
+      if (hasFields(reply, "ok", "value") && reply.ok === true && isSessionView(reply.value)) {
         return reply.value;
       }
     } catch {
       // An Electron error must not escape through the public bridge.
     }
     throw new Error("Unable to read the session snapshot");
+  },
+  async openChat(title) {
+    if (!isSessionIdentifier(title)) throw new TypeError("Invalid chat title");
+    try {
+      const reply = await invokeBound(sessionChannels.openChat, { title });
+      if (
+        hasFields(reply, "ok", "value") &&
+        reply.ok === true &&
+        isSessionIdentifier(reply.value)
+      ) {
+        return reply.value;
+      }
+    } catch {
+      // Electron errors are private to preload.
+    }
+    throw new Error("Unable to open the chat");
+  },
+  async setServers(chatId, serverIds) {
+    if (!isSessionIdentifier(chatId) || !isServerSelection(serverIds)) {
+      throw new TypeError("Invalid server selection");
+    }
+    await mutate(sessionChannels.setServers, { chatId, serverIds: [...serverIds] });
+  },
+  async decideContainer(requestId, allow) {
+    if (!isSessionIdentifier(requestId) || typeof allow !== "boolean") {
+      throw new TypeError("Invalid container decision");
+    }
+    await mutate(sessionChannels.decideContainer, { requestId, allow });
+  },
+  async closeChat(chatId) {
+    if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat ID");
+    await mutate(sessionChannels.closeChat, { chatId });
   },
   onChange(callback) {
     if (typeof callback !== "function") throw new TypeError("Expected a session change callback");

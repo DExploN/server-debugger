@@ -1,0 +1,389 @@
+import type { Grants } from "../domain/access";
+
+export type ChatId = string;
+
+export interface Target {
+  readonly id: string;
+  readonly alias: string;
+}
+
+export interface Scope {
+  readonly sessionId: string;
+  readonly chatId: ChatId;
+  readonly generation: number;
+  readonly signal: {
+    readonly revoked: boolean;
+    subscribe(callback: () => void): () => void;
+  };
+}
+
+interface ContainerRequest {
+  readonly requestId: string;
+  readonly serverId: string;
+  readonly containerId: string;
+}
+
+interface SessionSnapshot {
+  sessionId: string;
+  revision: number;
+  chats: {
+    id: ChatId;
+    title: string;
+    serverIds: string[];
+    containerRequests: ContainerRequest[];
+  }[];
+}
+
+type Listener = () => void;
+type Release = () => Promise<void>;
+
+export interface Session {
+  openChat(title: string): ChatId;
+  setServers(id: ChatId, ids: readonly string[]): void;
+  scope(id: ChatId): Scope;
+  current(scope: Scope): boolean;
+  own(scope: Scope, release: Release): void;
+  requestContainer(scope: Scope, serverId: string, containerId: string): Promise<boolean>;
+  decideContainer(requestId: string, allow: boolean): void;
+  snapshot(): SessionSnapshot;
+  onChange(callback: Listener): () => void;
+  closeChat(id: ChatId): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface PendingRequest {
+  readonly view: ContainerRequest;
+  readonly scope: Scope;
+  readonly grants: Grants;
+  readonly decision: PromiseWithResolvers<boolean>;
+}
+
+export function createContainerRequests(
+  sessionId: string,
+  currentGrants: (scope: Scope) => Grants | undefined,
+  changed: () => void,
+) {
+  const pending = new Map<string, PendingRequest>();
+  let nextRequestId = 0;
+
+  async function requestContainer(
+    scope: Scope,
+    serverId: string,
+    containerId: string,
+  ): Promise<boolean> {
+    if (typeof containerId !== "string" || containerId.length > 256 || !containerId.trim()) {
+      return false;
+    }
+    const grants = currentGrants(scope);
+    if (!grants?.serverIds.has(serverId)) return false;
+
+    const saved = grants.containerDecisions.get(serverId)?.get(containerId);
+    if (saved === false) return false;
+    let answer: boolean | Promise<boolean> = true;
+    if (saved === undefined) {
+      let request = Array.from(pending.values()).find(
+        ({ grants: owner, view }) =>
+          owner === grants && view.serverId === serverId && view.containerId === containerId,
+      );
+      if (!request) {
+        const requestId = `${sessionId}:container:${++nextRequestId}`;
+        request = {
+          view: { requestId, serverId, containerId },
+          scope,
+          grants,
+          decision: Promise.withResolvers<boolean>(),
+        };
+        pending.set(requestId, request);
+        changed();
+      }
+      answer = request.decision.promise;
+    }
+    return (await answer) && currentGrants(scope) === grants && grants.serverIds.has(serverId);
+  }
+
+  function decideContainer(requestId: string, allow: boolean): void {
+    const request = pending.get(requestId);
+    if (!request) throw new Error("Container request is no longer active");
+    pending.delete(requestId);
+
+    const { grants, scope, view, decision } = request;
+    const { serverId, containerId } = view;
+    const current = currentGrants(scope) === grants && grants.serverIds.has(serverId);
+    if (current) {
+      let decisions = grants.containerDecisions.get(serverId);
+      if (!decisions) {
+        decisions = new Map();
+        grants.containerDecisions.set(serverId, decisions);
+      }
+      decisions.set(containerId, allow);
+    }
+    decision.resolve(current && allow);
+    changed();
+    if (!current) throw new Error("Container request is no longer active");
+  }
+
+  // Call before publishing a scope revocation, after updating the server selection.
+  function revoke(grants: Grants): void {
+    for (const serverId of grants.containerDecisions.keys()) {
+      if (!grants.serverIds.has(serverId)) grants.containerDecisions.delete(serverId);
+    }
+    for (const [requestId, request] of pending) {
+      if (request.grants === grants) {
+        pending.delete(requestId);
+        request.decision.resolve(false);
+      }
+    }
+  }
+
+  function snapshot(grants: Grants): ContainerRequest[] {
+    return Array.from(pending.values())
+      .filter((request) => request.grants === grants)
+      .map(({ view }) => ({ ...view }));
+  }
+
+  return { requestContainer, decideContainer, revoke, snapshot };
+}
+
+interface Chat {
+  readonly title: string;
+  readonly grants: Grants;
+  readonly cleanup: Set<Promise<void>>;
+  readonly failures: unknown[];
+  scope: ScopeState;
+  finished: boolean;
+}
+
+interface ScopeState {
+  readonly scope: Scope;
+  readonly listeners: Set<Listener>;
+  readonly resources: Set<Release>;
+  readonly registered: WeakSet<Release>;
+  revoked: boolean;
+}
+
+function subscribe(listeners: Set<Listener>, callback: Listener): () => void {
+  const listener = () => callback();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function notify(listeners: Set<Listener>): void {
+  for (const listener of [...listeners]) {
+    if (!listeners.has(listener)) continue;
+    try {
+      listener();
+    } catch {
+      // An observer cannot interrupt a committed transition or other observers.
+    }
+  }
+}
+
+let nextSessionId = 0;
+
+export function createSession(
+  targets: readonly Target[],
+  sessionId = `local:${++nextSessionId}`,
+): Session {
+  const targetIds = new Set(targets.map(({ id }) => id));
+  const chats = new Map<ChatId, Chat>();
+  const scopes = new WeakMap<Scope, { chat: Chat; state: ScopeState }>();
+  const listeners = new Set<Listener>();
+  const closingChats = new Map<ChatId, Promise<void>>();
+  const lateCleanup = new Set<Promise<void>>();
+  let lateFailures: unknown[] | undefined = [];
+  let closingSession: Promise<void> | undefined;
+  let nextChatId = 0;
+  let revision = 0;
+
+  function changed(): void {
+    revision++;
+    notify(listeners);
+  }
+
+  function currentGrants(scope: Scope): Grants | undefined {
+    const owner = scopes.get(scope);
+    if (owner && !owner.state.revoked) return owner.chat.grants;
+  }
+
+  const requests = createContainerRequests(sessionId, currentGrants, changed);
+
+  function newScope(chatId: ChatId, generation: number): ScopeState {
+    const state: ScopeState = {
+      scope: Object.freeze({
+        sessionId,
+        chatId,
+        generation,
+        signal: Object.freeze({
+          get revoked() {
+            return state.revoked;
+          },
+          subscribe(callback: Listener) {
+            if (!state.revoked) return subscribe(state.listeners, callback);
+            callback();
+            return () => {};
+          },
+        }),
+      }),
+      revoked: false,
+      listeners: new Set(),
+      resources: new Set(),
+      registered: new WeakSet(),
+    };
+    return state;
+  }
+
+  function releaseResource(chat: Chat, release: Release): void {
+    const pending = chat.finished ? lateCleanup : chat.cleanup;
+    // Defer the callback until the transition and cleanup registration are complete.
+    const cleanup = Promise.resolve()
+      .then(release)
+      .then(
+        () => {
+          pending.delete(cleanup);
+        },
+        (error: unknown) => {
+          pending.delete(cleanup);
+          if (chat.finished) lateFailures?.push(error);
+          else chat.failures.push(error);
+        },
+      );
+    pending.add(cleanup);
+  }
+
+  function revoke(chat: Chat, serverIds: ReadonlySet<string>): ScopeState {
+    const state = chat.scope;
+    state.revoked = true;
+    chat.grants.serverIds = serverIds;
+    requests.revoke(chat.grants);
+    for (const release of state.resources) releaseResource(chat, release);
+    state.resources.clear();
+    return state;
+  }
+
+  function notifyRevoked(state: ScopeState): void {
+    notify(state.listeners);
+    state.listeners.clear();
+  }
+
+  function beginClose(id: ChatId, chat: Chat) {
+    chats.delete(id);
+    const state = revoke(chat, new Set());
+    const closing = Promise.resolve().then(async () => {
+      while (chat.cleanup.size) await Promise.all(chat.cleanup);
+      chat.finished = true;
+      closingChats.delete(id);
+      const failures = chat.failures.splice(0);
+      if (failures.length) throw new AggregateError(failures, "Chat cleanup failed");
+    });
+    closingChats.set(id, closing);
+    return { state, closing };
+  }
+
+  return {
+    openChat(title) {
+      if (closingSession) throw new Error("Session is closed");
+      const id = `${sessionId}:chat:${++nextChatId}`;
+      const state = newScope(id, 0);
+      const chat: Chat = {
+        title,
+        grants: { serverIds: new Set(), containerDecisions: new Map() },
+        scope: state,
+        cleanup: new Set(),
+        failures: [],
+        finished: false,
+      };
+      scopes.set(state.scope, { chat, state });
+      chats.set(id, chat);
+      changed();
+      return id;
+    },
+    setServers(id, ids) {
+      const chat = chats.get(id);
+      if (!chat) throw new Error("Unknown chat");
+      const serverIds = new Set(ids);
+      if ([...serverIds].some((serverId) => !targetIds.has(serverId))) {
+        throw new Error("Unknown target");
+      }
+      const previous = chat.grants.serverIds;
+      if (serverIds.size === previous.size && [...serverIds].every((id) => previous.has(id))) {
+        return;
+      }
+
+      const revoked = revoke(chat, serverIds);
+      const state = newScope(id, revoked.scope.generation + 1);
+      chat.scope = state;
+      scopes.set(state.scope, { chat, state });
+      changed();
+      notifyRevoked(revoked);
+    },
+    scope(id) {
+      const chat = chats.get(id);
+      if (!chat) throw new Error("Unknown chat");
+      return chat.scope.scope;
+    },
+    current(scope) {
+      return currentGrants(scope) !== undefined;
+    },
+    own(scope, release) {
+      const owner = scopes.get(scope);
+      if (!owner || owner.state.registered.has(release)) return;
+      owner.state.registered.add(release);
+      if (owner.state.revoked) releaseResource(owner.chat, release);
+      else owner.state.resources.add(release);
+    },
+    requestContainer: requests.requestContainer,
+    decideContainer: requests.decideContainer,
+    snapshot() {
+      return {
+        sessionId,
+        revision,
+        chats: Array.from(chats, ([id, chat]) => ({
+          id,
+          title: chat.title,
+          serverIds: [...chat.grants.serverIds],
+          containerRequests: requests.snapshot(chat.grants),
+        })),
+      };
+    },
+    onChange(callback) {
+      if (closingSession) return () => {};
+      return subscribe(listeners, callback);
+    },
+    closeChat(id) {
+      const chat = chats.get(id);
+      if (!chat) return closingChats.get(id) ?? Promise.resolve();
+      const { state, closing } = beginClose(id, chat);
+      changed();
+      notifyRevoked(state);
+      return closing;
+    },
+    close() {
+      if (closingSession) return closingSession;
+      const closed = Promise.withResolvers<void>();
+      closingSession = closed.promise;
+      const revoked = Array.from(chats, ([id, chat]) => beginClose(id, chat).state);
+      closed.resolve(
+        Promise.allSettled(closingChats.values()).then(async (results) => {
+          while (lateCleanup.size) await Promise.all(lateCleanup);
+          const failures = results
+            .flatMap((result) =>
+              result.status === "rejected" && result.reason instanceof AggregateError
+                ? (result.reason.errors as unknown[])
+                : result.status === "rejected"
+                  ? [result.reason as unknown]
+                  : [],
+            )
+            .concat(lateFailures ?? []);
+          lateFailures = undefined;
+          if (failures.length) throw new AggregateError(failures, "Session cleanup failed");
+        }),
+      );
+      if (revoked.length) changed();
+      listeners.clear();
+      for (const state of revoked) notifyRevoked(state);
+      return closingSession;
+    },
+  };
+}

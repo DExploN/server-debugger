@@ -1,9 +1,10 @@
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { sessionChannels } from "../../src/contracts/session";
 import { registerIpc } from "../../src/main/ipc";
 
-type Handler = (event: IpcMainInvokeEvent, payload: unknown) => unknown;
+type Handler = (event: IpcMainInvokeEvent, payload: unknown, ...extra: unknown[]) => unknown;
 
 const handlers = vi.hoisted(() => new Map<string, Handler>());
 
@@ -47,8 +48,15 @@ function setup() {
     isDestroyed: () => destroyed,
   });
   const changes = new EventEmitter();
+  const actions = {
+    openChat: vi.fn(() => "chat-id"),
+    setServers: vi.fn(),
+    decideContainer: vi.fn(),
+    closeChat: vi.fn(() => Promise.resolve()),
+  };
   const services = {
     webContents: contents as unknown as WebContents,
+    actions,
     readSession: vi.fn(async () => view),
     onSessionChange(callback: () => void) {
       changes.on("change", callback);
@@ -65,13 +73,18 @@ function setup() {
     expect(changes.listenerCount("change")).toBe(0);
   });
 
-  function invoke(port: string, payload: object, senderFrame = contents.mainFrame) {
-    const channel = `session:${port}:v1`;
+  function invoke(
+    port: keyof typeof sessionChannels,
+    payload: object,
+    senderFrame = contents.mainFrame,
+    ...extra: unknown[]
+  ) {
+    const channel = sessionChannels[port];
     const handler = handlers.get(channel);
     if (!handler) throw new Error(`No IPC handler registered for ${channel}`);
     // Capture the sender frame at dispatch, even if the main frame changes before the reply.
     const event = { sender: contents, senderFrame } as unknown as IpcMainInvokeEvent;
-    return Promise.resolve(handler(event, { version, ...payload }));
+    return Promise.resolve(handler(event, { version, ...payload }, ...extra));
   }
 
   async function offer(attemptId: string) {
@@ -143,6 +156,7 @@ function setup() {
   }
 
   return {
+    actions,
     invoke,
     offer,
     bind,
@@ -176,6 +190,66 @@ test("reject stale document", async () => {
   expect(await invoke("snapshot", original)).toEqual(denied);
   expect(await invoke("snapshot", fresh)).toEqual(snapshot);
   expect(readSession).toHaveBeenCalledTimes(2);
+});
+
+test("chat commands require the current binding and validate their IPC arguments", async () => {
+  const { actions, bind, contents, invoke, startNavigation, commitNavigation } = setup();
+  const oldFrame = contents.mainFrame;
+  const stale = await bind("stale");
+  startNavigation();
+  commitNavigation();
+  const current = await bind("current");
+  const child = frame(30, contents.mainFrame);
+  const cases = [
+    {
+      port: "openChat",
+      valid: { title: "Diagnostics" },
+      invalid: [{ title: 42 }, { title: "" }, { title: "x".repeat(16_384) }],
+      arguments: ["Diagnostics"],
+    },
+    {
+      port: "setServers",
+      valid: { chatId: "chat-id", serverIds: ["stage"] },
+      invalid: [
+        { chatId: "chat-id", serverIds: "stage" },
+        { chatId: "chat-id", serverIds: [42] },
+        { chatId: "", serverIds: ["stage"] },
+      ],
+      arguments: ["chat-id", ["stage"]],
+    },
+    {
+      port: "decideContainer",
+      valid: { requestId: "request-id", allow: false },
+      invalid: [
+        { requestId: "request-id", allow: "false" },
+        { requestId: 42, allow: false },
+      ],
+      arguments: ["request-id", false],
+    },
+    {
+      port: "closeChat",
+      valid: { chatId: "chat-id" },
+      invalid: [{ chatId: null }, { chatId: "x".repeat(16_384) }],
+      arguments: ["chat-id"],
+    },
+  ] as const;
+
+  for (const { port, valid, invalid, arguments: args } of cases) {
+    const request = { ...current, ...valid };
+    expect(await invoke(port, { ...stale, ...valid }, oldFrame)).toEqual(denied);
+    expect(await invoke(port, { ...stale, ...valid })).toEqual(denied);
+    expect(await invoke(port, request, child)).toEqual(denied);
+    expect(await invoke(port, { ...request, version: 2 })).toEqual(denied);
+    expect(await invoke(port, { ...request, extra: true })).toEqual(denied);
+    expect(await invoke(port, request, contents.mainFrame, true)).toEqual(denied);
+    for (const bad of invalid) {
+      expect(await invoke(port, { ...current, ...bad })).toEqual(denied);
+    }
+    expect(actions[port]).not.toHaveBeenCalled();
+
+    expect(await invoke(port, request)).toMatchObject(accepted);
+    expect(actions[port]).toHaveBeenCalledExactlyOnceWith(...args);
+  }
 });
 
 test("reject a late confirmation after a same-URL reload", async () => {
