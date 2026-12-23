@@ -8,6 +8,7 @@
     "build": "vite build --mode main && vite build --mode preload && vite build --mode renderer",
     "start:isolated": "node scripts/start-isolated.mjs",
     "test:unit": "vitest run --project unit",
+    "test:integration": "node scripts/integration.mjs",
     "test:ui": "vitest run --project ui",
     "test:e2e": "vite build --mode desktop-test && playwright test",
     "test:contracts": "sh -ec 'set -- tests/contracts/*.test.mjs; test -f \"$1\"; node --test \"$@\"'",

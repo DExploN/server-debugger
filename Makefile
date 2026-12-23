@@ -10,6 +10,8 @@ INTEGRATION_IMAGE := server-debugger-integration:local
 SSH_IMAGE := server-debugger-ssh:local
 override IMAGE_PINS := tests/environment/images.json
 override IMAGE_STATE := .run/images.json
+override ENGINE_STATE := .run/engine.json
+override ENGINE_ENDPOINT := unix:///var/run/docker.sock
 PNPM_CACHE := server-debugger-pnpm-10.24.0-$(RUNNER_UID)-$(RUNNER_GID)
 override LOCKFILE := pnpm-lock.yaml
 export CHECK_COMMAND ?= pnpm build && node --test tests/contracts/build.test.mjs tests/contracts/outputs.test.mjs && pnpm check
@@ -17,8 +19,8 @@ export CHECK_COMMAND ?= pnpm build && node --test tests/contracts/build.test.mjs
 # Keep Docker and Buildx from reading the user's contexts or builder settings.
 override docker_home = cli_home=$$(mktemp -d /tmp/server-debugger.XXXXXX) && trap 'rm -rf -- "$$cli_home"' EXIT
 override docker_cli = \
-	env -i PATH="$$PATH" HOME="$$cli_home" CHECK_COMMAND="$$CHECK_COMMAND" \
-	DOCKER_BUILDKIT=1 docker --host=unix:///var/run/docker.sock
+	env -i PATH=/usr/bin:/bin HOME="$$cli_home" CHECK_COMMAND="$$CHECK_COMMAND" \
+	DOCKER_BUILDKIT=1 docker --host=$(ENGINE_ENDPOINT)
 # The image already gives node ownership of this mount point.
 store_mount := --mount type=volume,source=$(PNPM_CACHE),target=/home/node/tmp --env TMPDIR=/tmp
 tmpfs_options := rw,exec,mode=0700,uid=$(RUNNER_UID),gid=$(RUNNER_GID)
@@ -40,17 +42,20 @@ define image_state
 	pins_sha=$$(sha256sum < "$$snapshot/$(IMAGE_PINS)"); \
 	runner_id=$$($(docker_cli) image inspect --format '{{.Id}}' $(INTEGRATION_IMAGE)); \
 	server_id=$$($(docker_cli) image inspect --format '{{.Id}}' $(SSH_IMAGE)); \
-	state=$$(printf '{\n  "lockSha256": "%s",\n  "pinsSha256": "%s",\n  "images": {\n    "%s": "%s",\n    "%s": "%s"\n  }\n}\n' \
-		"$${lock_sha%% *}" "$${pins_sha%% *}" $(INTEGRATION_IMAGE) "$$runner_id" $(SSH_IMAGE) "$$server_id")
+	resolver_id=$$($(docker_cli) image inspect --format '{{.Id}}' $(TOPOLOGY_IMAGE)); \
+	state=$$(printf '{\n  "lockSha256": "%s",\n  "pinsSha256": "%s",\n  "resolverId": "%s",\n  "images": {\n    "%s": "%s",\n    "%s": "%s"\n  }\n}\n' \
+		"$${lock_sha%% *}" "$${pins_sha%% *}" "$$resolver_id" $(INTEGRATION_IMAGE) "$$runner_id" $(SSH_IMAGE) "$$server_id")
 endef
+
+override build_topology = $(docker_cli) build --builder default $(build_user) --target topology \
+	--tag $(TOPOLOGY_IMAGE) - < "$$cli_home/input/tests/environment/runner.Dockerfile"
 
 prepare:
 	@set -eu; $(docker_home); $(input_controller); \
 	stage "$$cli_home/input" tests/environment/runner.Dockerfile $(LOCKFILE); \
 	$(docker_cli) build --builder default $(build_user) \
 		--tag $(RUNNER_IMAGE) - < "$$cli_home/input/tests/environment/runner.Dockerfile"; \
-	$(docker_cli) build --builder default $(build_user) --target topology \
-		--tag $(TOPOLOGY_IMAGE) - < "$$cli_home/input/tests/environment/runner.Dockerfile"; \
+	$(build_topology); \
 	$(docker_cli) run --rm --pull=never $(store_mount) \
 		--mount "type=bind,source=$$cli_home/input/$(LOCKFILE),target=/workspace/$(LOCKFILE),readonly" \
 		$(RUNNER_IMAGE) pnpm fetch --ignore-scripts --store-dir=/home/node/tmp
@@ -64,16 +69,19 @@ prepare-desktop: prepare
 prepare-integration:
 	@set -eu; $(docker_home); $(input_controller); \
 	test ! -L .run; mkdir -p .run; \
+	engine_id=$$($(docker_cli) info --format '{{.ID}}'); \
+	case "$$engine_id" in ''|*[!a-zA-Z0-9:_-]*) echo 'Invalid local Docker engine ID.' >&2; exit 1;; esac; \
 	snapshot="$$cli_home/input"; \
 	if test -e $(IMAGE_STATE) || test -L $(IMAGE_STATE); then stage "$$snapshot" $(IMAGE_STATE); fi; \
 	stage "$$snapshot" $(LOCKFILE) $(IMAGE_PINS) package.json tests/environment/.dockerignore \
-		tests/environment/integration.Dockerfile tests/environment/server.Dockerfile; \
+		tests/environment/integration.Dockerfile tests/environment/server.Dockerfile tests/environment/runner.Dockerfile; \
 	env -u TAR_OPTIONS tar -C "$$snapshot" -cf "$$cli_home/context.tar" --transform='s|^tests/environment/\.dockerignore$$|.dockerignore|' \
 		package.json $(LOCKFILE) tests/environment/.dockerignore tests/environment/integration.Dockerfile; \
 	$(docker_cli) build --builder default $(build_user) -f tests/environment/integration.Dockerfile \
 		--tag $(INTEGRATION_IMAGE) - < "$$cli_home/context.tar"; \
 	$(docker_cli) build --builder default $(build_user) \
 		--tag $(SSH_IMAGE) - < "$$snapshot/tests/environment/server.Dockerfile"; \
+	$(build_topology); \
 	$(image_state); \
 	ssh=$$($(docker_cli) $(offline_run) "$$server_id" sh -ec '\
 		test "$$(id -u):$$(id -g)" = "$$1"; \
@@ -95,10 +103,14 @@ prepare-integration:
 	expected="$$state"; snapshot="$$cli_home/current"; \
 	stage "$$snapshot" $(LOCKFILE) $(IMAGE_PINS); \
 	$(image_state); test "$$state" = "$$expected"; \
+	test "$$($(docker_cli) info --format '{{.ID}}')" = "$$engine_id"; \
 	test -d .run && test ! -L .run; \
 	stamp=$$(mktemp .run/images.XXXXXX); \
-	trap 'rm -rf -- "$$cli_home"; rm -f -- "$$stamp"' EXIT; \
-	printf '%s\n' "$$state" > "$$stamp"; mv -T -- "$$stamp" $(IMAGE_STATE)
+	trap 'rm -rf -- "$$cli_home"; rm -f -- "$$stamp" "$${engine_stamp-}"' EXIT; \
+	engine_stamp=$$(mktemp .run/engine.XXXXXX); \
+	printf '%s\n' "$$state" > "$$stamp"; \
+	printf '{"endpoint":"%s","id":"%s"}\n' $(ENGINE_ENDPOINT) "$$engine_id" > "$$engine_stamp"; \
+	mv -T -- "$$stamp" $(IMAGE_STATE); mv -T -- "$$engine_stamp" $(ENGINE_STATE)
 
 check-images:
 	@set -eu; $(docker_home); $(input_controller); \

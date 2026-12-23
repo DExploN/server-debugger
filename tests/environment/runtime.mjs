@@ -1,0 +1,281 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { cleanupRun } from "./cleanup.mjs";
+import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
+import { scenarios } from "./scenarios.mjs";
+
+export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
+const runner = "test-runner";
+const markerPath = "/output/environment.ok";
+const timeout = 30_000;
+const label = "com.docker.compose.";
+
+function expect(condition, code) {
+  if (!condition) throw Object.assign(new Error(code), { code });
+}
+
+export function createRuntime(root, engine, controller, signal) {
+  const { docker } = controller;
+  const uid = process.getuid();
+  const gid = process.getgid();
+  const user = `${uid}:${gid}`;
+  const topologyImage = `server-debugger-topology:${uid}-${gid}`;
+  const compose = ({ runId, composeFile }, args, options) =>
+    docker(
+      [
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "-p",
+        runId,
+        "-f",
+        composeFile,
+        "--profile",
+        "*",
+        ...args,
+      ],
+      { timeout, ...options },
+    );
+  const exec = (scope, service, args, options) =>
+    compose(scope, ["exec", "-T", service, ...args], options);
+  const inspect = async (kind, ids) =>
+    JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
+
+  async function verifyTopology(scope) {
+    const { config, runId } = scope;
+    const services = Object.keys(config.services);
+    const ids = (await compose(scope, ["ps", "--all", "--quiet"], { signal })).trim().split(/\s+/);
+    expect(
+      ids.length === services.length && ids.every((id) => /^[a-f0-9]{64}$/.test(id)),
+      "SERVICES",
+    );
+    const containers = await inspect("container", ids);
+    const networks = await inspect(
+      "network",
+      Object.values(config.networks).map(({ name }) => name),
+    );
+    const volumes = await inspect(
+      "volume",
+      Object.values(config.volumes).map(({ name }) => name),
+    );
+    expect(isDeepStrictEqual(containers.map(({ Id }) => Id).sort(), ids.sort()), "SERVICES");
+    expect(networks.length === Object.keys(config.networks).length, "NETWORK");
+    expect(volumes.length === Object.keys(config.volumes).length, "VOLUME");
+
+    for (const [key, { name }] of Object.entries(config.networks)) {
+      const network = networks.find(({ Name }) => Name === name);
+      expect(
+        network?.Internal &&
+          network.Driver === "bridge" &&
+          network.Labels?.[label + "project"] === runId &&
+          network.Labels?.[label + "network"] === key,
+        "NETWORK",
+      );
+      const members = containers
+        .filter((container) =>
+          Object.hasOwn(
+            config.services[container.Config.Labels[label + "service"]]?.networks ?? {},
+            key,
+          ),
+        )
+        .map(({ Id }) => Id)
+        .sort();
+      expect(isDeepStrictEqual(Object.keys(network.Containers ?? {}).sort(), members), "NETWORK");
+    }
+    for (const [key, { name }] of Object.entries(config.volumes)) {
+      const volume = volumes.find(({ Name }) => Name === name);
+      expect(
+        volume?.Driver === "local" &&
+          !Object.keys(volume.Options ?? {}).length &&
+          volume.Labels?.[label + "project"] === runId &&
+          volume.Labels?.[label + "volume"] === key,
+        "VOLUME",
+      );
+    }
+
+    const observed = new Set();
+    for (const container of containers) {
+      const { Config, HostConfig, Mounts, NetworkSettings, State } = container;
+      const service = Config.Labels?.[label + "service"];
+      expect(
+        Config.Labels?.[label + "project"] === runId &&
+          Config.Labels?.[label + "oneoff"] === "False" &&
+          Object.hasOwn(config.services, service) &&
+          !observed.has(service),
+        "SERVICES",
+      );
+      observed.add(service);
+      const expected = config.services[service];
+      expect(container.Image === scope.images[expected.image], "IMAGE");
+      expect(State.Running && !State.Paused && !State.Restarting, "READY");
+      expect(
+        !HostConfig.Privileged &&
+          !HostConfig.PublishAllPorts &&
+          !Object.keys(HostConfig.PortBindings ?? {}).length,
+        "PRIVILEGED",
+      );
+      const attached = Object.entries(NetworkSettings.Networks);
+      expect(
+        attached.length === Object.keys(expected.networks).length &&
+          Object.keys(expected.networks).every((key) =>
+            attached.some(
+              ([name, { NetworkID }]) =>
+                name === config.networks[key].name &&
+                networks.some(({ Id, Name }) => Id === NetworkID && Name === name),
+            ),
+          ),
+        "NETWORK",
+      );
+
+      const mounts = Mounts.filter(({ Type }) => Type !== "tmpfs");
+      expect(
+        mounts.length === (expected.volumes?.length ?? 0) &&
+          (expected.volumes ?? []).every((mount) =>
+            mounts.some(
+              (actual) =>
+                actual.Destination === mount.target &&
+                actual.Type === mount.type &&
+                (mount.type === "bind"
+                  ? actual.Source === mount.source && !actual.RW
+                  : actual.Name === config.volumes[mount.source].name && actual.RW),
+            ),
+          ),
+        "MOUNT",
+      );
+      expect(
+        isDeepStrictEqual(Object.keys(HostConfig.Tmpfs ?? {}).sort(), expected.tmpfs ?? []),
+        "MOUNT",
+      );
+    }
+  }
+
+  return {
+    ...controller,
+    async prepare(scope, selection) {
+      expect(uid > 0 && gid > 0, "PRIVILEGED");
+      const prepared = JSON.parse(readWorkspaceInput(".run/images.json"));
+      const [resolver] = await inspect("image", [topologyImage]).catch(() => []);
+      expect(
+        /^sha256:[a-f0-9]{64}$/.test(resolver?.Id ?? "") && resolver.Id === prepared.resolverId,
+        "IMAGE",
+      );
+      scope.images = prepared.images;
+      const workspace = join(scope.directory, "workspace");
+      workspaceMounts(root, (path, content) => {
+        const destination = join(workspace, path);
+        mkdirSync(dirname(destination), { recursive: true });
+        writeFileSync(destination, content, { flag: "wx" });
+      });
+      const lock = readFileSync(join(workspace, "pnpm-lock.yaml"));
+      expect(
+        createHash("sha256").update(lock).digest("hex") === prepared.lockSha256,
+        "LOCK_MISMATCH",
+      );
+      signal?.throwIfAborted();
+      const stdout = await docker(
+        [
+          "run",
+          "--rm",
+          "--pull=never",
+          "--network=none",
+          "--user",
+          user,
+          "--mount",
+          `type=bind,source=${workspace},target=${workspace},readonly,bind-recursive=disabled`,
+          "--workdir",
+          workspace,
+          resolver.Id,
+          "node",
+          "--input-type=module",
+          "-e",
+          `import { resolveCompose, validateTopology } from "./tests/environment/topology.mjs";
+         const [runId, ...selection] = process.argv.slice(1);
+         const config = resolveCompose(selection, runId);
+         validateTopology(config, selection);
+         console.log(JSON.stringify(config));`,
+          scope.runId,
+          ...selection,
+        ],
+        { timeout: 40_000 },
+      );
+      return JSON.parse(stdout);
+    },
+    async create(scope) {
+      expect((await controller.connect(engine.endpoint)) === engine.id, "ENGINE");
+      signal?.throwIfAborted();
+      // Let Compose finish the bounded mutation before issuing down on cancellation.
+      await compose(scope, [
+        "up",
+        "--detach",
+        "--no-build",
+        "--pull",
+        "never",
+        ...Object.keys(scope.config.services),
+      ]);
+    },
+    async waitReady(scope) {
+      await verifyTopology(scope);
+      const deadline = Date.now() + timeout;
+      for (const service of Object.keys(scope.config.services)) {
+        for (;;) {
+          signal?.throwIfAborted();
+          const remaining = deadline - Date.now();
+          expect(remaining > 0, "READY");
+          try {
+            const ids = await exec(scope, service, ["sh", "-ec", "id -u; id -g"], {
+              timeout: Math.min(remaining, 2_000),
+              signal,
+            });
+            expect(ids.trim() === `${uid}\n${gid}`, "PRIVILEGED");
+            break;
+          } catch (error) {
+            if (error?.code === "PRIVILEGED") throw error;
+            await delay(100, undefined, { signal });
+          }
+        }
+      }
+    },
+    async verifyInitial(scope) {
+      await exec(
+        scope,
+        runner,
+        ["sh", "-ec", 'test ! -e "$1" && test ! -L "$1"', "sh", markerPath],
+        { signal },
+      );
+    },
+    async runTests(scope, selection) {
+      const tap = await exec(
+        scope,
+        runner,
+        ["node", "--test", "--test-reporter=tap", ...scenarios[selection[0]]],
+        {
+          timeout: 60_000,
+          signal,
+        },
+      );
+      const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
+      const passed = /^# pass ([1-9][0-9]*)$/m.exec(tap)?.[1];
+      expect(
+        tests &&
+          tests === passed &&
+          /^# fail 0$/m.test(tap) &&
+          /^# skipped 0$/m.test(tap) &&
+          /^# todo 0$/m.test(tap),
+        "TEST",
+      );
+      return [...selection];
+    },
+    async compare(scope) {
+      const marker = await exec(scope, runner, ["cat", markerPath], { signal }).catch(() => null);
+      expect(marker === "ok", "ASSERT");
+      return marker;
+    },
+    async cleanup(scope) {
+      expect((await controller.connect(engine.endpoint)) === engine.id, "CLEANUP");
+      await cleanupRun({ ...scope, docker });
+    },
+  };
+}

@@ -1,0 +1,425 @@
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { createEngineController, readEngine } from "../tests/environment/control.mjs";
+import { readWorkspaceInput, workspaceMounts } from "../tests/environment/inputs.mjs";
+
+const endpoint = "unix:///var/run/docker.sock";
+const projectLabel = "com.docker.compose.project";
+const serviceLabel = "com.docker.compose.service";
+const projectPattern = /^sd-run-[a-z0-9-]+$/;
+const runnerImage = "server-debugger-integration:local";
+const probe = "src/environment-probe.ts";
+const environmentTest = "tests/integration/environment.test.ts";
+const contract = "tests/contracts/lifecycle.test.mjs";
+const stateFiles = [".run/images.json", ".run/engine.json"];
+const root = process.cwd();
+let phase = "ENGINE";
+
+function digest(content) {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function snapshot(destination) {
+  const files = [];
+  function visit(path, content) {
+    files.push([path, digest(content)]);
+    if (destination) {
+      const target = join(destination, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content, { flag: "wx", mode: 0o600 });
+    }
+  }
+  workspaceMounts(root, visit);
+  for (const file of stateFiles) visit(file, readWorkspaceInput(file));
+  return digest(JSON.stringify(files));
+}
+
+function installBarrier(cwd, value, fail = false) {
+  writeFileSync(join(cwd, probe), `export const environmentProbe = "${value}";\n`);
+  const testFile = join(cwd, environmentTest);
+  writeFileSync(
+    testFile,
+    readWorkspaceInput(environmentTest).toString("utf8") +
+      `
+test("lifecycle barrier", { timeout: 55_000 }, async () => {
+  await writeFile("/output/lifecycle-marker", ${JSON.stringify(value)}, { flag: "wx" });
+  const deadline = Date.now() + 50_000;
+  for (;;) {
+    if (Date.now() > deadline) throw new Error("Lifecycle barrier timed out");
+    if (await lstat("/output/lifecycle-release").catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    })) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (${fail}) assert.fail("Synthetic lifecycle failure");
+});
+`,
+  );
+}
+
+async function lifecycle() {
+  const uid = process.getuid();
+  const gid = process.getgid();
+  if (uid === 0 || gid === 0) throw new Error("PRIVILEGED");
+  const user = `${uid}:${gid}`;
+  const { id } = readEngine(root);
+  const engine = createEngineController(root);
+  if (engine.endpoint !== endpoint || (await engine.connect(endpoint)) !== id) {
+    throw new Error("ENGINE");
+  }
+  const docker = engine.docker.bind(engine);
+  const pins = JSON.parse(readWorkspaceInput("tests/environment/images.json"));
+  const imageTags = [pins.runner, pins.server];
+  const prepared = JSON.parse(readWorkspaceInput(".run/images.json")).images;
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "sd-lifecycle-"));
+  const children = new Set();
+  let interrupted = false;
+  function stop() {
+    interrupted = true;
+    for (const child of children) child.kill("SIGTERM");
+  }
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+
+  function copy(name) {
+    const cwd = join(directory, name);
+    snapshot(cwd);
+    return cwd;
+  }
+
+  function launch(cwd) {
+    if (interrupted) throw new Error("INTERRUPTED");
+    const lockSha256 = digest(readFileSync(join(cwd, "pnpm-lock.yaml")));
+    const identity = `src/lifecycle-${randomUUID()}.txt`;
+    writeFileSync(join(cwd, identity), "", { flag: "wx" });
+    let settled = false;
+    let child;
+    const done = new Promise((resolve) => {
+      child = execFile(
+        process.execPath,
+        ["scripts/integration.mjs", "environment"],
+        {
+          cwd,
+          env: { PATH: "/usr/bin:/bin", HOME: join(directory, "home"), DOCKER_HOST: endpoint },
+          timeout: 120_000,
+        },
+        (error, stdout) => {
+          settled = true;
+          children.delete(child);
+          clearTimeout(killTimer);
+          resolve({ exitCode: error ? error.code : 0, signal: error?.signal ?? null, stdout });
+        },
+      );
+    });
+    const killTimer = setTimeout(() => child.kill("SIGKILL"), 135_000);
+    children.add(child);
+    return { child, done, identity, lockSha256, running: () => !settled };
+  }
+
+  function filter(project) {
+    if (!projectPattern.test(project)) throw new Error("PROJECT");
+    return ["--filter", `label=${projectLabel}=${project}`];
+  }
+
+  async function inspectRunner(container, identity) {
+    if (!/^[a-f0-9]{64}$/.test(container)) throw new Error("CONTAINER");
+    const format = [
+      "{{.Id}}",
+      `{{index .Config.Labels "${projectLabel}"}}`,
+      `{{index .Config.Labels "${serviceLabel}"}}`,
+      "{{.State.Running}}",
+      '{{index .Config.Labels "com.docker.compose.project.working_dir"}}',
+      `{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/workspace/${identity}") (not .RW)}}{{.Source}}{{end}}{{end}}`,
+    ].join("\n");
+    const [id, project, service, running, workdir, source] = (
+      await docker(["inspect", "--type", "container", "--format", format, container])
+    )
+      .trimEnd()
+      .split("\n");
+    if (id !== container || !projectPattern.test(project) || service !== "test-runner") {
+      throw new Error("RUNNER");
+    }
+    return {
+      id,
+      project,
+      identity,
+      source,
+      running: running === "true",
+      ownsMount: !!workdir && source === join(workdir, "workspace", identity),
+    };
+  }
+
+  async function exec(runner, argv) {
+    const current = await inspectRunner(runner.id, runner.identity);
+    if (
+      current.project !== runner.project ||
+      current.source !== runner.source ||
+      !current.ownsMount ||
+      !current.running ||
+      (await engine.connect(endpoint)) !== id
+    ) {
+      throw new Error("RUNNER_CHANGED");
+    }
+    return docker(["exec", "--user", user, runner.id, ...argv]);
+  }
+
+  async function barrier(run) {
+    const deadline = Date.now() + 45_000;
+    while (run.running() && !interrupted && Date.now() < deadline) {
+      const listing = await docker([
+        "ps",
+        "--no-trunc",
+        "--filter",
+        "name=sd-run-",
+        "--filter",
+        `label=${serviceLabel}=test-runner`,
+        "--format",
+        `{{.ID}} {{.Label "${projectLabel}"}}`,
+      ]);
+      for (const row of listing.trim().split("\n").filter(Boolean)) {
+        const [id, project] = row.split(" ");
+        if (!projectPattern.test(project)) continue;
+        const runner = await inspectRunner(id, run.identity).catch(() => null);
+        if (runner?.running && runner.project === project && runner.ownsMount) {
+          const observed = await observe(runner);
+          if (observed) return { runner, observed, images: await runningImages(runner) };
+        }
+      }
+      await delay(100);
+    }
+    throw new Error("LIFECYCLE_BARRIER");
+  }
+
+  async function observe(runner) {
+    const value = await exec(runner, [
+      "node",
+      "-e",
+      `
+const fs = require("node:fs");
+const read = (path) => fs.readFileSync(path, "utf8");
+const marker = "/output/lifecycle-marker";
+if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
+  console.log(JSON.stringify({
+    value: read(marker),
+    source: read("/workspace/${probe}"),
+    marker: read("/output/environment.ok"),
+    released: fs.existsSync("/output/lifecycle-release"),
+  }));
+}
+`,
+    ]);
+    return value.trim() ? JSON.parse(value) : null;
+  }
+
+  async function resources(project) {
+    const labels = filter(project);
+    if ((await engine.connect(endpoint)) !== id) throw new Error("ENGINE");
+    return Promise.all(
+      [
+        docker(["ps", "-aq", "--no-trunc", ...labels]),
+        docker(["network", "ls", "-q", "--no-trunc", ...labels]),
+        docker(["volume", "ls", "-q", ...labels]),
+      ].map(async (result) => (await result).trim().split(/\s+/).filter(Boolean).sort()),
+    );
+  }
+
+  async function inspectImages() {
+    return Object.fromEntries(
+      await Promise.all(
+        imageTags.map(async (tag) => [
+          tag,
+          (await docker(["image", "inspect", "--format", "{{.Id}}", tag])).trim(),
+        ]),
+      ),
+    );
+  }
+
+  async function runningImages(runner) {
+    const [containers] = await resources(runner.project);
+    const tags = { "test-runner": pins.runner, "server-1": pins.server };
+    const format = `{{.Id}} {{index .Config.Labels "${projectLabel}"}} {{index .Config.Labels "${serviceLabel}"}} {{.Image}}`;
+    return Object.fromEntries(
+      await Promise.all(
+        containers.map(async (container) => {
+          if (!/^[a-f0-9]{64}$/.test(container)) throw new Error("CONTAINER");
+          const row = await docker([
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            format,
+            container,
+          ]);
+          const [actualId, project, service, image] = row.trim().split(" ");
+          if (
+            actualId !== container ||
+            project !== runner.project ||
+            !Object.hasOwn(tags, service) ||
+            (service === "test-runner" && actualId !== runner.id)
+          ) {
+            throw new Error("RUNNER_IMAGE");
+          }
+          return [tags[service], image];
+        }),
+      ),
+    );
+  }
+
+  async function finish(run, observation) {
+    const { exitCode, signal, stdout } = await run.done;
+    const report = JSON.parse(stdout);
+    const remaining = (await resources(report.runId)).map((group) => group.length);
+    return {
+      ...observation?.observed,
+      exitCode,
+      signal,
+      report,
+      remaining,
+      lockSha256: run.lockSha256,
+      observedProject: observation?.runner.project,
+      images: observation?.images ?? (await inspectImages()),
+    };
+  }
+
+  async function release(observation) {
+    await exec(observation.runner, ["touch", "/output/lifecycle-release"]);
+  }
+
+  async function countCreateEvents(project, since, until) {
+    const events = await docker([
+      "events",
+      "--since",
+      since,
+      "--until",
+      until,
+      ...filter(project),
+      "--filter",
+      "event=create",
+      "--format",
+      "{{.Action}}",
+    ]);
+    return events.trim().split("\n").filter(Boolean).length;
+  }
+
+  async function sequential(cwd, value, action = "release") {
+    installBarrier(cwd, value, action === "fail");
+    const run = launch(cwd);
+    const observation = await barrier(run);
+    if (action === "interrupt") run.child.kill("SIGTERM");
+    else await release(observation);
+    return finish(run, observation);
+  }
+
+  try {
+    phase = "COPY";
+    mkdirSync(join(directory, "home"), { mode: 0o700 });
+    const original = snapshot();
+    const cwd = copy("edits");
+    phase = "BEFORE";
+    const before = await sequential(cwd, "before");
+    phase = "AFTER";
+    const since = new Date().toISOString();
+    const after = await sequential(cwd, "after");
+    phase = "STALE_LOCK";
+    const lockfile = join(cwd, "pnpm-lock.yaml");
+    writeFileSync(lockfile, "\n# synthetic lifecycle lockfile change\n", { flag: "a" });
+    const stale = await finish(launch(cwd));
+    stale.reason = stale.report.error;
+    const until = new Date().toISOString();
+    if ((await engine.connect(endpoint)) !== id) throw new Error("ENGINE");
+    [after.createdResources, stale.createdResources] = await Promise.all(
+      [after, stale].map(({ report }) => countCreateEvents(report.runId, since, until)),
+    );
+
+    phase = "PARALLEL";
+    const left = copy("left");
+    const right = copy("right");
+    installBarrier(left, "left");
+    installBarrier(right, "right");
+    const leftRun = launch(left);
+    const rightRun = launch(right);
+    const [leftBarrier, rightBarrier] = await Promise.all([barrier(leftRun), barrier(rightRun)]);
+    const leftResources = await resources(leftBarrier.runner.project);
+    const rightResources = await resources(rightBarrier.runner.project);
+    await release(leftBarrier);
+    const leftResult = await finish(leftRun, leftBarrier);
+    const remainingRight = await resources(rightBarrier.runner.project);
+    const rightWhileBlocked = {
+      observed: await observe(rightBarrier.runner),
+      running: rightRun.running(),
+      counts: rightResources.map((group) => group.length),
+      leftCounts: leftResources.map((group) => group.length),
+      sameResources: isDeepStrictEqual(remainingRight, rightResources),
+      disjoint: !leftResources.flat().some((resource) => rightResources.flat().includes(resource)),
+    };
+    await release(rightBarrier);
+    const rightResult = await finish(rightRun, rightBarrier);
+    phase = "INTERRUPT";
+    const interruptedRun = await sequential(copy("interrupted"), "interrupted", "interrupt");
+    phase = "FAILURE";
+    const failed = await sequential(copy("failed"), "failed", "fail");
+
+    phase = "ASSERTIONS";
+    if ((await engine.connect(endpoint)) !== id || !(await engine.hasImage(runnerImage))) {
+      throw new Error("ENGINE_OR_IMAGE");
+    }
+    const output = await docker(
+      [
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--user",
+        user,
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--env",
+        "SD_LIFECYCLE_REPORTS=stdin",
+        "-i",
+        "--mount",
+        `type=bind,source=${join(cwd, contract)},target=/workspace/lifecycle.test.mjs,readonly`,
+        prepared[runnerImage],
+        "node",
+        "--test",
+        "--test-isolation=none",
+        "/workspace/lifecycle.test.mjs",
+      ],
+      {
+        input: JSON.stringify({
+          before,
+          after,
+          stale,
+          left: leftResult,
+          right: rightResult,
+          rightWhileBlocked,
+          interrupted: interruptedRun,
+          failed,
+          sourceUnchanged: snapshot() === original,
+        }),
+      },
+    );
+    process.stdout.write(output);
+  } finally {
+    const active = [...children];
+    stop();
+    await Promise.all(
+      active.map((child) => new Promise((resolve) => child.once("close", resolve))),
+    );
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+try {
+  await lifecycle();
+} catch {
+  console.error(`Lifecycle failed [${phase}].`);
+  process.exitCode = 1;
+}

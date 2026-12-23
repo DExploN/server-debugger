@@ -103,7 +103,7 @@ export function validateTopology(config, selection, root = process.cwd()) {
   checkProjectName(name);
   requirePolicy(
     isRecord(configured) &&
-      isDeepStrictEqual(Object.keys(configured).sort(), services.toSorted()) &&
+      isDeepStrictEqual(Object.keys(configured).sort(), services.slice().sort()) &&
       Object.values(configured).every(isRecord),
     "SERVICES",
     "unexpected service set",
