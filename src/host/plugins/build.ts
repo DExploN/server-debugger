@@ -1,0 +1,140 @@
+import { basename, dirname, join, posix } from "node:path";
+import ts from "typescript";
+import { sdkModule } from "../../contracts/plugin-runtime";
+
+export interface SourceSet {
+  readonly entry: string;
+  readonly files: Readonly<Record<string, Uint8Array>>;
+}
+
+export interface Bundle {
+  readonly entry: string;
+  readonly modules: Readonly<Record<string, string>>;
+}
+
+const sdkDeclaration = "/sdk.d.ts";
+const sourceRoot = "/source/";
+const maxSourceBytes = 128 * 1024;
+const maxSourceFiles = 64;
+
+class BuildError extends Error {
+  constructor(readonly code: "IMPORT_DENIED" | "INVALID_SOURCE" | "TYPE_ERROR" | "SOURCE_LIMIT") {
+    super(code);
+  }
+}
+
+function resolveImport(from: string, specifier: string, files: ReadonlyMap<string, string>) {
+  if (specifier === sdkModule) return sdkDeclaration;
+  if (!/^\.\.?\/[\w./-]+\.ts$/.test(specifier)) return;
+  const path = posix.resolve(posix.dirname(from), specifier);
+  if (!path.startsWith(sourceRoot)) return;
+  if (files.has(path)) return path;
+}
+
+function checkImports(source: ts.SourceFile, files: ReadonlyMap<string, string>) {
+  if (
+    source.referencedFiles.length ||
+    source.typeReferenceDirectives.length ||
+    source.libReferenceDirectives.length
+  )
+    throw new BuildError("IMPORT_DENIED");
+
+  function visit(node: ts.Node): void {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const specifier = node.moduleSpecifier;
+      if (
+        specifier &&
+        (!ts.isStringLiteral(specifier) || !resolveImport(source.fileName, specifier.text, files))
+      )
+        throw new BuildError("IMPORT_DENIED");
+    } else if (
+      ts.isImportEqualsDeclaration(node) ||
+      ts.isImportTypeNode(node) ||
+      ts.isModuleDeclaration(node) ||
+      node.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) ||
+      (ts.isIdentifier(node) && node.text === "require")
+    ) {
+      throw new BuildError("IMPORT_DENIED");
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+}
+
+export async function buildPlugin(input: SourceSet): Promise<Bundle> {
+  if (Object.keys(input).some((key) => key !== "entry" && key !== "files"))
+    throw new BuildError("INVALID_SOURCE");
+  const entries = Object.entries(input.files);
+  if (entries.length > maxSourceFiles) throw new BuildError("SOURCE_LIMIT");
+  const files = new Map<string, string>();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  for (const [name, source] of entries) {
+    if (!/^(?:[\w-]+\/)*[\w-]+\.ts$/.test(name) || !(source instanceof Uint8Array))
+      throw new BuildError("INVALID_SOURCE");
+    bytes += source.byteLength;
+    if (bytes > maxSourceBytes) throw new BuildError("SOURCE_LIMIT");
+    try {
+      files.set(sourceRoot + name, decoder.decode(source));
+    } catch {
+      throw new BuildError("INVALID_SOURCE");
+    }
+  }
+  const entry = sourceRoot + input.entry;
+  if (!files.has(entry)) throw new BuildError("INVALID_SOURCE");
+
+  for (const [path, code] of files) {
+    if (/@ts-(?:ignore|expect-error|nocheck)\b/.test(code)) throw new BuildError("TYPE_ERROR");
+    checkImports(ts.createSourceFile(path, code, ts.ScriptTarget.ES2022, true), files);
+  }
+
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    lib: ["lib.es2022.d.ts"],
+    types: [],
+    strict: true,
+    allowImportingTsExtensions: true,
+    moduleDetection: ts.ModuleDetectionKind.Force,
+    noEmit: true,
+  };
+  const host = ts.createCompilerHost(options);
+  const trustedLib = dirname(ts.getDefaultLibFilePath(options));
+  const readCompilerFile = host.readFile.bind(host);
+  host.readFile = (file) => {
+    if (file === sdkDeclaration)
+      return "export function request(message: unknown): Promise<unknown>;";
+    if (files.has(file)) return files.get(file);
+    if (/^lib\.[\w.]+\.d\.ts$/.test(basename(file)) && dirname(file) === trustedLib)
+      return readCompilerFile(join(trustedLib, basename(file)));
+  };
+  host.fileExists = (file) => host.readFile(file) !== undefined;
+  host.resolveModuleNames = (names, from) =>
+    names.map((name) => {
+      const resolvedFileName = resolveImport(from, name, files);
+      return resolvedFileName
+        ? { resolvedFileName, extension: name === sdkModule ? ts.Extension.Dts : ts.Extension.Ts }
+        : undefined;
+    });
+  const program = ts.createProgram([...files.keys()], options, host);
+  if (ts.getPreEmitDiagnostics(program).length) throw new BuildError("TYPE_ERROR");
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(entry);
+  const module = source && checker.getSymbolAtLocation(source);
+  const run = module && checker.getExportsOfModule(module).find(({ name }) => name === "default");
+  if (
+    !source ||
+    !run ||
+    checker.getTypeOfSymbolAtLocation(run, source).getCallSignatures().length === 0
+  )
+    throw new BuildError("TYPE_ERROR");
+
+  const modules = Object.fromEntries(
+    [...files].map(([path, code]) => [
+      path,
+      ts.transpileModule(code, { compilerOptions: options, fileName: path }).outputText,
+    ]),
+  );
+  return Object.freeze({ entry, modules: Object.freeze(modules) });
+}

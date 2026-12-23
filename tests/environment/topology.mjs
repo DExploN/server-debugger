@@ -101,7 +101,8 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
   args.push("config", "--no-env-resolution", "--format", "json");
   const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
   if (selection.includes("db-pair")) overrides["server-2"] = { networks: ["front", "back"] };
-  if (selection.includes("ssh-exec")) overrides["server-1"] = { init: true };
+  if (selection.includes("ssh-exec") || selection.includes("plugin-stop"))
+    overrides["server-1"] = { init: true };
   const paths = selection.includes("paths");
   if (paths) overrides["server-1"] = { ...overrides["server-1"], volumes: pathsMounts };
 
@@ -268,7 +269,10 @@ export function validateTopology(config, selection, root = process.cwd()) {
                 ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
                 : {}),
               ...(service === "server-2" ? { profiles: ["two"] } : {}),
-              ...(service === "server-1" && selection.includes("ssh-exec") ? { init: true } : {}),
+              ...(service === "server-1" &&
+              (selection.includes("ssh-exec") || selection.includes("plugin-stop"))
+                ? { init: true }
+                : {}),
             },
       ),
       "CONFIG",

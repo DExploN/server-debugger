@@ -1,3 +1,10 @@
+import type {
+  PluginInvocation,
+  PluginLimits,
+  PluginRunReply,
+  PluginStart,
+} from "../../contracts/plugin-runtime";
+import type { SdkReply } from "../../contracts/sdk";
 import type { ToolCall, ToolSpec } from "../../contracts/plugin";
 import { isContainerName, nginxLogsId } from "../../domain/container";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
@@ -341,5 +348,33 @@ export function createToolPreparation(
         },
       },
     };
+  };
+}
+
+type CompiledBundle = Pick<PluginStart, "entry" | "modules">;
+
+export function createCompiledPluginInvoker(
+  select: (id: string, revision: string) => CompiledBundle | undefined,
+  limits: PluginLimits,
+  runPlugin: (
+    bundle: CompiledBundle,
+    host: PluginInvocation,
+    limits: PluginLimits,
+  ) => Promise<PluginRunReply>,
+) {
+  return async (
+    ctx: { toolId: string; revision: string },
+    _args: PluginInvocation["args"],
+    host: PluginInvocation & { complete(reply: PluginRunReply): SdkReply },
+  ): Promise<SdkReply> => {
+    const bundle = select(ctx.toolId, ctx.revision);
+    return host.complete(
+      bundle
+        ? await runPlugin(bundle, host, limits)
+        : {
+            ok: false,
+            code: "ISOLATION_UNAVAILABLE",
+          },
+    );
   };
 }

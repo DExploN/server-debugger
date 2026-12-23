@@ -4,7 +4,7 @@ import { isIPv4 } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { runExecCases } from "./break-ssh.mjs";
+import { runExecCases, runPluginStopCases } from "./break-ssh.mjs";
 import { preparePostgres, runPostgresCases, runPostgresLocks, stopPostgres } from "./db.mjs";
 import { prepareClickhouse, runClickhouseCases } from "./db/clickhouse.mjs";
 import { observeMysqlPair, prepareMysql, runMysqlCases, verifyMysqlPair } from "./db/mysql.mjs";
@@ -483,6 +483,22 @@ export function createRuntime(root, engine, controller, signal) {
         await runExecCases(run, initialProtected, (environment) =>
           test(scope, scenario, files, environment, ["--experimental-transform-types"]),
         );
+      } else if (scenario === "plugin-stop") {
+        const { run, initialProtected } = scope.ssh;
+        await run.exec(runner, [
+          "pnpm",
+          "exec",
+          "vite",
+          "build",
+          "--mode",
+          "workers",
+          "--configLoader",
+          "runner",
+        ]);
+        await run.exec(runner, ["pnpm", "build:plugin-sandbox"]);
+        await runPluginStopCases(run, initialProtected, (environment) =>
+          test(scope, scenario, files, environment, ["--experimental-transform-types"]),
+        );
       } else if (scenario === "sftp") {
         await runSftpCases(scope.exec, (environment, testCase) =>
           test(
@@ -597,7 +613,7 @@ export function createRuntime(root, engine, controller, signal) {
     async compare(scope, [scenario]) {
       if (
         scenarios[scenario].databases ||
-        ["ssh-trust", "ssh-exec", "sftp", "pipeline"].includes(scenario)
+        ["ssh-trust", "ssh-exec", "sftp", "pipeline", "plugin-stop"].includes(scenario)
       )
         return;
       if (scenario === "paths") {

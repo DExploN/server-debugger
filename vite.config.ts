@@ -38,17 +38,25 @@ function buildGraph(): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  if (mode !== "main" && mode !== "preload" && mode !== "renderer" && mode !== "desktop-test") {
-    throw new Error("Use pnpm build to build main, preload and renderer.");
+  if (
+    mode !== "main" &&
+    mode !== "preload" &&
+    mode !== "renderer" &&
+    mode !== "desktop-test" &&
+    mode !== "workers"
+  ) {
+    throw new Error("Use pnpm build to build main, preload, renderer and workers.");
   }
 
   const renderer = mode === "renderer";
+  const worker = mode === "workers";
   const desktopTest = mode === "desktop-test";
   const root = renderer ? resolve(project, "src/renderer") : project;
   const input = {
     main: "src/main/bootstrap.ts",
     preload: "src/preload/index.ts",
     renderer: "index.html",
+    workers: "src/workers/plugin.ts",
     "desktop-test": "tests/fixtures/desktop-main.ts",
   };
 
@@ -62,12 +70,16 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: resolve(project, process.env.SD_OUT ?? ".", "dist", desktopTest ? "main" : mode),
       emptyOutDir: !desktopTest,
+      // The worker contains the pinned WASM bytes and never ships in the renderer graph.
+      ...(worker && { modulePreload: false, chunkSizeWarningLimit: 800 }),
       rolldownOptions: {
         input: resolve(root, input[mode]),
+        // The bundled single-file variant has no URL-resolved WASM or worker assets.
+        ...(worker && { transform: { define: { "import.meta": "({})" } } }),
         external(id) {
-          if (id === "electron" && !renderer) return true;
+          if (id === "electron" && !renderer && mode !== "workers") return true;
           if (!isBuiltin(id) && id !== "electron" && !id.startsWith("electron/")) return false;
-          if ((mode === "main" || desktopTest) && isBuiltin(id)) return true;
+          if ((mode === "main" || mode === "workers" || desktopTest) && isBuiltin(id)) return true;
           throw new Error(`Invalid ${mode} dependency: ${id}`);
         },
         output: renderer

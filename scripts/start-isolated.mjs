@@ -34,6 +34,7 @@ try {
     throw new Error("SD_PROFILE/cache must be a directory owned by you with mode 0700");
   }
   process.env.SD_PROFILE = profile;
+  process.env.SD_PLUGIN_NODE = process.execPath;
   process.env.XDG_CACHE_HOME = cache;
   process.env.MESA_SHADER_CACHE_DIR = cache;
   run("pnpm", ["build"]);

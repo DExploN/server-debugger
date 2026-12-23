@@ -4,7 +4,7 @@ ARG RUNNER_UID
 ARG RUNNER_GID
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-client=1:9.2p1-2+deb12u10 \
+    && apt-get install -y --no-install-recommends openssh-client=1:9.2p1-2+deb12u10 gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/* \
     && test "$RUNNER_UID" -gt 0 && test "$RUNNER_GID" -gt 0 \
     && groupmod --gid "$RUNNER_GID" node \

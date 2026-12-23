@@ -262,3 +262,21 @@ test("an edited decision cannot switch the pinned SDK operation", async () => {
   expect(f.actionPrompts).toHaveLength(1);
   expect(f.sshStarts).not.toHaveBeenCalled();
 });
+
+test("compiled completion cannot reuse a reply owned by another invocation", async () => {
+  const f = await sdkFixture();
+  const foreign = f.sdk.begin(
+    f.foreign,
+    { ...f.key, chatId: f.foreign.chatId, callId: "foreign" },
+    "root",
+    "v1",
+  );
+  expect(foreign).toBeDefined();
+  if (!foreign) throw new Error("Foreign invocation was not issued");
+  const owned = await f.sdk.handleSdk(foreign, ssh);
+  f.ports.run = () => Promise.resolve(owned);
+  expect(await f.sdk.handleSdk(f.root, child())).toEqual({ ok: false, code: "FAILED" });
+  f.ports.run = (_ctx, _args, host) =>
+    Promise.resolve({ ...host.complete({ ok: true, stdout: "42" }) });
+  expect(await f.sdk.handleSdk(f.root, child())).toEqual({ ok: false, code: "FAILED" });
+});

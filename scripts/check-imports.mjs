@@ -19,6 +19,7 @@ const entries = {
   main: "src/main/bootstrap.ts",
   preload: "src/preload/index.ts",
   renderer: "src/renderer/bootstrap.tsx",
+  workers: "src/workers/plugin.ts",
 };
 
 const configs = {
@@ -29,6 +30,7 @@ const configs = {
   main: "main",
   preload: "preload",
   renderer: "renderer",
+  workers: "plugin",
 };
 
 const normalize = (path) => path.replaceAll(sep, "/");
@@ -47,11 +49,16 @@ function platformModule(id) {
   if (isBuiltin(id) || id.startsWith("node:") || id === "@types/node") return "node";
 }
 
-function allowsPlatform(layer, id) {
+function allowsPlatform(layer, id, bundled = false) {
   const platform = platformModule(id);
   if (platform === "electron")
     return layer === "main" || (layer === "preload" && id === "electron");
-  if (platform === "node") return layer === "main" || layer === "host";
+  if (platform === "node")
+    return (
+      layer === "main" ||
+      layer === "host" ||
+      (layer === "workers" && (bundled || id === "node:process"))
+    );
   return true;
 }
 
@@ -146,7 +153,7 @@ function forbiddenDeclarations(files, options, layer) {
     if (!source.isDeclarationFile) continue;
     const file = normalize(source.fileName);
     if (/(?:^|\/)node_modules\/@types\/node\//.test(file)) {
-      if (!["main", "preload", "host"].includes(layer)) forbidden.set("Node", file);
+      if (!["main", "preload", "host", "workers"].includes(layer)) forbidden.set("Node", file);
     } else if (/(?:^|\/)node_modules\/(?:@types\/)?electron\//.test(file)) {
       if (layer !== "main" && layer !== "preload") forbidden.set("Electron", file);
     } else if (program.isSourceFileDefaultLibrary(source)) {
@@ -332,7 +339,7 @@ function checkBuild(project) {
     }
 
     for (const id of externals) {
-      if (!allowsPlatform(layer, id) || (layer === "preload" && id !== "electron")) {
+      if (!allowsPlatform(layer, id, true) || (layer === "preload" && id !== "electron")) {
         diagnostics.push(`Forbidden build external: ${layer} -> ${id}`);
       }
     }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
 import { createFileTools } from "../application/plugins/invoke";
 import { createConnections, type DbTarget } from "../application/db/connections";
@@ -15,6 +15,7 @@ import { postgres } from "../host/db/postgres";
 import { mysql } from "../host/db/mysql";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
+import { createPluginRuntime } from "../host/plugins/runtime";
 import { readPluginManifest } from "../host/plugins/read";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
@@ -51,11 +52,11 @@ async function loadCatalog() {
       if (result.code !== "OK") {
         // Allow only fixed parser messages through the startup log.
         const reason =
-          result.code === "UNSUPPORTED" &&
-          (result.message === "Unsupported plugin SDK version" ||
-            result.message === "TypeScript plugins are unavailable")
-            ? result.message
-            : result.code;
+          result.code === "UNSUPPORTED" && result.message === "TypeScript plugins are unavailable"
+            ? "ISOLATION_UNAVAILABLE"
+            : result.code === "UNSUPPORTED" && result.message === "Unsupported plugin SDK version"
+              ? result.message
+              : result.code;
         console.warn(`Plugin ${plugin} unavailable: ${reason}`);
       }
     } catch (error) {
@@ -134,10 +135,19 @@ async function startDesktop() {
       };
     },
   });
+  const pluginNode = process.env.SD_PLUGIN_NODE ?? "/usr/bin/node";
+  const plugins =
+    isAbsolute(pluginNode) &&
+    createPluginRuntime({
+      node: pluginNode,
+      worker: resolve(__dirname, "../workers/index.cjs"),
+      sandbox: resolve(__dirname, "../workers/sandbox.node"),
+    });
   const services = {
     session,
     codex: createCodexHost(app.getPath("userData")),
     catalog,
+    plugins,
     ssh: profile && createSshCommands({ profile, sshPath, session, catalog, facts }),
     files:
       profile &&
@@ -194,11 +204,14 @@ async function startDesktop() {
   } catch (error) {
     if (!win.isDestroyed()) win.destroy();
     await closed?.catch(() => {});
-    await services.codex.close().catch(() => {});
+    await Promise.allSettled([
+      services.codex.close(),
+      services.plugins && services.plugins.close(),
+    ]);
     throw error;
   }
   await closed.catch(() => {});
-  await services.codex.close();
+  await Promise.all([services.codex.close(), services.plugins && services.plugins.close()]);
   app.quit();
 }
 

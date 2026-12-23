@@ -1,3 +1,4 @@
+import type { PluginInvocation, PluginRunReply } from "../../contracts/plugin-runtime";
 import type { SdkToolSpec, ToolCall } from "../../contracts/plugin";
 import type {
   FormSpec,
@@ -56,8 +57,12 @@ export interface SdkPorts {
   describe(scope: Scope, toolId: string): SdkToolSpec | undefined;
   /** Announces access, registry and operator binding changes. */
   onChange(scope: Scope, notify: () => void): () => void;
-  run(ctx: Invocation, args: Args): Promise<SdkReply | undefined>;
+  run(ctx: Invocation, args: Args, host: CompiledInvocation): Promise<SdkReply | undefined>;
   showTable(scope: Scope, resultId: string): void;
+}
+
+export interface CompiledInvocation extends PluginInvocation {
+  complete(result: PluginRunReply): SdkReply;
 }
 
 interface Tree {
@@ -73,6 +78,8 @@ interface State {
   readonly grants: ReadonlySet<SdkCapability>;
   readonly closed: Set<() => void>;
   active: boolean;
+  requestsOpen: boolean;
+  running: boolean;
 }
 
 const capabilities = {
@@ -159,6 +166,8 @@ export function createSdk(ports: SdkPorts) {
       ),
       closed: new Set(),
       active: true,
+      requestsOpen: true,
+      running: false,
     };
     states.set(ctx, state);
     return ctx;
@@ -192,11 +201,19 @@ export function createSdk(ports: SdkPorts) {
     const state = states.get(ctx);
     if (!state?.active) return;
     state.active = false;
-    for (const cancel of state.closed) cancel();
+    notifyClosed(state);
     state.closed.clear();
   }
 
-  function guardFor(state: State, required: readonly SdkCapability[]): ActionGuard {
+  function notifyClosed(state: State) {
+    for (const cancel of state.closed) cancel();
+  }
+
+  function guardFor(
+    state: State,
+    required: readonly SdkCapability[],
+    completion = false,
+  ): ActionGuard {
     const { scope } = state.ctx;
     const path = [...state.path, state];
     let lost = false;
@@ -214,6 +231,7 @@ export function createSdk(ports: SdkPorts) {
             const tool = ports.describe(scope, step.ctx.toolId);
             return (
               step.active &&
+              (step.requestsOpen || (completion && step === state)) &&
               tool?.id === step.ctx.toolId &&
               tool.revision === step.ctx.revision &&
               required.every((cap) => step.grants.has(cap) && tool.capabilities.includes(cap)) &&
@@ -280,15 +298,7 @@ export function createSdk(ports: SdkPorts) {
         if (!child || child.id !== message.toolId || !access || !guard.current()) return denied;
         if (!matchesToolInput(child.input, message.args)) return invalid;
         const ctx = createInvocation(scope, child, state.tree, access, state);
-        try {
-          const reply = await ports.run(ctx, message.args);
-          if (!reply) return { ok: true };
-          const issued = replies.get(reply);
-          if (!issued || issued.owner !== states.get(ctx)) return failed;
-          return issued.guard?.current() === false ? denied : reply;
-        } finally {
-          end(ctx);
-        }
+        return run(ctx, message.args);
       }
       case "ssh": {
         const tool = ports.catalog.describe(scope, message.toolId);
@@ -355,9 +365,48 @@ export function createSdk(ports: SdkPorts) {
     }
   }
 
+  async function run(ctx: Invocation, args: Args): Promise<SdkReply> {
+    const state = states.get(ctx);
+    if (!state?.active || !state.requestsOpen || state.running) return denied;
+    state.running = true;
+    const lifecycle = guardFor(state, [], true);
+    try {
+      if (!lifecycle.current()) return denied;
+      const reply = await ports.run(ctx, args, {
+        args,
+        current: () => lifecycle.current(),
+        subscribe: (stop) => lifecycle.subscribe(stop),
+        handleSdk: (message) => handleSdk(ctx, message),
+        revoke() {
+          state.requestsOpen = false;
+          notifyClosed(state);
+        },
+        complete(result) {
+          if (!lifecycle.current()) return denied;
+          return issue(
+            state,
+            result.ok
+              ? { ok: true, stdout: result.stdout }
+              : {
+                  ok: false,
+                  code: result.code,
+                },
+            lifecycle,
+          );
+        },
+      });
+      if (!reply) return { ok: true };
+      const issued = replies.get(reply);
+      if (!issued || issued.owner !== state) return failed;
+      return issued.guard?.current() === false ? denied : reply;
+    } finally {
+      end(ctx);
+    }
+  }
+
   async function handleSdk(ctx: Invocation, raw: unknown): Promise<SdkReply> {
     const state = states.get(ctx);
-    if (!state?.active) return denied;
+    if (!state?.active || !state.requestsOpen) return denied;
     const message = parseSdk(raw);
     if (!message) return issue(state, invalid);
     const pipeline = message.op === "runPipeline" ? parsePipeline(message.args) : undefined;
@@ -400,6 +449,7 @@ export function createSdk(ports: SdkPorts) {
   return {
     begin,
     end,
+    run,
     handleSdk,
     async requestForm(ctx: Invocation, schema: FormSpec): Promise<FormValues> {
       const reply = await handleSdk(ctx, { op: "form", schema });

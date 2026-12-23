@@ -20,6 +20,7 @@ const rootFiles = [
   "tsconfig.core.json",
   "tsconfig.host.json",
   "tsconfig.main.json",
+  "tsconfig.plugin.json",
   "tsconfig.preload.json",
   "tsconfig.renderer.json",
   "tsconfig.tests.json",
@@ -28,6 +29,7 @@ const rootFiles = [
 ];
 
 const extensions = new Set([
+  ".c",
   ".cjs",
   ".css",
   ".csv",

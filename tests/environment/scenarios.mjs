@@ -27,6 +27,7 @@ export const scenarios = {
     databases: ["mysql", "mariadb"],
     tests: ["tests/integration/mysql-pair.test.ts"],
   },
+  "plugin-stop": { nodes: 1, tests: ["tests/integration/plugin-stop.test.ts"] },
   pipeline: { nodes: 1, tests: ["tests/integration/pipeline.test.ts"] },
   paths: { nodes: 2, tests: ["tests/integration/paths.test.ts"] },
   sftp: { nodes: 2, tests: ["tests/integration/sftp.test.ts"] },

@@ -55,8 +55,18 @@ export type SdkMessage =
   | { op: "table" | "read" | "save"; resultId: string }
   | { op: "filter"; resultId: string; pattern: string };
 
+export type PluginFailure =
+  | "ISOLATION_UNAVAILABLE"
+  | "STOPPED"
+  | "BUNDLE_LIMIT"
+  | "RESPONSE_LIMIT"
+  | "COMPUTE_LIMIT"
+  | "MEMORY_LIMIT"
+  | "BUDGET"
+  | "FAILED";
+
 export type SdkReply =
-  | { readonly ok: false; readonly code: "INVALID" | "DENIED" | "DEPTH" | "BUDGET" | "FAILED" }
+  | { readonly ok: false; readonly code: "INVALID" | "DENIED" | "DEPTH" | PluginFailure }
   | {
       readonly ok: true;
       readonly status?: "ok" | "error" | "unknown" | "partial" | "notSent" | "withheld";

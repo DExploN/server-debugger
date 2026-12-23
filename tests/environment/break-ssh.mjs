@@ -107,3 +107,52 @@ export async function runExecCases(run, initialProtected, test) {
     }
   }
 }
+
+export async function runPluginStopCases(run, initialProtected, test) {
+  for (const phase of ["before", "after"]) {
+    const marker = randomUUID();
+    const path = `/home/tester/work/${marker}`;
+    const evidence = `/output/plugin-stop-${marker}`;
+    const barrier = new AbortController();
+    const pending = test([
+      `SD_PLUGIN_STOP_PHASE=${phase}`,
+      `SD_PLUGIN_STOP_MARKER=${marker}`,
+    ]).finally(() => barrier.abort());
+    const results = await Promise.allSettled(
+      phase === "after"
+        ? [pending, publishDrop(run, path, `${evidence}.drop`, marker, barrier.signal)]
+        : [pending],
+    );
+    if (phase === "after") {
+      results.push(...(await Promise.allSettled([releaseWaiter(run, marker, path)])));
+    }
+    const failures = results.filter(({ status }) => status === "rejected");
+    if (failures.length) {
+      throw new AggregateError(
+        failures.map(({ reason }) => reason),
+        `plugin-stop ${phase}`,
+      );
+    }
+
+    assert.deepEqual(JSON.parse(await run.exec(runner, ["cat", `${evidence}.json`])), {
+      phase,
+      marker,
+      worker: "STOPPED",
+      execution: phase === "after" ? "unknown" : "denied",
+      prompts: 1,
+      workers: 0,
+      forms: 0,
+      pendingApprovals: 0,
+      other: "ok",
+    });
+    for (const { service, starts, bytes } of await observe(run, marker)) {
+      assert.equal(starts, Number(phase === "after"));
+      assert.equal(bytes, initialProtected.get(service));
+    }
+    if (phase === "after") {
+      assert.equal(await readWork(run, path), `${marker}\n`);
+    } else {
+      await run.exec(server, ["sh", "-ec", 'test ! -e "$1" && test ! -L "$1"', "sh", path]);
+    }
+  }
+}
