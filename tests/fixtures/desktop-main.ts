@@ -41,6 +41,10 @@ function snapshot(): SessionView {
 }
 
 const controls = {
+  comparison() {
+    liveAudit = true;
+    return approvals.comparison.controls;
+  },
   approval() {
     liveAudit = true;
     return approvals.controls;
@@ -106,6 +110,7 @@ app
     const win = openWindow();
     closing = attachSession(win, session, {
       approval: approvals.prompts,
+      comparisons: approvals.comparison.comparisons,
       readSession: async () => {
         firstRead.resolve();
         if (liveAudit) entries = await approvals.entries();

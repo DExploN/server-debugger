@@ -1,4 +1,5 @@
 import { isSessionIdentifier, isSessionView } from "../../contracts/session";
+import { isCopyResult, isDiffView, sameFile } from "../../contracts/files";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
 import { isDevThread, isPublishResult } from "../../contracts/development";
 import type { Ide } from "../../contracts/session";
@@ -10,6 +11,24 @@ declare global {
 }
 
 export const ide: Ide = {
+  async changePair(id, from, to) {
+    if ((await window.ide.changePair(id, from, to)) !== undefined)
+      throw new Error("Invalid file pair response");
+  },
+  async compareFiles(id, from, to) {
+    const result = await window.ide.compareFiles(id, from, to);
+    if (
+      !isDiffView(result) ||
+      (result.kind !== "unavailable" && (!sameFile(from, result.from) || !sameFile(to, result.to)))
+    )
+      throw new Error("Invalid comparison response");
+    return result;
+  },
+  async requestCopy(diffId) {
+    const result = await window.ide.requestCopy(diffId);
+    if (!isCopyResult(result)) throw new Error("Invalid copy response");
+    return result;
+  },
   async startDevelopment(draftId) {
     const thread = await window.ide.startDevelopment(draftId);
     if (!isDevThread(thread) || thread.draftId !== draftId)

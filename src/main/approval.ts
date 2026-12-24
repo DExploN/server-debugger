@@ -119,10 +119,23 @@ export function createWorkbenchApproval(
     binding: () => document,
     evaluate: () => "auto",
     revise: () => undefined,
-    publish: (prompt) =>
-      publish(prompt.chatId, commandPrompt(prompt, options.canDevelop === true), () =>
-        approval.cancel(prompt.id),
-      ),
+    publish(prompt) {
+      const { action, id, chatId } = prompt;
+      const cancel = () => approval.cancel(id);
+      if (action.kind !== "sftp") {
+        publish(chatId, commandPrompt(prompt, options.canDevelop === true), cancel);
+        return;
+      }
+      const from = { serverId: action.source.targetId, path: action.source.path };
+      if (!action.destination) {
+        publish(chatId, { kind: "file-read", id, file: from }, cancel);
+      } else if (prompt.filePreview) {
+        const to = { serverId: action.destination.targetId, path: action.destination.path };
+        publish(chatId, { kind: "file-copy", id, from, to, ...prompt.filePreview }, cancel);
+      } else {
+        throw new Error("File copy requires a preview");
+      }
+    },
     dismiss,
     onChange: (notify) => session.onChange(notify),
     maxPending,
@@ -162,9 +175,14 @@ export function createWorkbenchApproval(
     },
     replyPrompt(id: string, decision: PromptDecision) {
       const view = prompts.get(id)?.view;
+      if (!document || !view) throw new Error("Prompt unavailable");
+      if (view.kind === "file-read" || view.kind === "file-copy") {
+        if (decision.kind !== "allow" && decision.kind !== "deny")
+          throw new Error("File operation requires a fixed decision");
+        approval.decide(id, decision);
+        return;
+      }
       if (
-        !document ||
-        !view ||
         view.kind === "fields" ||
         (decision.kind === "develop" && !view.develop) ||
         (decision.kind === "allow" && view.targetIds.length !== 1) ||

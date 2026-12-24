@@ -1,4 +1,5 @@
 import { Prompt } from "../approval/public";
+import { Compare } from "../files/public";
 import { useChat, type ChatProps } from "./store";
 
 const statuses = {
@@ -10,7 +11,8 @@ const statuses = {
 };
 
 export function Chat({ chatId }: ChatProps) {
-  const { chat, actions, ready } = useChat(chatId);
+  const { chat, actions, ready, servers } = useChat(chatId);
+  const selected = servers.filter(({ id }) => chat?.serverIds.includes(id));
   return (
     <>
       {chat?.agent?.partial && <p role="status">История чата неполная.</p>}
@@ -33,7 +35,15 @@ export function Chat({ chatId }: ChatProps) {
         />
       ))}
       {chat?.prompts?.map((prompt) => (
-        <Prompt key={prompt.id} disabled={!ready} prompt={prompt} />
+        <Prompt key={prompt.id} disabled={!ready} prompt={prompt} servers={selected} />
+      ))}
+      {chat?.comparisons?.map((proposal) => (
+        <Compare
+          key={`${proposal.id}:${proposal.revision}`}
+          proposal={proposal}
+          servers={selected}
+          disabled={!ready}
+        />
       ))}
       {actions.map(({ seq, serverId, kind, status, at, stdout, stderr, error, truncated }) => (
         <details key={seq} className="chat-action">

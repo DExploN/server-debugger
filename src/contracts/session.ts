@@ -6,6 +6,7 @@ import type { ConnectionId, DbLogin } from "./database";
 import { isAgentSessionView } from "./agent";
 import type { AgentActions, AgentSessionView } from "./agent";
 import type { DevelopmentActions } from "./development";
+import { isCompareProposal, type CompareProposal, type FileActions } from "./files";
 
 export const sessionVersion = 1;
 
@@ -32,6 +33,9 @@ export const sessionChannels = {
   replyFields: "session:replyFields:v1",
   decideTemplate: "session:decideTemplate:v1",
   publishDraft: "session:publishDraft:v1",
+  changePair: "session:changePair:v1",
+  compareFiles: "session:compareFiles:v1",
+  requestCopy: "session:requestCopy:v1",
 } as const;
 
 interface ContainerRequestView {
@@ -49,6 +53,7 @@ interface ChatView {
   readonly containerRequests: readonly ContainerRequestView[];
   readonly agent?: AgentSessionView;
   readonly prompts?: readonly Exclude<WorkbenchPrompt, { kind: "container" }>[];
+  readonly comparisons?: readonly CompareProposal[];
 }
 
 export type TargetRegistryReason = "missing-profile-files" | "invalid-profile" | "empty-list";
@@ -84,7 +89,7 @@ export interface SessionView {
   readonly targetRegistryReason?: TargetRegistryReason;
 }
 
-export interface Ide extends AgentActions, DevelopmentActions, ApprovalActions {
+export interface Ide extends AgentActions, DevelopmentActions, ApprovalActions, FileActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   openChat(title: string): Promise<string>;
@@ -115,14 +120,19 @@ function isContainerRequest(value: unknown): value is ContainerRequestView {
 }
 
 function isChat(value: unknown): value is ChatView {
-  const keys = ["id", "title", "serverIds", "containerRequests"] as const;
+  if (value === null || typeof value !== "object") return false;
+  const keys = [
+    "id",
+    "title",
+    "serverIds",
+    "containerRequests",
+    ...(["agent", "prompts", "comparisons"] as const).filter((key) => Object.hasOwn(value, key)),
+  ] as const;
   return (
-    (hasFields(value, ...keys) ||
-      hasFields(value, ...keys, "agent") ||
-      hasFields(value, ...keys, "prompts") ||
-      hasFields(value, ...keys, "agent", "prompts")) &&
+    hasFields(value, ...keys) &&
     (!("agent" in value) || (isAgentSessionView(value.agent) && value.agent.chatId === value.id)) &&
     (!("prompts" in value) || isArrayOf(value.prompts, isPublishedPrompt, 64)) &&
+    (!("comparisons" in value) || isArrayOf(value.comparisons, isCompareProposal, 16)) &&
     isSessionIdentifier(value.id) &&
     isSessionIdentifier(value.title) &&
     isServerSelection(value.serverIds) &&

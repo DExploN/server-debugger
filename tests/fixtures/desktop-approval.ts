@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { createDrafts } from "../../src/application/plugins/drafts";
 import { createExecution } from "../../src/application/execute";
-import { createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
+import { compareId, createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
 import { createForms } from "../../src/application/plugins/forms";
 import type { ActionReply } from "../../src/application/ports";
@@ -14,11 +14,12 @@ import { createSshCommands } from "../../src/host/ssh/hostname";
 import { openTemplateGrants } from "../../src/host/storage/template-grants";
 import { createWorkbenchApproval } from "../../src/main/approval";
 import { createContainerEngine, nginx } from "./container-engine";
+import { desktopComparison } from "./desktop-comparison";
 import { stage, targets } from "./session";
 
 export async function desktopApproval(session: Session, directory: string) {
   const catalog = createCatalog(parseManifest);
-  for (const id of [nginxLogsId, sshCommandId]) {
+  for (const id of [nginxLogsId, sshCommandId, compareId]) {
     const result = catalog.register(await readPluginManifest(process.cwd(), id));
     if (result.code !== "OK") throw new Error(result.code);
   }
@@ -59,7 +60,7 @@ export async function desktopApproval(session: Session, directory: string) {
           : undefined;
       return {
         chat: "fixture",
-        target: stage.id,
+        target: action.kind === "sftp" ? (action.destination ?? action.source).targetId : stage.id,
         ...(text && { text }),
         ...(action.kind === "ssh" &&
           action.command.kind === "text" &&
@@ -129,6 +130,20 @@ export async function desktopApproval(session: Session, directory: string) {
     maxPending: 8,
   });
   const invoke = createToolInvoker(catalog, execute);
+  const comparison = desktopComparison(session, catalog, {
+    approval: prompts.approval,
+    facts: (scope) => ({ ...facts(scope), resourceAccess: () => "allow" }),
+    audit: {
+      ...journal,
+      async finish(...args) {
+        await journal.finish(...args);
+        session.invalidate();
+      },
+    },
+    authorizeReplay: (scope, key) =>
+      scope.chatId === key.chatId && scope.sessionId === key.sessionId,
+    maxPending: 4,
+  });
   const forms = createForms(prompts.forms, { save: () => "fixture-result" }, (_scope, notify) =>
     session.onChange(notify),
   );
@@ -170,6 +185,7 @@ export async function desktopApproval(session: Session, directory: string) {
   }
   return {
     prompts,
+    comparison,
     entries: () => journal.entries({}),
     controls: {
       start,

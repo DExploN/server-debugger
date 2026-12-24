@@ -184,6 +184,7 @@ export function createToolInvoker(
       scope: Scope,
       pair: readonly [FileRef, FileRef],
       request: ActionRequest,
+      revision: string,
     ) => Promise<ActionReply>;
   } = {},
 ) {
@@ -259,13 +260,18 @@ export function createToolInvoker(
     if ("code" in checked) return checked;
     if ("pair" in checked) {
       if (!compare) return { status: "denied", code: "UNAVAILABLE" };
-      return compare(scope, checked.pair, {
-        key: { ...call.key, actionId },
-        utilityVersion: checked.tool.version,
-        input: JSON.stringify([checked.tool.id, call.revision, checked.pair]),
-        ...(guard && { guard }),
-        ...(pluginRecipient && { pluginRecipient }),
-      });
+      return compare(
+        scope,
+        checked.pair,
+        {
+          key: { ...call.key, actionId },
+          utilityVersion: checked.tool.version,
+          input: JSON.stringify([checked.tool.id, call.revision, checked.pair]),
+          ...(guard && { guard }),
+          ...(pluginRecipient && { pluginRecipient }),
+        },
+        revision,
+      );
     }
     const { tool, args } = checked;
     const input = { toolId: tool.id, revision: tool.revision, args };
@@ -303,13 +309,25 @@ export function createFileTools(
   execute: Parameters<typeof createToolInvoker>[1],
   ports: Parameters<typeof createFiles>[0],
   publish: (scope: Scope, view: DiffView) => void,
+  offer?: (
+    scope: Scope,
+    pair: readonly [FileRef, FileRef],
+    request: ActionRequest,
+    tool: ActionGuard,
+  ) => ActionReply,
 ) {
   const files = createFiles(ports);
   return {
     ...files,
     invoke: createToolInvoker(catalog, execute, {
-      compare: (scope, pair, request) =>
-        files.invokeCompare(scope, pair, request, (view) => publish(scope, view)),
+      compare: (scope, pair, request, revision) => {
+        if (!offer || request.pluginRecipient)
+          return files.invokeCompare(scope, pair, request, (view) => publish(scope, view));
+        const tool = catalog.actionGuard?.(compareId, revision);
+        return Promise.resolve(
+          tool ? offer(scope, pair, request, tool) : { status: "denied", code: "UNAVAILABLE" },
+        );
+      },
     }),
   };
 }

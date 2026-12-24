@@ -1,5 +1,7 @@
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
+import type { createComparisons } from "./comparisons";
+import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
 import { randomUUID } from "node:crypto";
 import { ipcMain } from "electron";
 import type {
@@ -33,6 +35,7 @@ interface Services {
   connectDb?(this: void, input: DbLogin, authorized: () => boolean): Promise<ConnectionId>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot">;
   approval?: ReturnType<typeof createWorkbenchApproval>;
+  comparisons?: ReturnType<typeof createComparisons>;
   development?: ReturnType<typeof createDevelopment>;
   actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat"> &
     Partial<Pick<Session, "cancelContainerRequests">>;
@@ -66,6 +69,7 @@ export function registerIpc({
   agent,
   development,
   approval,
+  comparisons,
 }: Services): () => void {
   let disposed = false;
   let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
@@ -99,6 +103,7 @@ export function registerIpc({
     const confirmed = binding?.confirmed;
     binding = undefined;
     if (confirmed) {
+      comparisons?.bind(false);
       approval?.bind(false);
       actions.cancelContainerRequests?.();
     }
@@ -261,14 +266,14 @@ export function registerIpc({
       }
       binding.confirmed = true;
       approval?.bind(true);
+      comparisons?.bind(true);
       return accepted;
     },
     [sessionChannels.snapshot]: withBinding(async (frame, grant) => {
       try {
         const snapshot = await readSession();
-        const value = approval
-          ? { ...snapshot, chats: approval.snapshot(snapshot.chats) }
-          : snapshot;
+        const chats = approval?.snapshot(snapshot.chats) ?? snapshot.chats;
+        const value = { ...snapshot, chats: comparisons?.snapshot(chats) ?? chats };
         if (!authorize(grant, frame) || !isSessionView(value)) return denied;
         return { ok: true, value } as const;
       } catch {
@@ -427,6 +432,39 @@ export function registerIpc({
       "draftId",
       "base",
     ),
+    [sessionChannels.changePair]: serviceAction(
+      comparisons,
+      async (service, { id, from, to }) =>
+        isSessionIdentifier(id) &&
+        isFileRef(from) &&
+        isFileRef(to) &&
+        service.changePair(id, from, to)
+          ? accepted
+          : denied,
+      "id",
+      "from",
+      "to",
+    ),
+    [sessionChannels.compareFiles]: serviceAction(
+      comparisons,
+      async (service, { id, from, to }) => {
+        if (!isSessionIdentifier(id) || !isFileRef(from) || !isFileRef(to)) return denied;
+        const value = await service.compareFiles(id, from, to);
+        return isDiffView(value) ? { ok: true, value } : denied;
+      },
+      "id",
+      "from",
+      "to",
+    ),
+    [sessionChannels.requestCopy]: serviceAction(
+      comparisons,
+      async (service, { diffId }) => {
+        if (!isSessionIdentifier(diffId)) return denied;
+        const value = await service.requestCopy(diffId);
+        return isCopyResult(value) ? { ok: true, value } : denied;
+      },
+      "diffId",
+    ),
   };
 
   async function complete(result: unknown) {
@@ -524,7 +562,13 @@ export function attachSession(
   overrides?: Partial<
     Pick<
       Services,
-      "readSession" | "onSessionChange" | "connectDb" | "agent" | "development" | "approval"
+      | "readSession"
+      | "onSessionChange"
+      | "connectDb"
+      | "agent"
+      | "development"
+      | "approval"
+      | "comparisons"
     >
   >,
 ): Promise<void> {
@@ -537,6 +581,7 @@ export function attachSession(
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.development && { development: overrides.development }),
     ...(overrides?.approval && { approval: overrides.approval }),
+    ...(overrides?.comparisons && { comparisons: overrides.comparisons }),
   });
   const closed = Promise.withResolvers<void>();
   win.once("closed", () => {

@@ -1,14 +1,23 @@
 import type { Plan } from "../domain/action";
 import type { Facts } from "../domain/policy";
+import type {
+  CopyResult,
+  DiffView as WorkbenchDiff,
+  FilePreview,
+  FileRef,
+} from "../contracts/files";
 import type { Outcome } from "./audit-types";
 import { createExecution } from "./execute";
-import type { ActionReply, ActionRequest, ExecutionPorts, PreparedAction } from "./ports";
+import type {
+  ActionGuard,
+  ActionReply,
+  ActionRequest,
+  ExecutionPorts,
+  PreparedAction,
+} from "./ports";
 import type { Scope } from "./session";
 
-export interface FileRef {
-  readonly serverId: string;
-  readonly path: string;
-}
+export type { FileRef } from "../contracts/files";
 
 export type DiffView =
   | { readonly kind: "unavailable" }
@@ -44,6 +53,7 @@ type Snapshot = {
   readonly source: Uint8Array;
   readonly destination: Uint8Array;
   readonly view: Extract<DiffView, { kind: "different" }>;
+  readonly operator?: ActionGuard;
   dispose(): void;
 };
 
@@ -176,6 +186,8 @@ export function createFiles(
     pair: readonly [FileRef, FileRef],
     action: ActionRequest,
     publish: (view: DiffView) => void,
+    operator?: ActionGuard,
+    reading?: (index: number) => void,
   ): Promise<ActionReply> {
     const resources = pair.map(read);
     const current = () =>
@@ -191,6 +203,7 @@ export function createFiles(
     const files: Uint8Array[] = [];
     for (const [index, ref] of pair.entries()) {
       if (!current()) return denied;
+      reading?.(index);
       const step =
         index === 0
           ? action
@@ -246,6 +259,7 @@ export function createFiles(
     const id = ports.id();
     if (snapshots.size >= ports.maxPending) snapshots.values().next().value?.dispose();
     const unsubscribe = scope.signal.subscribe(() => snapshots.get(id)?.dispose());
+    const unsubscribeOperator = operator?.subscribe(() => snapshots.get(id)?.dispose());
     const view = Object.freeze({
       kind: "different",
       id,
@@ -260,9 +274,11 @@ export function createFiles(
       source,
       destination,
       view,
+      ...(operator && { operator }),
       dispose() {
         snapshots.delete(id);
         unsubscribe();
+        unsubscribeOperator?.();
       },
     });
     publish(view);
@@ -271,7 +287,130 @@ export function createFiles(
       : { status: "ok" };
   }
 
+  function copy(
+    scope: Scope,
+    diffId: string,
+    caller?: Pick<ActionRequest, "key" | "guard">,
+    operator?: { guard: ActionGuard; preview: FilePreview; conflict(): void },
+  ): Promise<ActionReply> {
+    return owned<ActionReply>(scope, denied, async () => {
+      if (caller && (!ports.authorizeReplay(scope, caller.key) || !caller.guard?.current()))
+        return denied;
+      const diff = snapshots.get(diffId);
+      if (!diff || diff.scope !== scope || diff.operator !== operator?.guard) return stale;
+      diff.dispose();
+      const [from, to] = diff.pair;
+      const action: ActionRequest = {
+        ...(caller ? { utilityVersion: version, ...caller } : request(scope, ports.id())),
+        input: JSON.stringify(diff.view),
+        ...(operator && { guard: operator.guard, filePreview: operator.preview }),
+      };
+      const plan = {
+        ...planFor(scope, action, from, to),
+        routeFingerprint: diff.fingerprint,
+      };
+      const current = () =>
+        permits(scope, plan.action.resources) && (action.guard?.current() ?? true);
+      return execute(scope, action, async (final) => {
+        const facts = ports.facts(scope);
+        if (!permits(scope, plan.action.resources, facts))
+          throw new Error("SFTP copy grant changed");
+        if (!final) return { plan, facts };
+        const route = await ports.open(scope, diff.pair);
+        if (diff.fingerprint !== route.fingerprint || !current()) {
+          await route.release();
+          throw new Error("SFTP copy route changed");
+        }
+        return {
+          plan,
+          facts: ports.facts(scope),
+          local: {
+            start: (approved) =>
+              current()
+                ? route.transfer(approved, {
+                    kind: "replace",
+                    bytes: diff.source,
+                    current,
+                    matches: (source, destination) => {
+                      const matches =
+                        equal(source, diff.source) && equal(destination, diff.destination);
+                      if (!matches) operator?.conflict();
+                      return matches;
+                    },
+                  })
+                : Promise.resolve({ status: "notSent" }),
+            release: () => route.release(),
+          },
+        };
+      });
+    });
+  }
+
   return {
+    copy,
+    async compareForWorkbench(
+      scope: Scope,
+      from: FileRef,
+      to: FileRef,
+      guard: ActionGuard,
+      preview: (source: Uint8Array, destination: Uint8Array) => readonly string[] | undefined,
+    ): Promise<WorkbenchDiff> {
+      let reason: "source" | "destination" = "source";
+      const result: { view: DiffView } = { view: unavailable };
+      if (!from.serverId || !to.serverId || from.serverId === to.serverId)
+        return { kind: "unavailable", reason: "stale" };
+      const reply = await owned<ActionReply>(scope, denied, () =>
+        comparePair(
+          scope,
+          [snapshot(from), snapshot(to)],
+          { ...request(scope, ports.id()), guard },
+          (view) => {
+            result.view = view;
+          },
+          guard,
+          (index) => {
+            reason = index === 0 ? "source" : "destination";
+          },
+        ),
+      );
+      if (!guard.current()) return { kind: "unavailable", reason: "stale" };
+      const { view } = result;
+      if (view.kind === "equal") return view;
+      if (view.kind === "different") {
+        const diff = snapshots.get(view.id);
+        const lines = diff && preview(diff.source, diff.destination);
+        if (lines) return { kind: "different", id: view.id, from: view.from, to: view.to, lines };
+        diff?.dispose();
+        return { kind: "unavailable", reason: "preview" };
+      }
+      return {
+        kind: "unavailable",
+        reason:
+          "reason" in reply && reply.reason === "PERMISSION" ? `${reason}-permission` : reason,
+      };
+    },
+
+    async copyForWorkbench(
+      scope: Scope,
+      diffId: string,
+      guard: ActionGuard,
+      preview: FilePreview,
+    ): Promise<CopyResult> {
+      let conflict = false;
+      const reply = await copy(scope, diffId, undefined, {
+        guard,
+        preview,
+        conflict: () => {
+          conflict = true;
+        },
+      });
+      if (reply.code === "STALE") return "STALE";
+      if (reply.status === "unknown") return "unknown";
+      if (conflict) return "conflict";
+      if (reply.status === "denied" || reply.status === "notSent") return "denied";
+      if (reply.status === "ok") return reply.code === "AUDIT_IO" ? "ok-audit-failed" : "ok";
+      return "error";
+    },
     async compare(scope: Scope, from: FileRef, to: FileRef): Promise<DiffView> {
       let view: DiffView = unavailable;
       await owned(scope, denied as ActionReply, () =>
@@ -333,59 +472,6 @@ export function createFiles(
         .finally(() => pending.delete(id));
       pending.set(id, { scope, fingerprint, owner, reply });
       return reply;
-    },
-
-    copy(
-      scope: Scope,
-      diffId: string,
-      caller?: Pick<ActionRequest, "key" | "guard">,
-    ): Promise<ActionReply> {
-      return owned<ActionReply>(scope, denied, async () => {
-        if (caller && (!ports.authorizeReplay(scope, caller.key) || !caller.guard?.current()))
-          return denied;
-        const diff = snapshots.get(diffId);
-        if (!diff || diff.scope !== scope) return stale;
-        diff.dispose();
-        const [from, to] = diff.pair;
-        const action: ActionRequest = {
-          ...(caller ? { utilityVersion: version, ...caller } : request(scope, ports.id())),
-          input: JSON.stringify(diff.view),
-        };
-        const plan = {
-          ...planFor(scope, action, from, to),
-          routeFingerprint: diff.fingerprint,
-        };
-        const current = () =>
-          permits(scope, plan.action.resources) && (action.guard?.current() ?? true);
-        return execute(scope, action, async (final) => {
-          const facts = ports.facts(scope);
-          if (!permits(scope, plan.action.resources, facts))
-            throw new Error("SFTP copy grant changed");
-          if (!final) return { plan, facts };
-          const route = await ports.open(scope, diff.pair);
-          if (diff.fingerprint !== route.fingerprint || !current()) {
-            await route.release();
-            throw new Error("SFTP copy route changed");
-          }
-          return {
-            plan,
-            facts: ports.facts(scope),
-            local: {
-              start: (approved) =>
-                current()
-                  ? route.transfer(approved, {
-                      kind: "replace",
-                      bytes: diff.source,
-                      current,
-                      matches: (source, destination) =>
-                        equal(source, diff.source) && equal(destination, diff.destination),
-                    })
-                  : Promise.resolve({ status: "notSent" }),
-              release: () => route.release(),
-            },
-          };
-        });
-      });
     },
   };
 }

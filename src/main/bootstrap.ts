@@ -1,4 +1,5 @@
 import { createWorkbenchApproval } from "./approval";
+import { createComparisons } from "./comparisons";
 import { openTemplateGrants } from "../host/storage/template-grants";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
@@ -182,6 +183,9 @@ async function startDesktop() {
         }),
       })
     : () => Promise.resolve({ status: "denied", code: "UNAVAILABLE" } as const);
+  let comparisons: ReturnType<typeof createComparisons> | undefined;
+  const controlledRoots = new Map<string, string>();
+  const controlledRoot = (serverId: string) => controlledRoots.get(serverId);
   const files =
     profile &&
     createFileTools(
@@ -193,11 +197,20 @@ async function startDesktop() {
         facts,
         id: randomUUID,
         maxPending: 4,
-        open: createSftp({ profile, sshPath, session, controlledRoot: () => undefined }),
+        open: createSftp({ profile, sshPath, session, controlledRoot }),
         approval,
         authorizeReplay,
       },
       () => {},
+      (scope, pair, request, tool) =>
+        comparisons?.offer(scope, pair, request, tool) ?? { status: "denied", code: "UNAVAILABLE" },
+    );
+  if (files)
+    comparisons = createComparisons(
+      session,
+      files,
+      randomUUID,
+      (from, to) => !!controlledRoot(from.serverId) && !!controlledRoot(to.serverId),
     );
   const services = {
     session,
@@ -254,6 +267,7 @@ async function startDesktop() {
       ...(connectDb && { connectDb }),
       agent,
       approval: prompts,
+      ...(comparisons && { comparisons }),
       ...(development && { development }),
       readSession: async () => {
         const entries = servers.length ? await audit.entries({}) : [];

@@ -3,6 +3,7 @@ import type { SdkComparison } from "../contracts/sdk";
 import type { Plan } from "../domain/action";
 import type { Facts } from "../domain/policy";
 import type { ActionGuard, createApproval, Resolution } from "./approval";
+import type { FilePreview } from "../contracts/files";
 import type { Audit, Outcome } from "./audit-types";
 import type { createResults } from "./results";
 import type { Scope, Session } from "./session";
@@ -30,6 +31,7 @@ export interface ActionRequest extends ToolInvocationOptions {
   readonly key: ActionKey;
   readonly utilityVersion: string;
   readonly input: unknown;
+  readonly filePreview?: FilePreview;
   editCommand?(this: void, command: string, serverId: string, original: Plan): unknown;
 }
 

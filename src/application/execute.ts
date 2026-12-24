@@ -218,6 +218,7 @@ export function createExecution(ports: ExecutionPorts) {
     const latest: { prepared: Awaited<ReturnType<typeof prepare>> } = { prepared: initial };
     const review = await ports.approval.propose(initial.plan, {
       ...(request.guard && { guard: request.guard }),
+      ...(request.filePreview && { filePreview: request.filePreview }),
       editable: request.editCommand !== undefined,
       evaluate(plan) {
         const { prepared } = latest;
@@ -485,7 +486,7 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    const { utilityVersion, guard, pluginRecipient, editCommand } = request;
+    const { utilityVersion, guard, pluginRecipient, editCommand, filePreview } = request;
     const current = () => authorized(scope, key) && (guard?.current() ?? true);
     if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
@@ -516,6 +517,7 @@ export function createExecution(ports: ExecutionPorts) {
               input,
               ...(guard && { guard }),
               ...(editCommand && { editCommand }),
+              ...(filePreview && { filePreview }),
               ...(pluginRecipient && { pluginRecipient }),
             },
             { key: id, fingerprint },

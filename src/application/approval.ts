@@ -36,6 +36,7 @@ interface Binding {
 }
 
 interface Review {
+  readonly filePreview?: ApprovalPrompt["filePreview"];
   readonly plan: Plan;
   readonly binding: Binding;
   readonly deadline: number;
@@ -47,6 +48,7 @@ type ApprovedVerdict = Exclude<Verdict, "deny" | "clarify">;
 const verdictOrder: readonly Verdict[] = ["deny", "clarify", "warnOnce", "confirm", "auto"];
 
 interface ProposalChecks {
+  readonly filePreview?: ApprovalPrompt["filePreview"];
   readonly guard?: ActionGuard;
   readonly evaluate: (plan: Plan) => Verdict;
   readonly editable?: boolean;
@@ -361,6 +363,7 @@ export function createApproval(ports: ApprovalPorts) {
         : undefined;
     const prompt: ApprovalPrompt = {
       ...describe(id, plan, verdict),
+      ...(review.filePreview && { filePreview: review.filePreview }),
       ...(edited && { edited: true }),
       ...(editable && { editable: true }),
       ...(templateId && { templateId }),
@@ -437,6 +440,7 @@ export function createApproval(ports: ApprovalPorts) {
         plan,
         binding: { ...binding },
         deadline,
+        ...(checks?.filePreview && { filePreview: checks.filePreview }),
         ...(checks && { evaluate: (plan: Plan) => checks.evaluate(plan) }),
         ...(checks?.guard && { guard: checks.guard }),
       };
