@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -31,6 +32,8 @@ export type CodexLaunch = Readonly<{
   profile?: string;
 }>;
 
+export type LocalCodex = Readonly<{ binary: string; home: string; codexHome: string }>;
+
 // Implemented by the trusted host deployment. Reserve must check the policy for
 // this exact launch before returning a lease and hold it until close completes.
 // The runtime owns containment and termination of the entire process tree.
@@ -48,6 +51,7 @@ export type ReserveCodexRuntime = (
 export type PreparedCodex = {
   cwd: string;
   codexHome: string;
+  local?: true;
   start(): { transport: Transport; close(): Promise<void> };
   close(): Promise<void>;
 };
@@ -62,27 +66,80 @@ export class CodexPreparationCleanupError extends Error {
   }
 }
 
+const reserveLocalRuntime: ReserveCodexRuntime = (launch, current = () => true) => {
+  const { features, ...settings } = diagnosticSettings;
+  const args = [
+    ...launch.args,
+    "--stdio",
+    "--strict-config",
+    "--log-dir",
+    launch.sessionDirectory,
+    "-c",
+    'model_provider="openai"',
+    "-c",
+    "analytics.enabled=false",
+    "-c",
+    "check_for_update_on_startup=false",
+    ...Object.entries(settings).flatMap(([key, value]) => [
+      "-c",
+      key + "=" + JSON.stringify(value),
+    ]),
+    ...Object.keys(features).flatMap((key) => ["--disable", key]),
+    "--disable",
+    "hooks",
+    "--disable",
+    "remote_control",
+  ];
+  let child: ChildProcessWithoutNullStreams | undefined;
+  let closed = false;
+  let exited: Promise<void> | undefined;
+  return Promise.resolve({
+    start() {
+      if (closed || child || !current()) throw new Error("Codex launch lease unavailable");
+      child = spawn(launch.binary, args, {
+        cwd: launch.cwd,
+        env: launch.env,
+        stdio: [...launch.stdio],
+        shell: false,
+      });
+      const running = child;
+      exited = new Promise<void>((resolve) => running.once("close", () => resolve()));
+      return child;
+    },
+    async close() {
+      closed = true;
+      if (child) child.kill("SIGKILL");
+      await exited;
+    },
+  });
+};
+
 export function codexContext(options: {
   directory: string;
   binary: string;
   reserve: ReserveCodexRuntime;
+  local?: LocalCodex;
 }): AgentContext {
   const { directory, binary, reserve } = options;
   return {
     async prepare(mode, current = () => true) {
-      if (process.platform !== "linux" || !isAbsolute(directory) || !isAbsolute(binary)) return;
+      const local = mode === "diagnostic" ? options.local : undefined;
+      if (local && (!isAbsolute(local.home) || !isAbsolute(local.codexHome))) return;
+      const executablePath = local?.binary ?? binary;
+      if (process.platform !== "linux" || !isAbsolute(directory) || !isAbsolute(executablePath))
+        return;
       const root = await lstat(directory);
-      const executable = await lstat(binary);
+      const executable = await lstat(executablePath);
       if (
         !root.isDirectory() ||
         (root.mode & 0o777) !== 0o700 ||
         root.uid !== process.getuid?.() ||
         !executable.isFile() ||
-        executable.uid !== 0 ||
+        (executable.uid !== 0 && (!local || executable.uid !== process.getuid?.())) ||
         !(executable.mode & 0o111) ||
         (executable.mode & 0o022) !== 0 ||
         (await realpath(directory)) !== directory ||
-        (await realpath(binary)) !== binary
+        (await realpath(executablePath)) !== executablePath
       )
         return;
 
@@ -101,11 +158,11 @@ export function codexContext(options: {
       }
 
       async function prepareSession(): Promise<PreparedCodex | undefined> {
-        const home = join(sessionDirectory, "home");
-        const codexHome = join(sessionDirectory, "codex");
+        const home = local?.home ?? join(sessionDirectory, "home");
+        const codexHome = local?.codexHome ?? join(sessionDirectory, "codex");
         const cwd = join(sessionDirectory, "work");
         const temp = join(sessionDirectory, "tmp");
-        for (const dir of [home, codexHome, temp, cwd]) {
+        for (const dir of local ? [temp, cwd] : [home, codexHome, temp, cwd]) {
           await mkdir(dir, { mode: 0o700 });
         }
         const { features, ...top } = diagnosticSettings;
@@ -115,11 +172,12 @@ export function codexContext(options: {
             "[features]",
             ...Object.entries(features).map(([key, value]) => key + " = " + String(value)),
           ].join("\n") + "\n";
-        await writeFile(join(codexHome, "config.toml"), profile, { flag: "wx", mode: 0o400 });
+        if (!local)
+          await writeFile(join(codexHome, "config.toml"), profile, { flag: "wx", mode: 0o400 });
 
         const launch: CodexLaunch = Object.freeze({
           mode,
-          binary,
+          binary: executablePath,
           cwd,
           sessionDirectory,
           profile,
@@ -130,18 +188,19 @@ export function codexContext(options: {
             HOME: home,
             CODEX_HOME: codexHome,
             TMPDIR: temp,
-            XDG_CONFIG_HOME: join(home, ".config"),
-            XDG_DATA_HOME: join(home, ".local/share"),
-            XDG_CACHE_HOME: join(home, ".cache"),
+            XDG_CONFIG_HOME: join(local ? sessionDirectory : home, ".config"),
+            XDG_DATA_HOME: join(local ? sessionDirectory : home, ".local/share"),
+            XDG_CACHE_HOME: join(local ? sessionDirectory : home, ".cache"),
           }),
         });
         if (!current()) return;
-        const lease = await reserve(launch, current);
+        const lease = await (local ? reserveLocalRuntime : reserve)(launch, current);
         runtime = lease;
         if (!lease || !current()) return;
         return {
           cwd,
           codexHome,
+          ...(local && { local: true }),
           start() {
             if (cleanup || transport || !current())
               throw new Error("Codex launch lease unavailable");

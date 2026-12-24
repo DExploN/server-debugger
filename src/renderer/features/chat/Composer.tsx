@@ -31,7 +31,7 @@ export function Composer({ chatId }: ChatProps) {
     };
   }, [chatId, chat?.prompts, ready, showResults]);
 
-  const unavailable = chat?.agent?.availability === "unavailable" || !servers.length;
+  const unavailable = chat?.agent?.availability === "unavailable";
   const reconnect =
     !unavailable &&
     chat?.agent?.availability === "disconnected" &&
@@ -40,6 +40,7 @@ export function Composer({ chatId }: ChatProps) {
     !chat ||
     !ready ||
     unavailable ||
+    !servers.length ||
     Boolean(draft.pending || turn || reconnect || request || shareStatus === "pending");
 
   function send() {
@@ -94,8 +95,13 @@ export function Composer({ chatId }: ChatProps) {
           Серверы изменились. Следующее сообщение начнёт новый контекст диагностики.
         </p>
       )}
-      {chat && unavailable && <p role="status">Диагностика недоступна.</p>}
-      {chat && !chat.serverIds.length && !unavailable && <p>Выберите серверы для диагностики.</p>}
+      {chat && unavailable && <p role="status">Диагностика недоступна. Откройте новый чат.</p>}
+      {chat && !servers.length && <p role="status">В реестре нет серверов для диагностики.</p>}
+      {chat && ready && servers.length > 0 && !chat.serverIds.length && !unavailable && (
+        <button type="button" onClick={() => document.getElementById("chat-servers")?.click()}>
+          Выбрать серверы
+        </button>
+      )}
       {(error || draft.error) && <p role="alert">{error ?? draft.error}</p>}
       {shareStatus === "pending" && <p role="status">Отправляется выборка…</p>}
       {shareStatus === "sent" && <p role="status">Выборка отправлена.</p>}
@@ -109,10 +115,10 @@ export function Composer({ chatId }: ChatProps) {
           send();
         }}
       >
+        <label htmlFor="draft">Сообщение</label>
         <textarea
           id="draft"
           rows={1}
-          aria-label="Сообщение"
           placeholder="Напишите сообщение…"
           maxLength={maxMessageLength}
           value={draft.text}

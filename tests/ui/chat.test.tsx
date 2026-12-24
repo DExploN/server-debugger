@@ -179,9 +179,7 @@ test("rereads after invalidation, ignores stale snapshots and drops closed draft
   act(() => type("Отозванный сервер"));
   const opener = button("Серверы");
   expect(opener.disabled).toBe(false);
-  act(() => {
-    enter();
-  });
+  act(() => button("Выбрать серверы").click());
   expect(document.querySelector("dialog")?.open).toBe(true);
   expect(sendMessage).not.toHaveBeenCalled();
   act(() => {

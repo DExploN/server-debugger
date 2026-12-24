@@ -196,6 +196,20 @@ function checkConfiguration(value: Record<string, unknown>, codexHome: string) {
   for (const [key, value] of Object.entries(activeFeatures)) same(value, allowedFeatures[key]);
 }
 
+function checkLocalConfiguration(value: Record<string, unknown>) {
+  const config = record(value.config);
+  const { features, ...settings } = diagnosticSettings;
+  for (const [key, expected] of Object.entries(settings)) same(config[key], expected);
+  const activeFeatures = record(config.features);
+  for (const [key, expected] of Object.entries(features)) same(activeFeatures[key], expected);
+  same(activeFeatures.hooks, false);
+  same(activeFeatures.remote_control, false);
+  same(config.model_provider, "openai");
+  same(config.openai_base_url ?? null, null);
+  same(config.chatgpt_base_url, configDefaults.chatgpt_base_url);
+  same(record(config.model_providers).openai, undefined);
+}
+
 export async function openAgent(
   mode: AgentMode,
   context: AgentContext,
@@ -213,7 +227,7 @@ export async function openAgent(
     throw new CodexError("ISOLATION_UNVERIFIED", error instanceof CodexPreparationCleanupError);
   }
   if (!prepared) throw new CodexError("ISOLATION_UNVERIFIED");
-  const { cwd, codexHome } = prepared;
+  const { cwd, codexHome, local } = prepared;
   let connection: ReturnType<PreparedCodex["start"]>;
   try {
     if (!openingCurrent()) throw new CodexError("DENIED");
@@ -283,11 +297,12 @@ export async function openAgent(
 
   async function checkPolicy(current?: () => boolean) {
     const config = await rpc(
-      { method: "config/read", params: { cwd, includeLayers: true } },
+      { method: "config/read", params: { cwd, includeLayers: !local } },
       "POLICY_UNVERIFIED",
       current,
     );
-    checkConfiguration(config, codexHome);
+    if (local) checkLocalConfiguration(config);
+    else checkConfiguration(config, codexHome);
     const limits = await rpc(
       { method: "configRequirements/read", params: {} },
       "POLICY_UNVERIFIED",
@@ -358,10 +373,9 @@ export async function openAgent(
     );
     if (status.account === null) throw new CodexError("AUTH_REQUIRED");
     const account = record(status.account);
-    if (
-      account.type !== "chatgpt" ||
-      !["plus", "pro", "business", "enterprise", "edu", "team"].includes(String(account.planType))
-    ) {
+    const plans = ["plus", "pro", "business", "enterprise", "edu", "team"];
+    if (local) plans.push("promax", "prolite", "edu_plus", "edu_pro");
+    if (account.type !== "chatgpt" || !plans.includes(String(account.planType))) {
       throw new CodexError("AUTH_REQUIRED");
     }
     const result = await rpc(
@@ -370,6 +384,7 @@ export async function openAgent(
         params: {
           cwd,
           approvalPolicy: "never",
+          ...(local && { approvalsReviewer: "user" }),
           sandbox: "read-only",
           ephemeral: true,
           isolatedDynamicTools: true,
@@ -393,6 +408,7 @@ export async function openAgent(
     same(result.isolatedDynamicTools, true);
     same(result.instructionSources, []);
     same(result.runtimeWorkspaceRoots, []);
+    if (local) same(result.modelProvider, "openai");
     const thread = record(result.thread);
     same(thread.cwd, cwd);
     same(thread.ephemeral, true);
@@ -492,6 +508,7 @@ export async function openAgent(
                 threadId,
                 environments: [],
                 approvalPolicy: "never",
+                ...(local && { approvalsReviewer: "user" }),
                 sandboxPolicy: { type: "readOnly", networkAccess: false },
                 input: [{ type: "text", text, text_elements: [] }],
               },

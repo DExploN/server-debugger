@@ -264,6 +264,8 @@ async function startDesktop() {
     });
   const submitSql = connections && sql && createSqlSubmission(session, connections, sql);
   const invokeTool = files ? files.invoke : createToolInvoker(catalog, execute);
+  const localCodex = process.env.SD_CODEX_LOCAL;
+  const home = app.getPath("home");
   const services = {
     session,
     codex: createCodexHost(
@@ -281,6 +283,9 @@ async function startDesktop() {
           run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
         }),
       }),
+      localCodex
+        ? { binary: localCodex, home, codexHome: process.env.CODEX_HOME ?? join(home, ".codex") }
+        : undefined,
     ),
     catalog,
     plugins,

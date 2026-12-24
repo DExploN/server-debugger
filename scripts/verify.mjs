@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { checkBuild } from "./build-outputs.mjs";
@@ -412,7 +413,7 @@ async function runHost() {
     if (!parent.isDirectory() || parent.uid !== process.getuid() || parent.mode & 0o077)
       throw new Error("Package destination parent must be private");
   }
-  const root = mkdtempSync("/tmp/server-debugger-verify-");
+  const root = mkdtempSync(join(tmpdir(), "server-debugger-verify-"));
   const interrupt = new AbortController();
   const stop = () => interrupt.abort();
   process.on("SIGINT", stop);

@@ -213,7 +213,8 @@ export function createChatStore(api: Ide = ide) {
               ? emptyDraft
               : {
                   text: current.text,
-                  error: "Диагностика недоступна. Не удалось отправить сообщение.",
+                  error:
+                    "Не удалось отправить сообщение. Проверьте запуск Codex и вход в ChatGPT, затем повторите отправку.",
                 },
           );
       }

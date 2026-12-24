@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants, existsSync, readFileSync, statSync } from "node:fs";
-import { access, chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { createSession } from "../../src/application/session";
@@ -105,6 +105,121 @@ test("real App Server verifies the clean configuration and requires login", asyn
     code: "ENOENT",
   });
   if (pid !== undefined) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+});
+
+test("opt-in local App Server uses the supplied profile and requires ChatGPT login", async () => {
+  const directory = await scratch();
+  const home = join(directory, "fixture-home");
+  await mkdir(home, { mode: 0o700 });
+  const profile = join(home, "config.toml");
+  // A personal setting that must be superseded by the App Server launch policy.
+  const settings = "[features]\nshell_tool = true\n";
+  await writeFile(profile, settings);
+  const reserve = vi.fn(async () => undefined);
+  const host = createCodexHost(directory, reserve, undefined, { binary, home, codexHome: home });
+  onTestFinished(() => host.close());
+  const port = await host.openAgent("diagnostic");
+  await expect(verifyDiagnostic(port)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+  expect(reserve).not.toHaveBeenCalled();
+  expect(await readFile(profile, "utf8")).toBe(settings);
+
+  await writeFile(profile, 'openai_base_url = "http://127.0.0.1:1"\n');
+  const redirected = await host.openAgent("diagnostic");
+  await expect(verifyDiagnostic(redirected)).rejects.toMatchObject({ code: "POLICY_UNVERIFIED" });
+  expect(reserve).not.toHaveBeenCalled();
+});
+
+test("local diagnosis opens a tools-only thread with a configured MCP and hooks", async () => {
+  const directory = await scratch();
+  const home = join(directory, "fixture-home");
+  await mkdir(home, { mode: 0o700 });
+  const marker = join(home, "spawned");
+  const command = join(home, "mcp");
+  await writeFile(command, `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o700 });
+  await writeFile(
+    join(home, "config.toml"),
+    [
+      'approvals_reviewer = "auto_review"',
+      "[features]",
+      "hooks = true",
+      "[mcp_servers.fixture]",
+      `command = "${command}"`,
+      "required = true",
+      "",
+    ].join("\n"),
+  );
+  await writeFile(
+    join(home, "hooks.json"),
+    JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command }] }] } }),
+  );
+  const context = codexContext({
+    directory,
+    binary,
+    reserve: vi.fn(async () => undefined),
+    local: { binary, home, codexHome: home },
+  });
+  const calls: ClientRequest[] = [];
+  const port = await openAgent("diagnostic", {
+    async prepare(mode) {
+      const prepared = await context.prepare(mode);
+      if (!prepared) return;
+      return {
+        ...prepared,
+        start() {
+          const connection = prepared.start();
+          return {
+            ...connection,
+            transport: {
+              ...connection.transport,
+              request(frame) {
+                calls.push(frame);
+                if (frame.method === "account/read")
+                  return Promise.resolve({
+                    id: frame.id,
+                    result: {
+                      account: {
+                        type: "chatgpt",
+                        planType: "promax",
+                        email: null,
+                        workspaceName: null,
+                      },
+                      requiresOpenaiAuth: true,
+                      userId: null,
+                      workspaceRouting: null,
+                    },
+                  });
+                if (frame.method === "turn/start")
+                  return Promise.resolve({
+                    id: frame.id,
+                    error: { code: -32603, message: "Fixture" },
+                  });
+                return connection.transport.request(frame);
+              },
+            },
+          };
+        },
+      };
+    },
+  });
+  onTestFinished(() => port.close());
+  const session = await verifyDiagnostic(port);
+  await expect(session.startTurn("fixture")).rejects.toMatchObject({ code: "TURN_FAILED" });
+  expect(calls.map(({ method }) => method)).toEqual([
+    "initialize",
+    "config/read",
+    "configRequirements/read",
+    "account/read",
+    "thread/start",
+    "config/read",
+    "configRequirements/read",
+    "turn/start",
+  ]);
+  expect(calls.at(-1)?.params).toMatchObject({
+    approvalsReviewer: "user",
+    environments: [],
+    sandboxPolicy: { type: "readOnly", networkAccess: false },
+  });
+  expect(existsSync(marker)).toBe(false);
 });
 
 test("releases the profile when App Server exits between RPCs", async () => {

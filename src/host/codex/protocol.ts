@@ -52,6 +52,7 @@ type RequestParams = {
   "configRequirements/read": Record<string, never>;
   "account/read": { refreshToken?: boolean };
   "thread/start": ThreadOptions & {
+    approvalsReviewer?: "user";
     ephemeral?: boolean | null;
     isolatedDynamicTools?: boolean;
     dynamicTools?: readonly DynamicToolSpec[] | null;
@@ -65,6 +66,7 @@ type RequestParams = {
     input: readonly TextInput[];
     cwd?: string;
     approvalPolicy?: "never";
+    approvalsReviewer?: "user";
     sandboxPolicy?: { type: "readOnly"; networkAccess: false };
     environments?: readonly [];
   };
@@ -288,7 +290,11 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
           ) &&
           optional(result.config, "sandbox_mode", isSandboxMode) &&
           object(result.origins) &&
-          (result.layers === null || (Array.isArray(result.layers) && result.layers.every(object))),
+          optional(
+            result,
+            "layers",
+            (value) => value === null || (Array.isArray(value) && value.every(object)),
+          ),
       );
       break;
     case "account/read":
@@ -496,6 +502,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
           params,
           "cwd",
           "approvalPolicy",
+          "approvalsReviewer",
           "sandbox",
           "ephemeral",
           "isolatedDynamicTools",
@@ -505,6 +512,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
           "environments",
         ) &&
           isThreadOptions(params) &&
+          optional(params, "approvalsReviewer", (value) => value === "user") &&
           optional(params, "ephemeral", (value) => value === null || boolean(value)) &&
           optional(params, "isolatedDynamicTools", boolean) &&
           optional(params, "baseInstructions", string) &&
@@ -532,6 +540,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
           "input",
           "cwd",
           "approvalPolicy",
+          "approvalsReviewer",
           "sandboxPolicy",
           "environments",
         ) &&
@@ -541,6 +550,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
           optional(params, "cwd", string) &&
           optional(params, "environments", (value) => Array.isArray(value) && value.length === 0) &&
           optional(params, "approvalPolicy", (value) => value === "never") &&
+          optional(params, "approvalsReviewer", (value) => value === "user") &&
           optional(
             params,
             "sandboxPolicy",

@@ -4,7 +4,7 @@ import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { Writable } from "node:stream";
 import { codexContext } from "./process.js";
-import type { ReserveCodexRuntime } from "./process.js";
+import type { LocalCodex, ReserveCodexRuntime } from "./process.js";
 import { CodexError, openAgent, verifyDevelopment, verifyDiagnostic } from "./isolation.js";
 import type { AgentMode, AgentPort, DiagnosticContext } from "./isolation.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
@@ -173,12 +173,14 @@ export function createCodexHost(
   userData: string,
   reserve = reserveDiagnosticRuntime(),
   tools?: DiagnosticCatalog,
+  local?: LocalCodex,
 ) {
   const directory = join(userData, "codex-sessions");
   const context = codexContext({
     directory,
     binary: CODEX_BINARY,
     reserve,
+    ...(local && { local }),
   });
   const host = trackCodexPorts((mode, scope, development, current) => {
     const diagnostic: DiagnosticContext | undefined =
