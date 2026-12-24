@@ -94,7 +94,7 @@ export function isDraft(value: unknown): value is Draft {
   )
     return false;
   try {
-    parsePluginInput(value.parameters, value.id);
+    parsePluginInput(value.parameters);
     return true;
   } catch {
     return false;

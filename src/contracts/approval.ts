@@ -3,8 +3,6 @@ import type { FormSpec, FormValues } from "./sdk";
 import type { ToolSpec } from "./plugin";
 import type { DbDestination } from "./database";
 import { isDiffLines, isFileRef, type FilePair, type FilePreview } from "./files";
-import { isConnectionId, isDbDestination, isDbError, isDbMode, isSql, isSqlNote } from "./database";
-import type { Mode } from "./results";
 
 type FileResource<Access extends "read" | "write" = "read" | "write"> = {
   readonly kind: "file";
@@ -111,16 +109,7 @@ export type Decision =
 
 export type PromptDecision =
   | Exclude<Decision, { kind: "edit" }>
-  | { readonly kind: "beginSqlEdit" }
-  | { readonly kind: "edit"; readonly command: string; readonly serverId: string }
-  | {
-      readonly kind: "editSql";
-      readonly connectionId: string;
-      readonly sql: string;
-      readonly delivery: Mode;
-      readonly note: string;
-    };
-
+  | { readonly kind: "edit"; readonly command: string; readonly serverId: string };
 export interface ApprovalActions {
   replyPrompt(id: string, decision: PromptDecision): Promise<void>;
   replyFields(id: string, values: FormValues | null): Promise<void>;
@@ -138,36 +127,8 @@ export type WorkbenchPrompt =
     }
   | { readonly kind: "fields"; readonly id: string; readonly schema: FormSpec }
   | FilePrompt
-  | SqlPrompt
-  | SqlResultCard
   | CommandPrompt;
 
-interface SqlCard {
-  readonly id: string;
-  readonly key: string;
-  readonly serverId: string;
-  readonly connectionId: string;
-  readonly destination: DbDestination;
-  readonly sql: string;
-  readonly delivery: Mode;
-  readonly locks: boolean;
-}
-
-export interface SqlPrompt extends SqlCard {
-  readonly kind: "sql";
-  readonly note: string;
-  readonly develop: boolean;
-  readonly retarget: boolean;
-  readonly editing: boolean;
-}
-
-export interface SqlResultCard extends SqlCard {
-  readonly kind: "sql-result";
-  readonly status: "denied" | "notSent" | "ok" | "error" | "unknown";
-  readonly issue: "AUDIT_IO" | "RESULT_LIMIT" | "DELIVERY" | null;
-  readonly reason: string;
-  readonly resultId: string | null;
-}
 export type FilePrompt =
   | { readonly kind: "file-read"; readonly id: string; readonly file: FilePair["from"] }
   | ({
@@ -196,20 +157,8 @@ export interface CommandPrompt {
 }
 
 export function isPromptDecision(value: unknown): value is PromptDecision {
-  if (hasFields(value, "kind", "connectionId", "sql", "delivery", "note")) {
-    return (
-      value.kind === "editSql" &&
-      isConnectionId(value.connectionId) &&
-      isSql(value.sql) &&
-      isDbMode(value.delivery) &&
-      isSqlNote(value.note)
-    );
-  }
   return hasFields(value, "kind")
-    ? value.kind === "allow" ||
-        value.kind === "deny" ||
-        value.kind === "develop" ||
-        value.kind === "beginSqlEdit"
+    ? value.kind === "allow" || value.kind === "deny" || value.kind === "develop"
     : hasFields(value, "kind", "command", "serverId") &&
         value.kind === "edit" &&
         typeof value.command === "string" &&
@@ -258,51 +207,6 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
       isFileRef(value.to) &&
       isDiffLines(value.lines)
     );
-  const sqlFields = [
-    "kind",
-    "id",
-    "key",
-    "serverId",
-    "connectionId",
-    "destination",
-    "sql",
-    "delivery",
-    "locks",
-  ] as const;
-  if (
-    hasFields(value, ...sqlFields, "note", "develop", "retarget", "editing") ||
-    hasFields(value, ...sqlFields, "status", "reason", "resultId", "issue")
-  ) {
-    return (
-      bounded(value.id, 256) &&
-      bounded(value.key, 256) &&
-      bounded(value.serverId, 256) &&
-      isConnectionId(value.connectionId) &&
-      isDbDestination(value.destination) &&
-      isSql(value.sql) &&
-      isDbMode(value.delivery) &&
-      typeof value.locks === "boolean" &&
-      ((value.kind === "sql" &&
-        "note" in value &&
-        isSqlNote(value.note) &&
-        typeof value.develop === "boolean" &&
-        typeof value.retarget === "boolean" &&
-        typeof value.editing === "boolean") ||
-        (value.kind === "sql-result" &&
-          "status" in value &&
-          (value.status === "denied" ||
-            value.status === "notSent" ||
-            value.status === "ok" ||
-            value.status === "error" ||
-            value.status === "unknown") &&
-          (value.reason === "" || isDbError(value.reason)) &&
-          (value.issue === null ||
-            value.issue === "AUDIT_IO" ||
-            value.issue === "RESULT_LIMIT" ||
-            value.issue === "DELIVERY") &&
-          (value.resultId === null || bounded(value.resultId, 256))))
-    );
-  }
   if (hasFields(value, "kind", "id", "schema") && value.kind === "fields") {
     const { schema } = value;
     return (

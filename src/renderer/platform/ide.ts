@@ -10,7 +10,6 @@ import {
   isPluginList,
 } from "../../contracts/development";
 import type { Ide } from "../../contracts/session";
-import { isResultPage, isResultPreview, isResultSummaries } from "../../contracts/results";
 
 declare global {
   interface Window {
@@ -38,30 +37,6 @@ export const ide: Ide = {
     const name = await window.ide.exportLog(source, filter);
     if (!isArchiveName(name)) throw new Error("Invalid archive name");
     return name;
-  },
-  async listResults(chatId) {
-    const results = await window.ide.listResults(chatId);
-    if (!isResultSummaries(results)) throw new Error("Invalid result list");
-    return results;
-  },
-  async readResultPage(chatId, id, query) {
-    const page = await window.ide.readResultPage(chatId, id, query);
-    if (!isResultPage(page) || page.rows.length > query.limit)
-      throw new Error("Invalid result page");
-    return page;
-  },
-  async previewCells(id, pick) {
-    const preview = await window.ide.previewCells(id, pick);
-    if (!isResultPreview(preview)) throw new Error("Invalid result preview");
-    return preview;
-  },
-  async discardPreview(id) {
-    if ((await window.ide.discardPreview(id)) !== undefined)
-      throw new Error("Invalid preview discard");
-  },
-  async shareCells(id, note) {
-    if ((await window.ide.shareCells(id, note)) !== undefined)
-      throw new Error("Invalid result share");
   },
   async changePair(id, from, to) {
     if ((await window.ide.changePair(id, from, to)) !== undefined)
@@ -154,15 +129,6 @@ export const ide: Ide = {
     const id: unknown = await window.ide.openChat(title);
     if (!isSessionIdentifier(id)) throw new Error("Invalid chat ID");
     return id;
-  },
-  async connectDb(input) {
-    const id: unknown = await window.ide.connectDb(input);
-    if (!isSessionIdentifier(id)) throw new Error("Invalid database connection ID");
-    return id;
-  },
-  async submitSql(chatId, input) {
-    if ((await window.ide.submitSql(chatId, input)) !== undefined)
-      throw new Error("Invalid SQL proposal response");
   },
   async setServers(chatId, serverIds) {
     if ((await window.ide.setServers(chatId, serverIds)) !== undefined) {

@@ -41,7 +41,7 @@ test("binds form fields to the version, call and operator and projects values by
   for (const marker of [values.note, values.secret]) expect(sinks).not.toContain(marker);
   expect(f.dismiss).toHaveBeenCalledWith(f.scope, prompt.id);
   expect(f.listeners.size).toBe(0);
-  expect(f.approval.pendingCount()).toBe(0);
+  expect(f.actionApproval.pendingCount()).toBe(0);
 });
 
 test("expired, revoked and superseded form answers are refused", async () => {

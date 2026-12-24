@@ -33,25 +33,20 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "changePair",
       "closeChat",
       "compareFiles",
-      "connectDb",
       "decideContainer",
       "decideTemplate",
       "developPrompt",
-      "discardPreview",
       "editPlugin",
       "exportLog",
       "interrupt",
       "listChats",
       "listPlugins",
-      "listResults",
       "loadArchive",
       "onChange",
       "openChat",
-      "previewCells",
       "publishDraft",
       "readContainerLog",
       "readDraft",
-      "readResultPage",
       "replyFields",
       "replyPrompt",
       "requestChange",
@@ -59,10 +54,8 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "resume",
       "sendMessage",
       "setServers",
-      "shareCells",
       "snapshot",
       "startDevelopment",
-      "submitSql",
       "updateDraft",
     ],
     require: "undefined",
@@ -302,6 +295,9 @@ for (const [kind, targets, reason] of [
     await writeFile(config, `Host ${stage.alias}\n  HostName test.invalid\n  User fixture\n`, mode);
     if (kind === "config outside the profile") await symlink(config, join(profile, "config"));
 
+    const legacy = join(profile, "databases.json");
+    const damaged = "{malformed old destinations";
+    await writeFile(legacy, damaged, mode);
     const attempts = join(root, "child-process-attempts");
     const entry = join(root, "guarded-main");
     const product = resolve(process.env.SD_OUT ?? ".", "dist", "main", "index.cjs");
@@ -311,6 +307,14 @@ for (const [kind, targets, reason] of [
       // Install the guard before loading the real main so even short-lived launches are counted.
       `const { ChildProcess } = require("node:child_process");
 const { appendFileSync } = require("node:fs");
+const fs = require("node:fs/promises");
+const open = fs.open;
+fs.open = function (path, ...args) {
+  if (typeof path === "string" && path.endsWith("/databases.json")) {
+    appendFileSync(${JSON.stringify(attempts)}, "database profile opened\\n");
+  }
+  return open(path, ...args);
+};
 ChildProcess.prototype.spawn = function () {
   appendFileSync(${JSON.stringify(attempts)}, "spawn\\n");
   throw new Error("Child process attempted during SSH registry test");
@@ -358,9 +362,15 @@ require(${JSON.stringify(product)});`,
       expect((await snapshot()).chats).toEqual([
         { id, title: "Diagnostics", serverIds: reason ? [] : [stage.id], containerRequests: [] },
       ]);
+      await page.reload();
+      expect((await snapshot()).chats).toEqual([
+        { id, title: "Diagnostics", serverIds: reason ? [] : [stage.id], containerRequests: [] },
+      ]);
+      await expect(page.getByRole("button", { name: "SQL-запрос" })).toHaveCount(0);
     } finally {
       await desktop.close();
       expect(await readFile(attempts, "utf8")).toBe("");
+      expect(await readFile(legacy, "utf8")).toBe(damaged);
     }
   });
 }

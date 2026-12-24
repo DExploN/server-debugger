@@ -5,33 +5,23 @@ import { readFileSync } from "node:fs";
 import { access, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createAgentSessions } from "../../src/application/agent/session";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
 import { createArchiveLog } from "../../src/application/archive";
-import { createConnections, type Tunnel } from "../../src/application/db/connections";
-import { createSqlQueries } from "../../src/application/db/query";
 import { createExecution } from "../../src/application/execute";
 import { createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
 import { createFileTools, createToolInvoker } from "../../src/application/plugins/invoke";
 import type { ActionReply } from "../../src/application/ports";
 import { createResults } from "../../src/application/results";
 import { createSession, type Scope } from "../../src/application/session";
-import type { ResultId } from "../../src/contracts/results";
 import { parseManifest, type ToolCall } from "../../src/contracts/plugin";
 import type { Plan } from "../../src/domain/action";
 import { evaluate, type Facts } from "../../src/domain/policy";
 import { formatArchive, readArchive } from "../../src/host/audit/archive-format";
 import { openAudit } from "../../src/host/audit/jsonl";
-import { createDbLogin } from "../../src/host/db/credentials";
-import { postgres } from "../../src/host/db/postgres";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { createSftp } from "../../src/host/ssh/sftp";
-import { createTargetResolver } from "../../src/host/ssh/target";
-import { createTunnelAdapter } from "../../src/host/ssh/tunnel";
-import { createWorkbenchApproval } from "../../src/main/approval";
-import { createResultActions } from "../../src/main/results";
 import { createOperator } from "./operator";
 
 const targets = [
@@ -41,18 +31,10 @@ const targets = [
 export const nginxLog = "/var/log/nginx/access.log";
 export const nginxConfig = "/etc/nginx/nginx.conf";
 export const logSearch = "/usr/bin/grep ' 502 ' /var/log/nginx/access.log";
+export const acceptanceFile = "/home/tester/work/acceptance";
 export const probeFile = "/usr/bin/grep '^sd-' /home/tester/work/acceptance";
-export const probeSql = "SELECT marker FROM acceptance_run";
 export const stderrCommand =
   "IFS= read -r value < /home/tester/fixtures/session-stderr && printf '%s' \"$value\" >&2; exit 1";
-const database = {
-  serverId: "server-1",
-  engine: "postgres",
-  service: "postgres",
-  port: 5432,
-  database: "shop",
-} as const;
-
 export function key(scope: Scope, callId: string): ToolCall["key"] {
   return {
     profileId: "acceptance",
@@ -65,7 +47,7 @@ export function key(scope: Scope, callId: string): ToolCall["key"] {
 }
 
 export async function checkpoint(scenario: string, phase: string) {
-  const path = `/output/db-${scenario}-${phase}`;
+  const path = `/output/session-${scenario}-${phase}`;
   await writeFile(`${path}.ready`, "", { flag: "wx" });
   const deadline = performance.now() + 12_000;
   while (performance.now() < deadline) {
@@ -95,15 +77,12 @@ export async function initiate(
       containerDecisions: new Map(),
     },
     resourceAccess: (resource) =>
-      resource.kind === "database"
-        ? connections.owns(scope, resource.connectionId)
-          ? "allow"
-          : "deny"
-        : resource.kind === "file" &&
-            (resource.path === nginxConfig ||
-              (resource.path === nginxLog && resource.access === "read"))
-          ? "allow"
-          : "deny",
+      resource.kind === "file" &&
+      (resource.path === nginxConfig ||
+        (resource.path === acceptanceFile && resource.access === "read") ||
+        (resource.path === nginxLog && resource.access === "read"))
+        ? "allow"
+        : "deny",
     isTemplateAllowed: () => false,
   });
   const operator = createOperator();
@@ -133,11 +112,11 @@ export async function initiate(
     formatArchive,
   );
   const catalog = createCatalog(parseManifest);
-  for (const id of [sshCommandId, "sql-exec", "postgres-locks", "nginx-compare"]) {
+  for (const id of [sshCommandId, "nginx-compare"]) {
     assert.equal(catalog.register(await readPluginManifest(process.cwd(), id)).code, "OK");
   }
   const sshPath = "/usr/bin/ssh";
-  const starts = { ssh: 0, sftp: 0, tunnel: 0 };
+  const starts = { ssh: 0, sftp: 0 };
   const sshRoutes: { alias: string | undefined; pinned: boolean }[] = [];
   const remoteStderr: Buffer[] = [];
   const ssh = createSshCommands({
@@ -184,7 +163,6 @@ export async function initiate(
     (options.previous?.sessionId === k.sessionId &&
       options.previous?.chatId === k.chatId &&
       session.current(scope));
-  const operatorResults: ResultId[] = [];
   const execution = {
     session,
     audit,
@@ -219,78 +197,7 @@ export async function initiate(
     },
     () => {},
   );
-  const tunnel = createTunnelAdapter({
-    session,
-    resolveTarget: createTargetResolver({ profile, sshPath, session }),
-    targets: [database],
-  });
-  const tunnels = new WeakMap<Scope, Tunnel[]>();
-  const connections = createConnections(session, async (scope, target) => {
-    starts.tunnel++;
-    const opened = await tunnel(scope, target);
-    const owned = tunnels.get(scope) ?? [];
-    owned.push(opened);
-    tunnels.set(scope, owned);
-    return opened;
-  });
-  const loginErrors: unknown[] = [];
-  const login = createDbLogin({
-    session,
-    connections,
-    targets: [database],
-    drivers: {
-      postgres(connection, credentials) {
-        const driver = postgres(connection, credentials);
-        return {
-          ...driver,
-          async execute(sql, limits) {
-            try {
-              return await driver.execute(sql, limits);
-            } catch (error) {
-              loginErrors.push(error);
-              throw error;
-            }
-          },
-        };
-      },
-    },
-  });
-  const queries = createSqlQueries({
-    ...execution,
-    catalog,
-    connections,
-    settled(_scope, _key, reply) {
-      if (reply.status !== "denied" && reply.operatorResultId)
-        operatorResults.push(reply.operatorResultId);
-    },
-  });
-  const deliveries: { chatId: string; threadId: string; text: string }[] = [];
-  const agentSessions = createAgentSessions(session, (scope) => {
-    const closed = Promise.withResolvers<void>();
-    const threadId = `thread-${scope.chatId}`;
-    return Promise.resolve({
-      threadId,
-      ephemeral: true,
-      closed: closed.promise,
-      async close() {
-        closed.resolve();
-      },
-      onEvent: () => () => {},
-      async interrupt() {},
-      async startTurn(text, authorized) {
-        assert.ok(authorized());
-        deliveries.push({ chatId: scope.chatId, threadId, text });
-        return { id: `turn-${deliveries.length}`, status: "completed", messages: [] };
-      },
-    });
-  });
-  const resultActions = createResultActions(
-    session,
-    results,
-    createWorkbenchApproval(session),
-    agentSessions,
-  );
-  const invokeTool = createToolInvoker(catalog, execute, { query: queries.query });
+  const invokeTool = createToolInvoker(catalog, execute);
   const protocol: unknown[] = [];
 
   function call(scope: Scope, toolId: string, callId: string, args: unknown, owner = scope) {
@@ -336,7 +243,13 @@ export async function initiate(
 
   async function download(scope: Scope, serverId: string, path: string) {
     const file = { kind: "file", targetId: serverId, path, access: "read" } as const;
-    const open = openSftp(path === nginxLog ? "/var/log/nginx" : "/etc/nginx");
+    const open = openSftp(
+      path === nginxLog
+        ? "/var/log/nginx"
+        : path === acceptanceFile
+          ? "/home/tester/work"
+          : "/etc/nginx",
+    );
     let bytes: Uint8Array | undefined;
     const callId = randomUUID();
     // Compose a single audited SFTP read without starting a second comparison read.
@@ -392,22 +305,15 @@ export async function initiate(
     audit,
     archive,
     files,
-    connections,
     results,
-    operatorResults,
     starts,
     sshRoutes,
     remoteStderr,
-    loginErrors,
-    deliveries,
-    resultActions,
     protocol,
     download,
     call,
     invoke,
     agent,
-    liveTunnels: (scope: Scope) =>
-      (tunnels.get(scope) ?? []).filter(({ closed }) => !closed).length,
     chat(title: string, ...ids: string[]) {
       const id = session.openChat(title);
       session.setServers(id, ids);
@@ -416,26 +322,13 @@ export async function initiate(
     ssh(scope: Scope, callId: string, command: string, target = "test-prod", owner = scope) {
       return invoke(scope, call(scope, sshCommandId, callId, { target, command }, owner));
     },
-    login(scope: Scope, password: string) {
-      const { serverId, engine } = database;
-      return login({
-        chatId: scope.chatId,
-        serverId,
-        engine,
-        database: database.database,
-        username: "reader",
-        password,
-      });
-    },
   };
 }
 
 export function readSessionFixture() {
   const marker = process.env.SD_SESSION_MARKER;
-  const password = process.env.SD_DB_PASSWORD;
   assert.ok(marker && /^sd-[a-f0-9-]{36}$/.test(marker));
-  assert.ok(password);
-  return { marker, password };
+  return marker;
 }
 
 export async function journalFiles(directory: string) {

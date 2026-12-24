@@ -106,3 +106,15 @@ export async function refuseDatabaseForward(run, alias, destination) {
   if (result !== "denied\n")
     throw new Error("Expected the SSH server to refuse database forwarding");
 }
+
+export async function reachable(run, source, host, port) {
+  const output = await run.exec(source, [
+    "/bin/bash",
+    "-ec",
+    'if timeout 2 /bin/bash -c \'exec 3<>"/dev/tcp/$1/$2"\' sh "$1" "$2"; then echo yes; else echo no; fi',
+    "sh",
+    host,
+    String(port),
+  ]);
+  return output.trim() === "yes";
+}

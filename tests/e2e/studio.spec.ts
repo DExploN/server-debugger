@@ -18,9 +18,10 @@ test("catalog publishes only a verified working copy", async ({ desktop }) => {
       term,
     });
   await button("Плагины").click();
-  for (const name of ["Журнал nginx", "Сравнение конфигураций nginx", "Блокировки PostgreSQL"]) {
+  for (const name of ["Журнал nginx", "Сравнение конфигураций nginx"]) {
     await expect(card(name)).toBeVisible();
   }
+  await expect(card("Блокировки PostgreSQL")).toHaveCount(0);
   await expect(button("Выполнить")).toHaveCount(0);
 
   const name = page.getByRole("textbox", { name: "Название" });
@@ -152,9 +153,7 @@ test("catalog publishes only a verified working copy", async ({ desktop }) => {
   expect(await search("Проверка 502")).toEqual([]);
 });
 
-test("edited SSH and SQL approvals open separate drafts and return to diagnostics", async ({
-  desktop,
-}) => {
+test("approved SSH revisions open drafts and return to diagnostics", async ({ desktop }) => {
   const page = await desktop.firstWindow();
   await desktop.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900),
@@ -164,35 +163,10 @@ test("edited SSH and SQL approvals open separate drafts and return to diagnostic
     await window.ide.setServers(id, ["stage"]);
     return id;
   });
-  const connectionId = await page.evaluate(
-    (chatId) =>
-      window.ide.connectDb({
-        chatId,
-        serverId: "stage",
-        engine: "postgres",
-        database: "shop-db",
-        username: "fixture-user",
-        password: "fixture-password",
-      }),
-    chatId,
-  );
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const composer = page.getByRole("textbox", { name: "Сообщение" });
   const visibleSource = page.locator('pre[aria-label="Исходный текст"]');
-  const result = page.locator("[data-result-id]");
   await composer.fill("Несохранённый ввод");
-  await page.evaluate(
-    ({ chatId, connectionId }) => window.ide.submitSql(chatId, { connectionId, sql: "SELECT 42" }),
-    { chatId, connectionId },
-  );
-  await button("Проверить запрос").click();
-  const review = page.getByRole("dialog", { name: "Подтверждение запроса" });
-  await review.getByRole("radio", { name: "Сохранить как @result" }).check();
-  await review.getByRole("button", { name: "Обновить предложение" }).click();
-  await review.getByRole("button", { name: "Выполнить" }).click();
-  await expect(result).toHaveCount(1);
-  const originalId = await result.getAttribute("data-result-id");
-
   const ssh = (call: string) =>
     desktop.evaluate(
       (_, { chatId, call }) => desktopTest.approval().start(chatId, call, "hostname"),
@@ -222,30 +196,11 @@ test("edited SSH and SQL approvals open separate drafts and return to diagnostic
   await expect(page.getByText("Параметры проверены")).toBeVisible();
   await button("К чату").click();
   await expect(composer).toHaveValue("Несохранённый ввод");
-  await expect(result).toHaveAttribute("data-result-id", originalId ?? "");
-
-  await desktop.evaluate(
-    (_, { chatId, connectionId }) =>
-      desktopTest.sql().start(chatId, connectionId, "studio-sql", "sql-exec"),
-    { chatId, connectionId },
-  );
-  await button("Проверить запрос").click();
-  await review.getByRole("textbox", { name: "SQL-запрос", exact: true }).fill("SELECT 42;");
-  await review.getByRole("button", { name: "Обновить предложение" }).click();
-  await review.getByRole("button", { name: "Создать плагин" }).click();
-  await expect(visibleSource).toHaveText("SELECT 42;");
-  await expect(page.getByText("Параметры проверены")).toHaveCount(0);
-  await button("К чату").click();
-
-  await desktop.evaluate(
-    (_, { chatId, connectionId }) =>
-      desktopTest.sql().start(chatId, connectionId, "studio-private", "sql-exec"),
-    { chatId, connectionId },
-  );
-  await button("Проверить запрос").click();
-  const secret = "SELECT 'password=fixture-only'";
-  await review.getByRole("textbox", { name: "SQL-запрос", exact: true }).fill(secret);
-  await review.getByRole("button", { name: "Обновить предложение" }).click();
+  const secret = "echo password=fixture-only";
+  await ssh("text-studio-private");
+  const review = page.getByRole("region", { name: "Согласование команды" });
+  await review.getByRole("textbox", { name: "Команда" }).fill(secret);
+  await review.getByRole("button", { name: "Проверить редакцию" }).click();
   await review.getByRole("button", { name: "Создать плагин" }).click();
   await expect(
     page.getByText("Текст может содержать закрытые данные и остался в диагностике."),
@@ -253,10 +208,8 @@ test("edited SSH and SQL approvals open separate drafts and return to diagnostic
   await expect(page.locator(".plugin-studio")).not.toContainText(secret);
   await button("К чату").click();
   await expect(composer).toHaveValue("Несохранённый ввод");
-  await expect(result).toHaveAttribute("data-result-id", originalId ?? "");
   expect(await page.evaluate(async () => (await window.ide.snapshot()).chats)).toHaveLength(1);
   expect((await desktop.evaluate(() => desktopTest.approval().report())).executedTexts).toEqual([]);
-  expect((await desktop.evaluate(() => desktopTest.sql().report())).starts).toHaveLength(1);
   const requests = await desktop.evaluate(() => desktopTest.studio().requests());
   expect(requests).toHaveLength(1);
   expect(requests[0]).toContain('"approvedSource":"whoami"');

@@ -15,14 +15,6 @@ import type {
   WebContentsDidStartNavigationEventParams,
   WebFrameMain,
 } from "electron";
-import {
-  isDbError,
-  isDbLogin,
-  isSqlSubmission,
-  type ConnectionId,
-  type DbLogin,
-  type SqlSubmission,
-} from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
 import {
   isDraftBase,
@@ -39,8 +31,6 @@ import {
 import type { createAgentSessions } from "../application/agent/session";
 import type { createDevelopment } from "../application/agent/development";
 import type { Session } from "../application/session";
-import { isPageQuery, isResultId, isResultNote, isResultSelection } from "../contracts/results";
-import type { createResultActions } from "./results";
 import {
   hasFields,
   isServerSelection,
@@ -55,17 +45,9 @@ interface Services {
   webContents: WebContents;
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
-  connectDb?(this: void, input: DbLogin, authorized: () => boolean): Promise<ConnectionId>;
-  submitSql?(
-    this: void,
-    chatId: string,
-    input: SqlSubmission,
-    current: () => boolean,
-  ): Promise<void>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
   readContainerLog?(this: void, chatId: string, seq: number): ContainerLogView | undefined;
   archives?: ReturnType<typeof createArchiveActions>;
-  results?: ReturnType<typeof createResultActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
   studio?: Pick<
@@ -102,13 +84,10 @@ export function registerIpc({
   readSession,
   onSessionChange,
   actions,
-  connectDb,
-  submitSql,
   agent,
   studio,
   archives,
   readContainerLog,
-  results,
   development,
   approval,
   comparisons,
@@ -146,7 +125,6 @@ export function registerIpc({
     binding = undefined;
     if (previous?.confirmed) {
       archives?.release(previous);
-      results?.discardPreviews(previous);
       comparisons?.bind(false);
       approval?.bind(false);
       actions.cancelContainerRequests?.();
@@ -406,26 +384,6 @@ export function registerIpc({
       "id",
       "allow",
     ),
-    [sessionChannels.connectDb]: withBinding(async (frame, grant, { login }) => {
-      if (!connectDb || !isDbLogin(login)) return denied;
-      const current = () => authorize(grant, frame);
-      try {
-        const id = await connectDb(login, current);
-        return current() && isSessionIdentifier(id) ? { ok: true, value: id } : denied;
-      } catch (error) {
-        const code = error instanceof Error ? error.message : undefined;
-        return current() && isDbError(code) ? { ok: false, code } : denied;
-      }
-    }, "login"),
-    [sessionChannels.submitSql]: serviceAction(
-      submitSql,
-      async (submit, { chatId, input }, current) => {
-        if (!isSessionIdentifier(chatId) || !isSqlSubmission(input)) return denied;
-        return complete(submit(chatId, input, current));
-      },
-      "chatId",
-      "input",
-    ),
     [sessionChannels.closeChat]: withAction((value) => {
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
@@ -465,53 +423,6 @@ export function registerIpc({
           : denied,
       "source",
       "filter",
-    ),
-    [sessionChannels.listResults]: serviceAction(
-      results,
-      (service, { chatId }) =>
-        isSessionIdentifier(chatId) ? { ok: true, value: service.listResults(chatId) } : denied,
-      "chatId",
-    ),
-    [sessionChannels.readResultPage]: serviceAction(
-      results,
-      (service, { chatId, id, query }) => {
-        if (!isSessionIdentifier(chatId) || !isResultId(id) || !isPageQuery(query)) return denied;
-        const value = service.readResultPage(chatId, id, query);
-        return value ? { ok: true, value } : denied;
-      },
-      "chatId",
-      "id",
-      "query",
-    ),
-    [sessionChannels.previewCells]: serviceAction(
-      results,
-      (service, { id, pick }, _current, grant) => {
-        if (!isResultId(id) || !isResultSelection(pick)) return denied;
-        const value = service.previewCells(id, pick, grant);
-        return value ? { ok: true, value } : denied;
-      },
-      "id",
-      "pick",
-    ),
-    [sessionChannels.discardPreview]: serviceAction(
-      results,
-      (service, { previewId }, _current, grant) => {
-        if (!isResultId(previewId)) return denied;
-        service.discardPreview(previewId, grant);
-        return accepted;
-      },
-      "previewId",
-    ),
-    [sessionChannels.shareCells]: serviceAction(
-      results,
-      async (service, { previewId, note }, current, grant) => {
-        if (!isResultId(previewId) || !isResultNote(note)) return denied;
-        return (await service.shareCells(previewId, note, grant, current))
-          ? accepted
-          : { ok: false, code: "STALE" };
-      },
-      "previewId",
-      "note",
     ),
     [sessionChannels.sendMessage]: serviceAction(
       agent,
@@ -771,12 +682,9 @@ export function attachSession(
       Services,
       | "readSession"
       | "onSessionChange"
-      | "connectDb"
-      | "submitSql"
       | "agent"
       | "readContainerLog"
       | "archives"
-      | "results"
       | "development"
       | "studio"
       | "approval"
@@ -789,13 +697,10 @@ export function attachSession(
     readSession: overrides?.readSession ?? (() => session.snapshot()),
     onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
     actions: session,
-    ...(overrides?.connectDb && { connectDb: overrides.connectDb }),
-    ...(overrides?.submitSql && { submitSql: overrides.submitSql }),
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.studio && { studio: overrides.studio }),
     ...(overrides?.readContainerLog && { readContainerLog: overrides.readContainerLog }),
     ...(overrides?.archives && { archives: overrides.archives }),
-    ...(overrides?.results && { results: overrides.results }),
     ...(overrides?.development && { development: overrides.development }),
     ...(overrides?.approval && { approval: overrides.approval }),
     ...(overrides?.comparisons && { comparisons: overrides.comparisons }),

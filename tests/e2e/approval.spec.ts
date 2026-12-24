@@ -179,6 +179,8 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
 
   await page.getByRole("button", { name: "К чату" }).click();
   await start("text-denied", "psql");
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Отмена", exact: true }).click();
   await settled("text-denied").toBe("denied");
   await expect(card).toHaveCount(0);
 
@@ -286,4 +288,37 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
     ),
   ).toBe(true);
   expect(await report()).toMatchObject({ grantCount: 0, reads: [] });
+});
+
+test("SSH client names follow the same review as other unknown commands", async ({ desktop }) => {
+  const page = await desktop.firstWindow();
+  const chat = await page.evaluate(async () => {
+    const id = await window.ide.openChat("Commands");
+    await window.ide.setServers(id, ["stage"]);
+    return id;
+  });
+  const card = page.getByRole("region", { name: "Согласование команды" });
+  const report = () => desktop.evaluate(() => desktopTest.approval().report());
+  for (const command of ["fixture-report", "psql", "true | /usr/bin/psql"]) {
+    await desktop.evaluate(
+      (_, { chat, command }) => {
+        desktopTest.approval().start(chat, `text-${command}`, command);
+      },
+      { chat, command },
+    );
+    await expect(card.getByRole("textbox", { name: "Команда" })).toHaveValue(command);
+    await expect(card.getByRole("alert")).toBeVisible();
+    const before = (await report()).executedTexts;
+    const button = command === "psql" ? "Отмена" : "Выполнить";
+    await card.getByRole("button", { name: button, exact: true }).click();
+    await expect
+      .poll(async () => (await report()).executedTexts)
+      .toEqual(command === "psql" ? before : [...before, command]);
+    await expect(card).toHaveCount(0);
+  }
+  await desktop.evaluate((_, chat) => {
+    desktopTest.approval().start(chat, "text-forbidden-target", "psql", undefined, "prod");
+  }, chat);
+  await expect.poll(async () => (await report()).settled["text-forbidden-target"]).toBe("denied");
+  expect((await report()).executedTexts).toEqual(["fixture-report", "true | /usr/bin/psql"]);
 });

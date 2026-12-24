@@ -260,12 +260,7 @@ export function createPluginWorkspace({
     )
       throw new Error("INVALID");
     const source = "source" in draft ? draft.source : undefined;
-    if (
-      source !== undefined &&
-      (copy.base !== null ||
-        !isPublicDraftSource(source) ||
-        (draft.output === "json") !== source.startsWith("SELECT "))
-    )
+    if (source !== undefined && (copy.base !== null || !isPublicDraftSource(source, draft.output)))
       throw new Error("INVALID");
     return {
       ...(isDraftFields(copy.fields) && { fields: copy.fields }),
@@ -278,7 +273,7 @@ export function createPluginWorkspace({
         name: draft.name,
         description: draft.description,
         output: draft.output,
-        parameters: parsePluginInput(draft.parameters, id),
+        parameters: parsePluginInput(draft.parameters),
         ...(typeof source === "string" && { source }),
       },
     };

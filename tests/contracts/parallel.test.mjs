@@ -49,7 +49,7 @@ function snapshot() {
 
 if (!existsSync("/.dockerenv")) {
   await test(
-    "parallel acceptance keeps independent files and SQL rows through cleanup",
+    "parallel acceptance keeps independent SSH files through cleanup",
     { timeout: 180_000 },
     async () => {
       const original = snapshot();

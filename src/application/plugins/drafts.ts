@@ -18,17 +18,11 @@ export type DraftSource = {
   readonly requireInstalled?: boolean;
 };
 
-export function isPublicDraftSource(value: unknown): value is string {
+export function isPublicDraftSource(value: unknown, output: Draft["output"]): value is string {
+  if (output === "json") return value === "SELECT 42" || value === "SELECT 42;";
   return (
     typeof value === "string" &&
-    [
-      "hostname",
-      "whoami",
-      "/usr/bin/hostname",
-      "/usr/bin/whoami",
-      "SELECT 42",
-      "SELECT 42;",
-    ].includes(value)
+    ["hostname", "whoami", "/usr/bin/hostname", "/usr/bin/whoami"].includes(value)
   );
 }
 
@@ -75,25 +69,15 @@ export function createDrafts(ports: {
       }
       const action = resolution?.plan.action;
       const proposed =
-        action?.kind === "ssh" && action.command.kind === "text"
-          ? action.command.text
-          : action?.kind === "sql"
-            ? action.text
-            : undefined;
-      const source =
-        includeSource &&
-        isPublicDraftSource(proposed) &&
-        proposed.startsWith("SELECT ") === (action?.kind === "sql")
-          ? proposed
-          : undefined;
+        action?.kind === "ssh" && action.command.kind === "text" ? action.command.text : undefined;
+      const source = includeSource && isPublicDraftSource(proposed, "text") ? proposed : undefined;
       return await ports.create(
         {
           id,
           name: id,
-          description:
-            action?.kind === "ssh" ? "SSH command" : action?.kind === "sql" ? "SQL query" : id,
+          description: action?.kind === "ssh" ? "SSH command" : id,
           parameters: {},
-          output: action?.kind === "sql" ? "json" : "text",
+          output: "text",
           ...(source !== undefined && { source }),
         },
         resolution !== undefined,

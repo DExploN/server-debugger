@@ -6,6 +6,9 @@ import { databaseCases, submittedStatements } from "./db/cases.mjs";
 import { findLockPair, lockFailure, postgresLocks, withLock } from "./db/locks.mjs";
 import { observationError, readerLocks, verifyPostgres, waitForDatabase } from "./db/observe.mjs";
 
+import { reachable } from "./ssh.mjs";
+export { reachable };
+
 const service = "postgres";
 const data = "/tmp/sd-postgres-data";
 const port = 5432;
@@ -24,18 +27,6 @@ export async function checkPostgres(run) {
     "SELECT 1",
   ]);
   if (value.trim() !== "1") throw new Error("PostgreSQL control query failed");
-}
-
-export async function reachable(run, source, host, port) {
-  const output = await run.exec(source, [
-    "/bin/bash",
-    "-ec",
-    'if timeout 2 /bin/bash -c \'exec 3<>"/dev/tcp/$1/$2"\' sh "$1" "$2"; then echo yes; else echo no; fi',
-    "sh",
-    host,
-    String(port),
-  ]);
-  return output.trim() === "yes";
 }
 
 export async function preparePostgres(run, ip, jumpIp) {
@@ -275,7 +266,7 @@ export async function runPostgresLocks(run, test, signal) {
     "f|f\n",
   );
   const sql = JSON.parse(
-    await readFile(new URL("../../plugins/postgres-locks/plugin.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../tests/fixtures/db/postgres-locks.json", import.meta.url), "utf8"),
   ).proposalSql;
   async function verify(expected) {
     const log = await run.exec(service, ["cat", "/tmp/sd-postgres.log"]);

@@ -1,12 +1,12 @@
 import type { ConnectionId } from "../../contracts/database";
-import type { ToolCall } from "../../contracts/plugin";
+import type { ToolCall, ToolSpec } from "../../contracts/plugin";
 import type { Mode } from "../../contracts/results";
 import { utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
 import { createExecution } from "../execute";
 import { hasFields } from "../fields";
-import { isSqlTool, postgresLocksId, sqlExecId, type createCatalog } from "../plugins/catalog";
 import type {
+  ActionGuard,
   ActionKey,
   ActionReply,
   ActionRequest,
@@ -17,6 +17,9 @@ import { capResultData } from "../results";
 import type { Scope } from "../session";
 import type { createConnections } from "./connections";
 import { dbError, DbExecutionFailure, type ReadLimits } from "./driver";
+
+export const sqlExecId = "sql-exec";
+export const postgresLocksId = "postgres-locks";
 
 const sqlResultLimit = 32_768;
 const limits: ReadLimits = Object.freeze({
@@ -73,7 +76,18 @@ export function createSqlQueries({
   settled,
   ...ports
 }: Omit<ExecutionPorts, "executor" | "prepareAction"> & {
-  catalog: Pick<ReturnType<typeof createCatalog>, "describe" | "actionGuard">;
+  catalog: {
+    describe(
+      scope: Scope,
+      id: string,
+    ):
+      | (Pick<ToolSpec, "id" | "input" | "result"> & {
+          revision: string;
+          proposalSql?: string;
+        })
+      | undefined;
+    actionGuard(id: string, revision: string, parent?: ActionGuard): ActionGuard;
+  };
   connections: Pick<ReturnType<typeof createConnections>, "owns" | "target" | "driver">;
   settled?(this: void, scope: Scope, key: string, reply: ActionReply): void;
 }) {
@@ -223,7 +237,7 @@ export function createSqlQueries({
       call: ToolCall,
       options?: ToolInvocationOptions,
     ): Promise<ActionReply> {
-      if (!isSqlTool(call.toolId)) return invalid;
+      if (call.toolId !== sqlExecId && call.toolId !== postgresLocksId) return invalid;
       const tool = catalog.describe(scope, call.toolId);
       if (!tool) return { status: "denied", code: "UNAVAILABLE" };
       if (tool.revision !== call.revision) return { status: "denied", code: "STALE" };

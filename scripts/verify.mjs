@@ -399,7 +399,7 @@ async function runHost() {
       "lifecycle keeps concurrent runs independent and cleans successful and negative runs",
     ],
     "ssh-parallel": ["parallel ready-one runs isolate files across cleanup"],
-    parallel: ["parallel acceptance keeps independent files and SQL rows through cleanup"],
+    parallel: ["parallel acceptance keeps independent SSH files through cleanup"],
     integration: mandatoryIntegration.flatMap((scenario) => [
       scenario,
       ...integrationCases[scenario].map((test) => id(scenario, ...test)),

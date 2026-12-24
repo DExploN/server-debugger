@@ -1,7 +1,7 @@
 import { operatorTurn } from "./operator-session";
 import { desktopStudio } from "./desktop-studio";
 import { desktopApproval } from "./desktop-approval";
-import { desktopSql } from "./desktop-sql";
+import { createAgentSessions } from "../../src/application/agent/session";
 import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { createSession } from "../../src/application/session";
@@ -26,7 +26,7 @@ let closing: Promise<void>;
 let entries: readonly AuditEntry[] | undefined;
 let history: AgentSessionView | undefined;
 let approvals: Awaited<ReturnType<typeof desktopApproval>>;
-let sql: Awaited<ReturnType<typeof desktopSql>>;
+let agent: ReturnType<typeof createAgentSessions>;
 let liveAudit = false;
 let useOperator = false;
 let clock = Date.now;
@@ -49,12 +49,10 @@ function snapshot(): SessionView {
       },
     }),
     chats: current.chats.map((chat) => {
-      const databases = sql.connections.views(chat.id);
-      const agent = history?.chatId === chat.id ? history : sql.agent.snapshot(chat.id);
+      const view = history?.chatId === chat.id ? history : agent.snapshot(chat.id);
       return {
         ...chat,
-        ...(agent && { agent }),
-        ...(databases.length && { databases }),
+        ...(view && { agent: view }),
       };
     }),
   };
@@ -67,20 +65,16 @@ const controls = {
   pickArchive(path: string) {
     archivePath = path;
   },
-  archiveActivity: () => Promise.all([approvals.controls.report(), sql.controls.report()]),
+  archiveActivity: () => approvals.controls.report(),
   studio: () => studio.controls,
   operator() {
     useOperator = true;
-    sql.controls.enableOperatorSql();
     liveAudit = true;
     session.invalidate();
   },
   comparison() {
     liveAudit = true;
     return approvals.comparison.controls;
-  },
-  sql() {
-    return sql.controls;
   },
   approval() {
     liveAudit = true;
@@ -146,21 +140,35 @@ app
   .then(async () => {
     studio = await desktopStudio(app.getPath("userData"), session);
     approvals = await desktopApproval(session, app.getPath("userData"), studio.sshSources, now);
-    sql = await desktopSql(
+    agent = createAgentSessions(
       session,
-      app.getPath("userData"),
-      approvals.prompts,
-      studio.sqlDrafts,
-      now,
-      (scope, id, text) => {
-        if (!useOperator) return;
-        if (text === "SELECT 42") {
-          const connection = sql.connections.views(scope.chatId)[0];
-          if (!connection) throw new Error("Missing fixture database");
-          sql.controls.start(scope.chatId, connection.id, id, "sql-exec", text);
-        }
-        return operatorTurn(approvals, studio, scope, id, text);
+      (scope) => {
+        const closed = Promise.withResolvers<void>();
+        return Promise.resolve({
+          threadId: `thread-${scope.chatId}`,
+          ephemeral: true,
+          closed: closed.promise,
+          async close() {
+            closed.resolve();
+          },
+          onEvent: () => () => {},
+          async interrupt() {},
+          async startTurn(text, authorized) {
+            if (!authorized()) throw new Error("Fixture turn denied");
+            const id = crypto.randomUUID();
+            const messages = useOperator
+              ? await operatorTurn(approvals, studio, scope, id, text)
+              : undefined;
+            return {
+              id,
+              status: "completed",
+              messages: messages ?? [{ id: `${id}-user`, role: "user", text, complete: true }],
+            };
+          },
+        });
       },
+      (chatId) =>
+        session.snapshot().chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0),
     );
     const win = openWindow();
     closing = attachSession(win, session, {
@@ -169,14 +177,11 @@ app
       studio: studio.studio,
       development: studio.development,
       comparisons: approvals.comparison.comparisons,
-      connectDb: sql.connectDb,
-      submitSql: sql.submitSql,
-      agent: sql.agent,
-      results: sql.results,
+      agent,
       archives: createArchiveActions(
         win,
         app.getPath("userData"),
-        async () => [...(entries ?? []), ...(await sql.entries())],
+        async () => entries ?? [],
         async () => {
           const path = archivePath;
           archivePath = undefined;

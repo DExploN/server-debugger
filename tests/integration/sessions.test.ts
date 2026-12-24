@@ -23,13 +23,13 @@ const hook = registerHooks({
 });
 const [
   {
+    acceptanceFile,
     checkpoint,
     initiate,
     journalFiles,
     logSearch,
     nginxConfig,
     probeFile,
-    probeSql,
     readSessionFixture,
     stderrCommand,
   },
@@ -43,13 +43,9 @@ const [
   import("../../src/host/audit/archive-format"),
 ]).finally(() => hook.deregister());
 
-const { marker, password } = readSessionFixture();
+const marker = readSessionFixture();
 const proceed = { kind: "allow" } as const;
-const sql = "SELECT left_cell, right_cell FROM acceptance_cells ORDER BY left_cell";
-const cells = ["left1", "right1", "left2", "right2"].map((name) => `${marker}-${name}`);
-const projectedSql = "SELECT marker FROM acceptance_run";
-const wrong = `wrong-${password}`;
-const dsn = `postgresql://reader:${password}@postgres/shop`;
+const privateStderr = `${marker}-private-stderr`;
 const append = (name: string, hold = false) => {
   const id = `${marker}-${name}`;
   const path = `/home/tester/work/${id}`;
@@ -69,40 +65,26 @@ async function open(t: TestContext, options?: Parameters<typeof initiate>[2], di
 }
 
 if (process.env.SD_SESSION_PROBE === "1") {
-  await test(
-    "client reaches its own SSH file and PostgreSQL row",
-    { timeout: 20_000 },
-    async (t) => {
-      const core = await open(t);
-      const scope = core.chat("Isolation probe", "server-1");
-      const allow = () => core.operator.answer(core.approval.decide, proceed);
-      const file = core.ssh(scope, "file", probeFile);
-      await allow();
-      const reply = await file;
-      assert.equal(reply.status, "ok");
-      assert.equal(reply.status === "ok" && reply.output?.stdout?.value === `${marker}\n`, true);
-      const connectionId = await core.login(scope, password);
-      const row = core.agent(scope, "sql-exec", "row", { connectionId, sql: probeSql });
-      await allow();
-      assert.equal((await row).status, "ok");
-      const result = core.operatorResults[0];
-      assert.ok(result);
-      const page = core.results.read(scope, result, { kind: "operator" });
-      assert.equal(
-        page.kind === "page" && page.rows.length === 1 && page.rows[0]?.cells[0] === marker,
-        true,
-      );
-    },
-  );
+  await test("client reads its own marker with SSH and SFTP", { timeout: 20_000 }, async (t) => {
+    const core = await open(t);
+    const scope = core.chat("Isolation probe", "server-1");
+    const allow = () => core.operator.answer(core.approval.decide, proceed);
+    const file = core.ssh(scope, "file", probeFile);
+    await allow();
+    const reply = await file;
+    assert.equal(reply.status, "ok");
+    assert.equal(reply.status === "ok" && reply.output?.stdout?.value === `${marker}\n`, true);
+    const download = core.download(scope, "server-1", acceptanceFile);
+    await allow();
+    assert.equal(await download, `${marker}\n`);
+  });
 } else {
   await test("one chronology and no cross-chat access", { timeout: 58_000 }, async (t) => {
     const core = await open(t);
-    const { approval, audit, archive, operator, results, starts } = core;
+    const { approval, audit, archive, operator, starts } = core;
     const allow = () => operator.answer(approval.decide, proceed);
     const a = core.chat("A", "server-1", "server-2");
     const b = core.chat("B", "server-2");
-    const connectionId = await core.login(a, password);
-    assert.equal(core.liveTunnels(a), 1);
     const command = core.ssh(a, "search", logSearch);
     await allow();
     const sshReply = await command;
@@ -111,50 +93,25 @@ if (process.env.SD_SESSION_PROBE === "1") {
     const download = core.download(b, "server-2", nginxConfig);
     await allow();
     assert.equal(await download, "proxy_read_timeout 60s;\n");
-    const query = (scope: Scope, id: string, text = sql, conn = connectionId, plugin = false) =>
-      core.invoke(
-        scope,
-        core.call(scope, "sql-exec", id, { connectionId: conn, sql: text }),
-        plugin,
-      );
-    const pending = core.agent(a, "sql-exec", "private", { connectionId, sql });
-    const prompt = await allow();
-    assert.deepEqual([prompt.chatId, prompt.delivery, prompt.text], [a.chatId, "private", sql]);
-    const privateReply = await pending;
-    assert.deepEqual(privateReply, { status: "ok", result: { kind: "status", mode: "private" } });
+    const read = core.agent(a, "ssh-command", "file-marker", {
+      target: "test-prod",
+      command: probeFile,
+    });
+    await allow();
+    const markerReply = await read;
+    assert.equal(markerReply.status === "ok" && markerReply.output?.stdout?.value, `${marker}\n`);
     const rows = await audit.entries({});
     assert.deepEqual(
       rows.map(({ seq, chatId, type }) => [seq, chatId, type]),
       [
         [1, a.chatId, "SSH"],
         [2, b.chatId, "SFTP"],
-        [3, a.chatId, "SQL"],
+        [3, a.chatId, "SSH"],
       ],
     );
-    const resultId = core.operatorResults[0];
-    assert.ok(resultId);
-    const operatorPage = results.read(a, resultId, { kind: "operator" });
-    assert.equal(operatorPage.kind, "page");
-    if (operatorPage.kind !== "page") assert.fail("Missing result");
-    assert.deepEqual(
-      operatorPage.rows.flatMap(({ cells }) => cells),
-      cells,
-    );
-    const c = core.chat("Shared target A", "server-1");
-    const d = core.chat("Shared target B", "server-1");
-    const cConn = await core.login(c, password);
-    const dConn = await core.login(d, password);
-    const sameTarget = query(c, "shared-positive", sql, cConn);
-    await allow();
-    assert.equal((await sameTarget).status, "ok");
-    const cResult = core.operatorResults.at(-1);
-    assert.ok(cResult);
-    assert.equal(results.read(c, cResult, { kind: "operator" }).kind, "page");
-    assert.deepEqual(results.read(d, cResult, { kind: "operator" }), {
-      kind: "denied",
-      code: "DENIED",
-    });
-    assert.equal((await query(d, "foreign-connection", sql, cConn)).code, "DENIED");
+    const beforeDenied = { ...starts };
+    assert.equal((await core.ssh(b, "foreign-target", probeFile)).status, "denied");
+    assert.deepEqual(starts, beforeDenied);
 
     const owner = {};
     const file = await archive.exportLog(owner, { kind: "live" }, {});
@@ -167,7 +124,6 @@ if (process.env.SD_SESSION_PROBE === "1") {
       [
         [a.chatId, "server-1"],
         [b.chatId, "server-2"],
-        [c.chatId, "server-1"],
       ].map(async ([chatId, serverId]) => {
         assert.ok(chatId && serverId);
         return readArchive(
@@ -179,41 +135,6 @@ if (process.env.SD_SESSION_PROBE === "1") {
       parts.flat().sort((x, y) => x.seq - y.seq),
       readArchive(file.bytes).entries,
     );
-    const firstRow = operatorPage.rows[0];
-    const firstColumn = operatorPage.columns[0];
-    assert.ok(firstRow && firstColumn);
-    const preview = core.resultActions.previewCells(
-      resultId,
-      {
-        rowIds: [firstRow.id],
-        columnIds: [firstColumn.id],
-      },
-      owner,
-    );
-    assert.ok(preview);
-    assert.equal(
-      await core.resultActions.shareCells(preview.id, "Selected cell", {}, () => true),
-      false,
-    );
-    assert.deepEqual(
-      await Promise.all([
-        core.resultActions.shareCells(preview.id, "Selected cell", owner, () => true),
-        core.resultActions.shareCells(preview.id, "Selected cell", owner, () => true),
-      ]),
-      [true, false],
-    );
-    const [delivery] = core.deliveries;
-    assert.equal(core.deliveries.length, 1);
-    assert.ok(delivery);
-    assert.deepEqual([delivery.chatId, delivery.threadId], [a.chatId, `thread-${a.chatId}`]);
-    assert.deepEqual(JSON.parse(delivery.text), {
-      kind: "disclosure",
-      rows: [[cells[0]]],
-      columnIds: [firstColumn.id],
-      truncated: false,
-      comment: "Selected cell",
-    });
-
     const edited = core.ssh(a, "edit", append("original"));
     const editPrompt = await operator.prompt();
     assert.equal(editPrompt.text, append("original"));
@@ -249,62 +170,9 @@ if (process.env.SD_SESSION_PROBE === "1") {
       assert.equal(starts.ssh, before);
     }
 
-    const sqlOutputs: unknown[] = [];
-    for (const delivery of ["agent", "save"] as const) {
-      const initialSql = delivery === "agent" ? "SELECT 42" : projectedSql;
-      const action = core.agent(d, "sql-exec", delivery, { connectionId: dConn, sql: initialSql });
-      const original = await operator.prompt();
-      assert.deepEqual(
-        [original.chatId, original.delivery, original.text],
-        [d.chatId, "private", initialSql],
-      );
-      approval.decide(original.id, {
-        kind: "edit",
-        input: { connectionId: dConn, sql: projectedSql, delivery },
-      });
-      assert.throws(() => approval.decide(original.id, proceed));
-      const view = await allow();
-      assert.deepEqual([view.delivery, view.text], [delivery, projectedSql]);
-      const reply = await action;
-      assert.equal(reply.status, "ok");
-      assert.equal(
-        reply.status === "ok" && reply.result?.kind,
-        delivery === "agent" ? "data" : "reference",
-      );
-      const id = core.operatorResults.at(-1);
-      assert.ok(id);
-      const page = results.read(d, id, { kind: "operator" });
-      assert.equal(page.kind, "page");
-      if (page.kind === "page")
-        assert.deepEqual(
-          page.rows.map(({ cells }) => cells),
-          [[marker]],
-        );
-      if (reply.status === "ok" && reply.result?.kind === "reference")
-        assert.equal(reply.result.resultId, id);
-      assert.deepEqual(leakSites({ reply }, [marker]), []);
-      sqlOutputs.push(reply);
-    }
-    const plugin = query(d, "plugin", sql, dConn, true);
-    await allow();
-    const pluginOutput = await plugin;
-    assert.equal(pluginOutput.status, "ok");
-    assert.equal(pluginOutput.status === "ok" && pluginOutput.result?.kind, "reference");
-    const badConn = await core.login(d, wrong);
-    const bad = core.agent(d, "sql-exec", "bad-login", {
-      connectionId: badConn,
-      sql: projectedSql,
-    });
-    await allow();
-    const badLogin = await bad;
-    assert.equal(badLogin.status, "notSent");
-    assert.equal(badLogin.status === "notSent" && badLogin.reason, "AUTH");
-
-    assert.equal(core.loginErrors.length, 1);
-    assert.ok(core.loginErrors[0] instanceof Error);
     const secretStderr = core.invoke(
-      d,
-      core.call(d, "ssh-command", "secret-stderr", {
+      a,
+      core.call(a, "ssh-command", "secret-stderr", {
         target: "test-prod",
         command: stderrCommand,
       }),
@@ -319,12 +187,8 @@ if (process.env.SD_SESSION_PROBE === "1") {
     await checkpoint("sessions", "after-start");
     assert.equal((await live).status, "unknown");
     await closing;
-    assert.equal(core.connections.views(a.chatId).length, 0);
-    assert.equal(core.liveTunnels(a), 0);
-    assert.equal(results.read(a, resultId, { kind: "operator" }).kind, "denied");
+    assert.equal(core.session.current(a), false);
     assert.equal(core.session.current(b), true);
-    assert.equal(core.connections.owns(d, dConn), true);
-    assert.equal(core.liveTunnels(d), 2);
     const stillActive = core.download(b, "server-2", nginxConfig);
     await allow();
     assert.equal(await stillActive, "proxy_read_timeout 60s;\n");
@@ -336,40 +200,21 @@ if (process.env.SD_SESSION_PROBE === "1") {
       .bytes;
     assert.deepEqual(reexport, privateExport);
     const report = { status: "ok", chronology: rows.map(({ seq, type }) => [seq, type]) };
-    const channels = {
-      protocol: core.protocol,
-      pluginOutput,
-      stderr,
-      badLogin,
-      rawJournal,
-      privateExport,
-      reexport,
-      report: JSON.stringify(report),
-      deliveries: core.deliveries,
-      exceptions: core.loginErrors,
-      sqlOutputs,
-      prompts: operator.prompts,
-    };
-    const secretMarkers = [password, wrong, dsn];
-    const assertNoLeaks = (outputs: Record<string, unknown>, markers: string[]) => {
-      const leaks = leakSites(outputs, markers);
-      if (leaks.length) throw new Error(`Unexpected marker in ${leaks.join(", ")}`);
-    };
-    const rawRemoteStderr = Buffer.concat(core.remoteStderr);
-    assert.equal(rawRemoteStderr.equals(Buffer.from(dsn)), true, "Missing remote stderr control");
-    assert.throws(
-      () => assertNoLeaks({ ...channels, remoteStderr: rawRemoteStderr }, secretMarkers),
-      {
-        message: "Unexpected marker in remoteStderr",
-      },
-    );
-    assertNoLeaks(channels, secretMarkers);
-    const { deliveries, ...undisclosed } = channels;
-    assertNoLeaks(undisclosed, cells);
-    assertNoLeaks({ deliveries }, cells.slice(1));
+    assert.equal(Buffer.concat(core.remoteStderr).toString(), privateStderr);
     assert.deepEqual(
-      (await audit.entries({})).flatMap((entry) => (entry.type === "SQL" ? [entry.mode] : [])),
-      ["private", "private", "agent", "save", "private"],
+      leakSites(
+        {
+          protocol: core.protocol,
+          stderr,
+          rawJournal,
+          privateExport,
+          reexport,
+          report,
+          prompts: operator.prompts,
+        },
+        [privateStderr],
+      ),
+      [],
     );
     await writeFile("/output/sessions.json", JSON.stringify(report));
   });
@@ -408,7 +253,7 @@ if (process.env.SD_SESSION_PROBE === "1") {
           assert.equal((await core.ssh(scope, "conflict", append(phase))).status, "denied");
           retained.push({ core, scope });
         }
-        assert.deepEqual(core.starts, { ssh: 0, sftp: 0, tunnel: 0 });
+        assert.deepEqual(core.starts, { ssh: 0, sftp: 0 });
         await checkpoint("sessions", `after-${phase}-reopen`);
       }
 
@@ -450,10 +295,7 @@ if (process.env.SD_SESSION_PROBE === "1") {
       assert.deepEqual(core.starts, beforeImport);
       const report = JSON.stringify({ completed: true, importRejected: Boolean(importError) });
       assert.deepEqual(
-        leakSites({ importError, report, afterImport, liveExport, reexport }, [
-          damagedMarker,
-          ...cells,
-        ]),
+        leakSites({ importError, report, afterImport, liveExport, reexport }, [damagedMarker]),
         [],
       );
       await checkpoint("sessions", "after-import");

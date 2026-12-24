@@ -82,9 +82,9 @@ test("starts and closes the current portable application from an isolated direct
   const graph = JSON.parse(await readFile(join(appPath, "dist/main/graph.json"), "utf8")) as {
     chunks: Array<{ modules: string[] }>;
   };
-  for (const driver of ["postgres", "mysql", "clickhouse"]) {
-    expect(graph.chunks.flatMap(({ modules }) => modules)).toContain(`src/host/db/${driver}.ts`);
-  }
+  expect(graph.chunks.flatMap(({ modules }) => modules)).not.toContainEqual(
+    expect.stringMatching(/^src\/(?:host|application)\/db\//),
+  );
 
   const sessions = new Set();
   const measurements = [];
@@ -136,20 +136,8 @@ test("starts and closes the current portable application from an isolated direct
       await expect(
         page.evaluate((id) => window.ide.sendMessage(id, "Синтетический запрос"), chatId),
       ).rejects.toThrow("Unable to handle the agent command");
-      await expect(
-        page.evaluate(
-          (id) =>
-            window.ide.connectDb({
-              chatId: id,
-              serverId: "fixture",
-              engine: "postgres",
-              database: "fixture",
-              username: "fixture",
-              password: "synthetic password",
-            }),
-          chatId,
-        ),
-      ).rejects.toThrow("DENIED");
+      expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("connectDb");
+      expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("submitSql");
       const subscribed = await test.step(
         "observe and remove a bridge subscription",
         () =>

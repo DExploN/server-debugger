@@ -143,12 +143,25 @@ test("template approval is independent", async () => {
     expect([
       evaluate(plan(readFileAt(closed)), facts),
       evaluate(plan(badArgs), facts),
-      evaluate(plan(textCommand("/usr/bin/psql"), "unknown"), facts),
       evaluate(plan(badKey), facts),
-    ]).toEqual(["deny", "deny", "deny", "deny"]);
-    for (const text of ["clickhouse-client", "true | /usr/bin/psql", `cat ${closed}`]) {
-      expect(evaluate(plan(textCommand(text), "unknown"), facts), text).toBe("deny");
+    ]).toEqual(["deny", "deny", "deny"]);
+    for (const text of ["other-client", "clickhouse-client", "true | /usr/bin/psql"]) {
+      expect(evaluate(plan(textCommand(text), "unknown"), facts), text).toBe("warnOnce");
     }
+
+    for (const executable of ["/usr/bin/other-client", "/usr/bin/psql"]) {
+      const action = {
+        ...reading,
+        resources: [],
+        command: {
+          kind: "template" as const,
+          template: { ...template, utilityId: "client-fixture", executable, args: [] },
+          parameters: {},
+        },
+      };
+      expect(evaluate(plan(action, "unknown"), facts), executable).toBe("warnOnce");
+    }
+    expect(evaluate(plan(textCommand(`psql | cat ${closed}`), "unknown"), facts)).toBe("deny");
 
     const touch = {
       ...reading,

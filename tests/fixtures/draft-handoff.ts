@@ -61,7 +61,7 @@ export async function draftHandoff(openDraft?: ReturnType<typeof createDrafts>["
         scope: owner,
         callId: request.key.callId,
         utilityVersion: request.utilityVersion,
-        effect: request.key.actionId === "sql" ? "write" : "unknown",
+        effect: "unknown",
         delivery: "private",
         action: request.input as Action,
       },
@@ -84,13 +84,6 @@ export async function draftHandoff(openDraft?: ReturnType<typeof createDrafts>["
     targetIds: [secret],
     resources: [],
     command: { kind: "text", text, stdin: secret },
-  });
-  const sql = (text: string): Action => ({
-    kind: "sql",
-    targetIds: [secret],
-    resources: [{ kind: "database", targetId: secret, connectionId: secret }],
-    connectionId: secret,
-    text,
   });
   async function develop(id: string, action: Action, revised?: Action) {
     prompt = Promise.withResolvers<ApprovalPrompt>();
@@ -116,5 +109,5 @@ export async function draftHandoff(openDraft?: ReturnType<typeof createDrafts>["
     expect(await result).toEqual({ status: "denied" });
     return await open({ id });
   }
-  return { develop, ssh, sql, start, prepareAction, records, secret, session, chat, scope };
+  return { develop, ssh, start, prepareAction, records, secret, session, chat, scope };
 }

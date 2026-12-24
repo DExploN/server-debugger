@@ -163,6 +163,7 @@ export function setup(
   }
 
   return {
+    hasHandler: (channel: string) => handlers.has(channel),
     actions,
     invoke,
     offer,

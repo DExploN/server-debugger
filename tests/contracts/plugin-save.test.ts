@@ -4,10 +4,8 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import logs from "../../plugins/nginx-logs/plugin.json";
 import compare from "../../plugins/nginx-compare/plugin.json";
-import locks from "../../plugins/postgres-locks/plugin.json";
 import logCases from "../../plugins/nginx-logs/tests/cases.json";
 import compareCases from "../../plugins/nginx-compare/tests/cases.json";
-import lockCases from "../../plugins/postgres-locks/tests/cases.json";
 import { createPluginRuntime } from "../../src/host/plugins/runtime";
 import { watchPlugins } from "../../src/host/plugins/watch";
 import { createPluginWorkspace } from "../../src/host/plugins/workspace";
@@ -224,7 +222,6 @@ exec '${ports.installer}' "$@"
   for (const [spec, cases] of [
     [logs, logCases],
     [compare, compareCases],
-    [locks, lockCases],
   ] as const) {
     await workspace.openDraft({ id: spec.id });
     await workspace.editDraft(spec.id, null, {

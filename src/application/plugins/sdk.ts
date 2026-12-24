@@ -16,7 +16,7 @@ import type { ActionGuard, ActionReply, DeliveredOutput } from "../ports";
 import type { createResults } from "../results";
 import { capResultData } from "../results";
 import type { Scope, Session } from "../session";
-import { catId, compareId, sqlExecId, sshCommandId } from "./catalog";
+import { catId, compareId, sshCommandId } from "./catalog";
 import type { createCatalog } from "./catalog";
 import { createForms } from "./forms";
 import type { FormPorts } from "./forms";
@@ -91,7 +91,6 @@ const capabilities = {
   readFile: "files",
   compare: "files",
   writeFile: "files",
-  query: "sql",
   runPipeline: "pipeline",
   form: "form",
   editor: "editor",
@@ -344,8 +343,6 @@ export function createSdk(ports: SdkPorts) {
             guard,
           }),
         );
-      case "query":
-        return invoke(sqlExecId, { connectionId: message.connectionId, sql: message.sql });
       case "runPipeline":
         return invoke(pipelineId, message.args, pipelineRevision);
       case "editor":

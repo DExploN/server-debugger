@@ -12,10 +12,13 @@ import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { n, statements } from "../environment/db/cases.mjs";
 
 const source = new URL("../../src/", import.meta.url).href;
+const sqlFixture = new URL("../fixtures/sql-catalog.ts", import.meta.url).href;
 const hook = registerHooks({
   resolve(specifier, context, nextResolve) {
     return nextResolve(
-      (context.parentURL === import.meta.url || context.parentURL?.startsWith(source)) &&
+      (context.parentURL === import.meta.url ||
+        context.parentURL?.startsWith(source) ||
+        context.parentURL === sqlFixture) &&
         /^\.\.?\//.test(specifier) &&
         !/\.[a-z]+$/i.test(specifier)
         ? `${specifier}.ts`
@@ -28,17 +31,14 @@ const [
   { createApproval },
   { createConnections },
   { createSqlQueries },
-  { createCatalog },
-  { createToolInvoker },
+  { sqlCatalog },
   { createResults },
   { createSession },
-  { parseManifest },
   { openAudit },
   { createDbLogin },
   { postgres },
   { clickhouse },
   { mysql },
-  { readPluginManifest },
   { openSsh, prepareSshDiagnostics },
   { createTargetResolver },
   { createTunnelAdapter },
@@ -46,17 +46,14 @@ const [
   import("../../src/application/approval"),
   import("../../src/application/db/connections"),
   import("../../src/application/db/query"),
-  import("../../src/application/plugins/catalog"),
-  import("../../src/application/plugins/invoke"),
+  import("../fixtures/sql-catalog"),
   import("../../src/application/results"),
   import("../../src/application/session"),
-  import("../../src/contracts/plugin"),
   import("../../src/host/audit/jsonl"),
   import("../../src/host/db/credentials"),
   import("../../src/host/db/postgres"),
   import("../../src/host/db/clickhouse"),
   import("../../src/host/db/mysql"),
-  import("../../src/host/plugins/read"),
   import("../../src/host/ssh/client"),
   import("../../src/host/ssh/target"),
   import("../../src/host/ssh/tunnel"),
@@ -154,9 +151,7 @@ export async function fixtures(t: TestContext, name: string, options: readonly F
       }),
     ),
   });
-  const catalog = createCatalog(parseManifest);
-  const manifest = await readPluginManifest(process.cwd(), "sql-exec");
-  assert.equal(catalog.register(manifest).code, "OK");
+  const catalog = sqlCatalog();
   const approval = createApproval({
     current: (scope) => session.current(scope),
     binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
@@ -196,13 +191,6 @@ export async function fixtures(t: TestContext, name: string, options: readonly F
     authorizeReplay: (scope, key) =>
       key.sessionId === scope.sessionId && key.chatId === scope.chatId,
   });
-  const invokeTool = createToolInvoker(
-    catalog,
-    async () => {
-      throw new Error("Unexpected tool");
-    },
-    { query: (...args) => queries.query(...args) },
-  );
   const passwords = options.map((entry) => entry.password ?? process.env.SD_DB_PASSWORD);
   function checked<T>(value: T, channel: "REPLY" | "APPROVAL" | "AUDIT"): T {
     const rendered = typeof value === "string" ? value : JSON.stringify(value);
@@ -284,19 +272,21 @@ export async function fixtures(t: TestContext, name: string, options: readonly F
         password: name === "auth" ? `wrong-${password}` : password,
       });
     function invoke(connectionId: string, sql: string, callId = "query") {
-      return invokeTool(scope, {
-        toolId: tool!.id,
-        revision: tool!.revision,
-        key: {
-          sessionId: scope.sessionId,
-          chatId,
-          profileId: "fixture",
-          dialogId: "db",
-          turnId: "1",
-          callId,
-        },
-        args: { connectionId, sql },
-      }).then((reply) => checked(reply, "REPLY"));
+      return queries
+        .query(scope, {
+          toolId: tool!.id,
+          revision: tool!.revision,
+          key: {
+            sessionId: scope.sessionId,
+            chatId,
+            profileId: "fixture",
+            dialogId: "db",
+            turnId: "1",
+            callId,
+          },
+          args: { connectionId, sql },
+        })
+        .then((reply) => checked(reply, "REPLY"));
     }
     async function prompt(sql: string) {
       const pending = nextPrompt;

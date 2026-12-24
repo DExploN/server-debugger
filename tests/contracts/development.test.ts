@@ -33,9 +33,7 @@ test("handoff only approved context", async ({ onTestFinished }) => {
     installer: "/unused",
     beginInstall: () => () => {},
   });
-  const { develop, ssh, sql, secret, start, session, scope } = await draftHandoff(
-    workspace.openDraft,
-  );
+  const { develop, ssh, secret, start, session, scope } = await draftHandoff(workspace.openDraft);
   const privateRow = "sensitive-private-table";
   const privateProfile = "sensitive-personal-profile";
   const profilePath = join(project.root, "personal.ts");
@@ -51,11 +49,11 @@ test("handoff only approved context", async ({ onTestFinished }) => {
   );
 
   const sshInput = await develop("edited-ssh", ssh("hostname"), ssh("whoami"));
-  const sqlInput = await develop("edited-sql", sql(`SELECT '${secret}'`), sql("SELECT 42"));
-  expect([sshInput.source, sqlInput.source]).toEqual(["whoami", "SELECT 42"]);
+  const secondInput = await develop("second-ssh", ssh(`echo ${secret}`), ssh("/usr/bin/hostname"));
+  expect([sshInput.source, secondInput.source]).toEqual(["whoami", "/usr/bin/hostname"]);
   const sshPeer = scriptedThread("ssh-dev");
-  const sqlPeer = scriptedThread("sql-dev");
-  const peers = [sshPeer, sqlPeer];
+  const secondPeer = scriptedThread("second-dev");
+  const peers = [sshPeer, secondPeer];
   const open = vi.fn(async (files: DevelopmentFiles, current: () => boolean) => {
     const peer = peers[open.mock.calls.length - 1]!;
     const port = await openAgent("development", peer.context, undefined, files, current);
@@ -84,7 +82,7 @@ test("handoff only approved context", async ({ onTestFinished }) => {
   }
   await writeFile(recordPath, JSON.stringify({ ...record, files: { "filter.test.ts": "legacy" } }));
   const first = await development.startDevelopment(sshInput.id);
-  const second = await development.startDevelopment(sqlInput.id);
+  const second = await development.startDevelopment(secondInput.id);
   expect(first.threadId).not.toBe(second.threadId);
   expect(await development.startDevelopment(sshInput.id)).toEqual(first);
   expect(open).toHaveBeenCalledTimes(2);
@@ -119,7 +117,7 @@ test("handoff only approved context", async ({ onTestFinished }) => {
   ).toMatchObject({ success: false });
   expect(
     await sshTurn.call("sibling", "write_draft_file", {
-      path: "../edited-sql/index.ts",
+      path: "../second-ssh/index.ts",
       text: secret,
     }),
   ).toMatchObject({ success: false });
@@ -159,14 +157,14 @@ test("handoff only approved context", async ({ onTestFinished }) => {
   sshTurn.complete([final]);
   await sshChange;
 
-  const sqlTurn = sqlPeer.nextTurn();
-  const sqlChange = development.requestChange(sqlInput.id, "Add query checks");
-  await sqlTurn.started;
+  const secondTurn = secondPeer.nextTurn();
+  const secondChange = development.requestChange(secondInput.id, "Add hostname checks");
+  await secondTurn.started;
   expect(
-    await sqlTurn.call("sql-read", "read_draft_file", { path: "index.ts", offset: 0 }),
+    await secondTurn.call("second-read", "read_draft_file", { path: "index.ts", offset: 0 }),
   ).toMatchObject({ success: false });
-  sqlTurn.complete();
-  await sqlChange;
+  secondTurn.complete();
+  await secondChange;
   const reopened = await development.startDevelopment(sshInput.id);
   expect(reopened.threadId).toBe(first.threadId);
   expect(reopened.turns).toEqual([
@@ -180,23 +178,23 @@ test("handoff only approved context", async ({ onTestFinished }) => {
     },
   ]);
 
-  const [sshDraft, sqlDraft] = await Promise.all([
+  const [sshDraft, secondDraft] = await Promise.all([
     workspace.readDraft(sshInput.id),
-    workspace.readDraft(sqlInput.id),
+    workspace.readDraft(secondInput.id),
   ]);
   expect(sshDraft?.files["index.ts"]).toContain("'ssh'");
   expect(Object.keys(sshDraft?.files ?? {})).toEqual(["index.ts"]);
-  expect(sqlDraft?.files).toEqual({});
+  expect(secondDraft?.files).toEqual({});
   expect(await readFile(profilePath, "utf8")).toBe(privateProfile);
   expect(results.read(scope, result, { kind: "agent" })).toMatchObject({ mode: "private" });
   const messages = JSON.stringify({
-    approved: [sshInput, sqlInput],
+    approved: [sshInput, secondInput],
     wire: peers.map(({ requests, replies }) => ({ requests, replies })),
-    drafts: [sshDraft, sqlDraft],
+    drafts: [sshDraft, secondDraft],
     reopened,
   });
   expect(messages).toContain("whoami");
-  expect(messages).toContain("SELECT 42");
+  expect(messages).toContain("/usr/bin/hostname");
   expect(
     [secret, privateRow, privateProfile, profilePath, corrupted].filter((value) =>
       messages.includes(value),
@@ -226,13 +224,13 @@ test("handoff only approved context", async ({ onTestFinished }) => {
       },
     ],
   });
-  expect(sqlPeer.requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
+  expect(secondPeer.requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
     input: [
       {
         text: JSON.stringify({
-          task: "Add query checks",
-          pluginId: sqlInput.id,
-          approvedSource: "SELECT 42",
+          task: "Add hostname checks",
+          pluginId: secondInput.id,
+          approvedSource: "/usr/bin/hostname",
         }),
       },
     ],

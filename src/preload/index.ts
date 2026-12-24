@@ -7,7 +7,6 @@ import {
 } from "../contracts/audit";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
-import { isDbError, isDbLogin, isSqlSubmission } from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
 import {
   isDraftBase,
@@ -33,15 +32,6 @@ import {
   sessionVersion,
 } from "../contracts/session";
 import type { Ide } from "../contracts/session";
-import {
-  isPageQuery,
-  isResultId,
-  isResultNote,
-  isResultPage,
-  isResultPreview,
-  isResultSelection,
-  isResultSummaries,
-} from "../contracts/results";
 
 const subscribers = new Set<() => void>();
 let generation = 0;
@@ -101,7 +91,6 @@ function currentBinding() {
 }
 
 type MutationChannel = (typeof sessionChannels)[
-  | "submitSql"
   | "setServers"
   | "decideContainer"
   | "decideTemplate"
@@ -109,15 +98,12 @@ type MutationChannel = (typeof sessionChannels)[
   | "replyFields"
   | "changePair"
   | "closeChat"
-  | "discardPreview"
-  | "shareCells"
   | "interrupt"
   | "requestChange"];
 type BoundChannel =
   | (typeof sessionChannels)[
       | "snapshot"
       | "openChat"
-      | "connectDb"
       | "compareFiles"
       | "requestCopy"
       | "sendMessage"
@@ -132,9 +118,6 @@ type BoundChannel =
       | "auditEntries"
       | "loadArchive"
       | "exportLog"
-      | "listResults"
-      | "readResultPage"
-      | "previewCells"
       | "startDevelopment"
       | "publishDraftRevision"
       | "publishDraft"]
@@ -165,13 +148,6 @@ async function mutate(channel: MutationChannel, fields: Record<string, unknown>)
   }
   if (hasFields(reply, "ok") && reply.ok === true) return;
   if (
-    channel === sessionChannels.shareCells &&
-    hasFields(reply, "ok", "code") &&
-    reply.ok === false &&
-    reply.code === "STALE"
-  )
-    throw new Error("STALE");
-  if (
     hasFields(reply, "ok", "code") &&
     reply.ok === false &&
     reply.code === "DENIED" &&
@@ -197,7 +173,7 @@ async function readAgent<T>(
     // Electron errors are private to preload.
   }
   if (
-    (channel === sessionChannels.readResultPage || channel === sessionChannels.readContainerLog) &&
+    channel === sessionChannels.readContainerLog &&
     hasFields(reply, "ok", "code") &&
     reply.ok === false &&
     reply.code === "DENIED"
@@ -323,28 +299,6 @@ const ide: Ide = {
   async listChats() {
     return readAgent(sessionChannels.listChats, isChatList);
   },
-  async listResults(chatId) {
-    if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat");
-    return readAgent(sessionChannels.listResults, isResultSummaries, { chatId });
-  },
-  async readResultPage(chatId, id, query) {
-    if (!isSessionIdentifier(chatId) || !isResultId(id) || !isPageQuery(query))
-      throw new TypeError("Invalid result page");
-    return readAgent(sessionChannels.readResultPage, isResultPage, { chatId, id, query });
-  },
-  async previewCells(id, pick) {
-    if (!isResultId(id) || !isResultSelection(pick))
-      throw new TypeError("Invalid result selection");
-    return readAgent(sessionChannels.previewCells, isResultPreview, { id, pick });
-  },
-  async discardPreview(previewId) {
-    if (!isResultId(previewId)) throw new TypeError("Invalid preview ID");
-    await mutate(sessionChannels.discardPreview, { previewId });
-  },
-  async shareCells(previewId, note) {
-    if (!isResultId(previewId) || !isResultNote(note)) throw new TypeError("Invalid disclosure");
-    await mutate(sessionChannels.shareCells, { previewId, note });
-  },
   async snapshot() {
     try {
       const reply = await invokeBound(sessionChannels.snapshot);
@@ -371,28 +325,6 @@ const ide: Ide = {
       // Electron errors are private to preload.
     }
     throw new Error("Unable to open the chat");
-  },
-  async connectDb(input) {
-    if (!isDbLogin(input)) throw new TypeError("Invalid database login");
-    let code: unknown;
-    try {
-      const reply = await invokeBound(sessionChannels.connectDb, { login: input });
-      if (
-        hasFields(reply, "ok", "value") &&
-        reply.ok === true &&
-        isSessionIdentifier(reply.value)
-      ) {
-        return reply.value;
-      }
-      if (hasFields(reply, "ok", "code") && reply.ok === false) code = reply.code;
-    } catch {
-      // Electron errors are private to preload.
-    }
-    throw new Error(isDbError(code) ? code : "DENIED");
-  },
-  async submitSql(chatId, input) {
-    if (!isSessionIdentifier(chatId) || !isSqlSubmission(input)) throw new TypeError("Invalid SQL");
-    await mutate(sessionChannels.submitSql, { chatId, input });
   },
   async setServers(chatId, serverIds) {
     if (!isSessionIdentifier(chatId) || !isServerSelection(serverIds)) {

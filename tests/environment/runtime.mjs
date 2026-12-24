@@ -555,18 +555,16 @@ export function createRuntime(root, engine, controller, signal) {
               ? (service, args, options) => exec(scope, service, args, options)
               : scope.exec,
         };
-        const sessionTest = (environment, { password, privateCells = [], lockPrefix } = {}) =>
+        const sessionTest = (environment, privateMarkers) =>
           test(
             scope,
             scenario,
-            lockPrefix ? scenarios["db-locks"].tests : files,
+            files,
             environment,
             ["--experimental-transform-types"],
-            password === undefined ? undefined : [password, ...privateCells],
-            password === undefined ? undefined : `${password}\n`,
-            lockPrefix,
+            privateMarkers,
           );
-        const evidence = await runSessionCases(run, scenario, sessionTest, signal);
+        const evidence = await runSessionCases(run, scenario, sessionTest);
         if (evidence) {
           scope.sessionMarker = evidence.marker;
           scope.probeClient = evidence.probe;

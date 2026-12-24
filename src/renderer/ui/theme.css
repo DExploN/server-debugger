@@ -554,12 +554,6 @@ svg {
   margin-block-start: 0.5rem;
 }
 
-.sql-form > label {
-  display: grid;
-  gap: 0.25rem;
-  margin-block: 0.5rem;
-}
-
 .approval-card textarea,
 .dialog-body textarea {
   display: block;
@@ -568,85 +562,6 @@ svg {
   border: 1px solid #d6d9df;
   border-radius: 9px;
   resize: vertical;
-}
-
-.sql-form textarea[aria-label="SQL-запрос"] {
-  background: #f8f9fb;
-  font: 13px/1.55 var(--mono);
-}
-
-.sql-form fieldset > div {
-  margin-block: 0.5rem;
-}
-.result-list {
-  overflow: auto;
-  max-height: 55vh;
-}
-
-.result-table {
-  max-height: 40vh;
-  overflow: auto;
-  margin-block: 13px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-
-.result-table table {
-  font: 13px var(--mono);
-  border-collapse: collapse;
-  min-width: 100%;
-  width: max-content;
-}
-
-.result-table th,
-.result-table td {
-  padding: 10px;
-  border-bottom: 1px solid var(--line);
-  max-width: 32rem;
-  overflow-wrap: anywhere;
-  text-align: left;
-  white-space: pre-wrap;
-}
-
-.result-table th {
-  position: sticky;
-  top: 0;
-  background: #f5f6f8;
-  color: var(--ink);
-  font-weight: 550;
-}
-
-.result-table input[type="checkbox"],
-.sql-form input[type="radio"] {
-  width: 15px;
-  height: 15px;
-  vertical-align: middle;
-  accent-color: var(--blue);
-}
-
-.result-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.result-note {
-  display: grid;
-  gap: 6px;
-  margin-block: 13px 6px;
-  font-size: 13px;
-  font-weight: 550;
-}
-
-.result-note textarea {
-  font-size: 14px;
-  line-height: 1.5;
-  font-weight: 400;
-}
-
-.result-preview-actions {
-  justify-content: space-between;
-  padding-top: 15px;
-  margin-top: 17px;
-  border-top: 1px solid var(--line);
 }
 
 .console-controls {

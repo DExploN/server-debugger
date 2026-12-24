@@ -1,4 +1,7 @@
-import { vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { onTestFinished, vi } from "vitest";
 import hostname from "../../plugins/hostname/plugin.json";
 import cat from "../../plugins/cat/plugin.json";
 import compare from "../../plugins/nginx-compare/plugin.json";
@@ -16,14 +19,17 @@ import type { ApprovalPrompt } from "../../src/contracts/approval";
 import type { SdkToolSpec } from "../../src/contracts/plugin";
 import type { FormPrompt, SdkCapability } from "../../src/contracts/sdk";
 import type { Facts } from "../../src/domain/policy";
-import { prod } from "./session";
-import { privateRow, secretRow, sqlFixture } from "./sql";
+import { prod, targets } from "./session";
+import { createCatalog } from "../../src/application/plugins/catalog";
+import { createResults } from "../../src/application/results";
+import { createSession } from "../../src/application/session";
+import { parseManifest } from "../../src/contracts/plugin";
+import { openAudit } from "../../src/host/audit/jsonl";
 
 const all = [
   "ssh",
   "ssh-proposal",
   "files",
-  "sql",
   "pipeline",
   "form",
   "editor",
@@ -47,33 +53,30 @@ export async function sdkFixture(
     afterRead?: () => Promise<void>;
   } = {},
 ) {
-  const sqlStarts = vi.fn((_statement: string) =>
-    Promise.resolve({
-      columns: [
-        { id: 0, heading: privateRow },
-        { id: 1, heading: secretRow },
-      ],
-      rows: [
-        {
-          id: 0,
-          cells: [
-            { value: privateRow, sources: ["private"] as const },
-            { value: secretRow, sources: ["secret"] as const },
-          ],
-        },
-      ],
-    }),
-  );
-  const fixture = await sqlFixture(() => ({
-    async check() {},
-    execute: sqlStarts,
-    async close() {},
-  }));
-  const { catalog, session, owner: scope, audit, results, queries } = fixture;
+  const directory = await mkdtemp(join(tmpdir(), "server-debugger-sdk-"));
+  const session = createSession(targets, "sdk-fixture");
+  onTestFinished(async () => {
+    await session.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const chat = (title: string) => {
+    const id = session.openChat(title);
+    session.setServers(id, [prod.id]);
+    return session.scope(id);
+  };
+  const scope = chat("Owner");
+  const foreign = chat("Foreign");
+  const results = createResults(session);
+  const audit = await openAudit(directory, {
+    sessionId: scope.sessionId,
+    now: Date.now,
+    maxValueBytes: 4096,
+    describe: ({ action }) => ({ chat: "Fixture", target: action.targetIds[0] ?? "" }),
+  });
+  const catalog = createCatalog(parseManifest);
   for (const manifest of [hostname, cat, compare, sshCommand, grep, tail]) {
     if (catalog.register(manifest).code !== "OK") throw new Error("Unavailable test manifest");
   }
-  const connectionId = await fixture.connectDb(fixture.login);
 
   const actionPrompts: ApprovalPrompt[] = [];
   const approval = createApproval({
@@ -154,7 +157,6 @@ export async function sdkFixture(
   });
   const diffs: Awaited<ReturnType<typeof files.compare>>[] = [];
   const invokeTool = createToolInvoker(catalog, execute, {
-    query: (...args) => queries.query(...args),
     compare: (owner, pair, request) =>
       files.invokeCompare(owner, pair, request, (diff) => {
         diffs.push(diff);
@@ -210,12 +212,23 @@ export async function sdkFixture(
     },
   };
   const sdk = createSdk(ports);
-  const key = fixture.key(scope, "sdk");
+  const key = {
+    profileId: "fixture",
+    sessionId: scope.sessionId,
+    chatId: scope.chatId,
+    dialogId: "dialog",
+    turnId: "turn",
+    callId: "sdk",
+  };
   const root = sdk.begin(scope, key, "root", "v1");
   if (!root) throw new Error("Root not issued");
 
   return {
-    ...fixture,
+    catalog,
+    session,
+    results,
+    audit,
+    foreign,
     sdk,
     key,
     ports,
@@ -224,13 +237,11 @@ export async function sdkFixture(
     declare,
     changed,
     sshStarts,
-    sqlStarts,
     actionPrompts,
     actionApproval: approval,
     diffs,
     transfers,
     storage,
-    connectionId,
     formPrompts: prompts,
     dismiss,
     showTable,

@@ -9,8 +9,9 @@ import {
   secretOutput,
   source,
 } from "../fixtures/sdk";
-import { prod } from "../fixtures/session";
-import { password, privateRow, secretRow, username } from "../fixtures/sql";
+import { prod, stage } from "../fixtures/session";
+const privateRow = "synthetic-private-row";
+const secretRow = "synthetic-secret-row";
 
 const ssh = { op: "ssh", toolId: "hostname", args: { target: prod.alias } };
 const child = (toolId = "child") => ({ op: "invoke", toolId, args: {} });
@@ -26,8 +27,7 @@ test("nested call cannot grant itself access", async () => {
   const valid = await handle(ssh);
   expect(valid).toMatchObject({ ok: true, stdout: publicRow });
   const validCount = f.sshStarts.mock.calls.length;
-  const startsSinceControl = () =>
-    f.sshStarts.mock.calls.length - validCount + f.sqlStarts.mock.calls.length;
+  const startsSinceControl = () => f.sshStarts.mock.calls.length - validCount;
 
   expect(await handle({ ...ssh, args: { target: 7 } })).toEqual(invalid);
   expect(await handle({ ...ssh, toolId: "/usr/bin/hostname" })).toEqual(invalid);
@@ -50,18 +50,18 @@ test("nested call cannot grant itself access", async () => {
   expect(await handle({ ...ssh, chatId: f.foreign.chatId })).toEqual(invalid);
   expect(await handle({ ...ssh, args: { ...ssh.args, approved: true } })).toEqual(invalid);
   expect(
-    await handle({ op: "proposeSsh", target: prod.alias, command: "psql -c 'SELECT 1'" }),
+    await handle({ op: "proposeSsh", target: stage.alias, command: "psql -c 'SELECT 1'" }),
   ).toEqual(denied);
   const forgedStarts = startsSinceControl();
 
-  const proposal = { op: "query", connectionId: f.connectionId, sql: "SELECT 1" };
+  const proposal = { op: "query", connectionId: "db:1", sql: "SELECT 1" };
   f.ports.run = (ctx) => f.sdk.handleSdk(ctx, proposal);
-  expect(await handle(child())).toEqual(denied);
+  expect(await handle(child())).toEqual(invalid);
   expect(
     await handle({
       op: "ssh",
       toolId: "sql-exec",
-      args: { connectionId: f.connectionId, sql: "SELECT 1" },
+      args: { connectionId: "db:1", sql: "SELECT 1" },
     }),
   ).toEqual(denied);
   const nestedDeniedStarts = startsSinceControl();
@@ -75,7 +75,6 @@ test("nested call cannot grant itself access", async () => {
   expect([html, cycle]).toEqual([invalid, { ok: false, code: "DEPTH" }]);
   expect(f.formPrompts).toHaveLength(0);
   expect(f.actionPrompts).toHaveLength(0);
-  expect(f.prompts).toHaveLength(0);
 });
 
 test("siblings released together share the last SDK call", async () => {
@@ -109,7 +108,7 @@ test("allows an effect at the depth limit and refuses the next utility", async (
   expect(f.sshStarts).toHaveBeenCalledTimes(1);
 });
 
-test("SQL uses the core approval and returns only the permitted projection", async () => {
+test("SDK results expose only the permitted projection", async () => {
   const f = await sdkFixture();
   const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
   const publicId = f.results.save(
@@ -123,25 +122,17 @@ test("SQL uses the core approval and returns only the permitted projection", asy
   expect(await handle({ op: "read", resultId: publicId })).toMatchObject({
     result: { kind: "data", rows: [[publicRow]] },
   });
-  const foreignConnection = await f.connectDb({ ...f.login, chatId: f.foreign.chatId });
-  expect(await handle({ op: "query", connectionId: foreignConnection, sql: "SELECT 1" })).toEqual(
-    denied,
+  const resultId = f.results.save(
+    f.scope,
+    {
+      columns: [{ id: 0, heading: "column" }],
+      rows: [
+        { id: 0, cells: [{ value: privateRow, sources: ["private"] }] },
+        { id: 1, cells: [{ value: secretRow, sources: ["secret"] }] },
+      ],
+    },
+    "private",
   );
-
-  f.ports.run = (ctx) =>
-    f.sdk.handleSdk(ctx, { op: "query", connectionId: f.connectionId, sql: "SELECT 1" });
-  const pending = handle(child());
-  const prompt = await f.prompt(0);
-  expect(prompt.action).toMatchObject({ kind: "sql" });
-  const beforeSqlDecision = f.sqlStarts.mock.calls.length;
-  expect(f.formPrompts).toHaveLength(0);
-  f.approval.decide(prompt.id, { kind: "allow" });
-  expect(() => f.approval.decide(prompt.id, { kind: "allow" })).toThrow();
-  const nested = await pending;
-  expect([f.prompts.length, beforeSqlDecision, f.sqlStarts.mock.calls.length]).toEqual([1, 0, 1]);
-  expect(nested).toMatchObject({ ok: true, result: { kind: "reference", rowCount: 1 } });
-  if (!nested.ok || nested.result?.kind !== "reference") throw new Error("expected reference");
-  const resultId = nested.result.resultId;
   const saved = await handle({ op: "save", resultId });
   const filtered = await handle({ op: "filter", resultId, pattern: "synthetic" });
   expect(saved).toMatchObject({ ok: true, resultId: expect.any(String) });
@@ -156,14 +147,13 @@ test("SQL uses the core approval and returns only the permitted projection", asy
   const error = await handle(child());
   expect(error).toEqual({ ok: false, code: "FAILED" });
   const sink = JSON.stringify({
-    nested,
     saved,
     filtered,
     hidden,
     error,
     auditEntries: await f.audit.entries({}),
   });
-  for (const marker of [privateRow, secretRow, username, password, privateOutput, secretOutput]) {
+  for (const marker of [privateRow, secretRow, privateOutput, secretOutput]) {
     expect(sink).not.toContain(marker);
   }
 });
@@ -221,7 +211,7 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   expect(f.sshStarts).toHaveBeenCalledTimes(2);
 });
 
-test("revocation at final preparation prevents handoff; SQL approval closes on SDK revocation", async () => {
+test("revocation at final preparation prevents handoff", async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const f = await sdkFixture({
@@ -233,15 +223,10 @@ test("revocation at final preparation prevents handoff; SQL approval closes on S
   const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
   const sshPending = handle(ssh);
   await entered.promise;
-  const sqlPending = handle({ op: "query", connectionId: f.connectionId, sql: "SELECT 1" });
-  const prompt = await f.prompt(0);
   f.replaceAccess([]);
   release.resolve();
-  expect(await Promise.all([sshPending, sqlPending])).toEqual([denied, denied]);
-  expect(f.approval.pendingCount()).toBe(0);
-  expect(() => f.approval.decide(prompt.id, { kind: "allow" })).toThrow();
+  expect(await sshPending).toEqual(denied);
   expect(f.sshStarts).not.toHaveBeenCalled();
-  expect(f.sqlStarts).not.toHaveBeenCalled();
 });
 
 test("an edited decision cannot switch the pinned SDK operation", async () => {
@@ -416,19 +401,4 @@ test("pipeline cannot replace the reviewed list of stages by editing args", asyn
   expect(await request).toEqual(denied);
   expect(f.actionPrompts).toHaveLength(1);
   expect(f.sshStarts).not.toHaveBeenCalled();
-});
-
-test("deleting SQL closes an SDK approval without dispatching the driver", async () => {
-  const f = await sdkFixture();
-  const running = f.sdk.handleSdk(f.root, {
-    op: "query",
-    connectionId: f.connectionId,
-    sql: "SELECT 42",
-  });
-  const prompt = await f.prompt(0);
-  f.catalog.remove("sql-exec");
-  expect(f.approval.pendingCount()).toBe(0);
-  expect(() => f.approval.decide(prompt.id, { kind: "allow" })).toThrow();
-  expect(await running).toEqual(denied);
-  expect(f.sqlStarts).not.toHaveBeenCalled();
 });

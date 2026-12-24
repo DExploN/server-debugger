@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { isPromptDecision, isPublishedPrompt } from "../../src/contracts/approval";
 import type { registerIpc } from "../../src/main/ipc";
 import { accepted, denied, frame, setup, snapshot, view } from "../fixtures/desktop-ipc";
 
@@ -302,4 +303,47 @@ test("a studio document cannot publish without the working-copy revision", async
     expect.any(Function),
     revision,
   );
+});
+
+test("retired database channels and decisions are rejected by the Desktop contract", async () => {
+  const { bind, invoke, hasHandler } = setup();
+  expect(await invoke("snapshot", await bind("legacy-operations"))).toEqual(snapshot);
+  for (const name of [
+    "connectDb",
+    "submitSql",
+    "listResults",
+    "readResultPage",
+    "previewCells",
+    "discardPreview",
+    "shareCells",
+  ]) {
+    expect(hasHandler(`session:${name}:v1`)).toBe(false);
+  }
+  expect(isPromptDecision({ kind: "beginSqlEdit" })).toBe(false);
+  expect(
+    isPromptDecision({
+      kind: "editSql",
+      connectionId: "db:1",
+      sql: "SELECT 42",
+      delivery: "private",
+      note: "",
+    }),
+  ).toBe(false);
+  expect(
+    isPublishedPrompt({
+      kind: "sql",
+      id: "old",
+      key: "db:old",
+      serverId: "prod",
+      connectionId: "db:1",
+      destination: { engine: "postgres", service: "postgres", port: 5432, database: "shop" },
+      sql: "SELECT 42",
+      delivery: "private",
+      locks: false,
+      note: "",
+      develop: true,
+      retarget: false,
+      editing: false,
+    }),
+  ).toBe(false);
 });

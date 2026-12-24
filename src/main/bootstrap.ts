@@ -11,25 +11,15 @@ import {
   createToolInvoker,
 } from "../application/plugins/invoke";
 import { createArchiveActions } from "./archive";
-import { classifiedSqlText } from "../application/audit-fields";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
 import { createDevelopment } from "../application/agent/development";
 import { createDiagnosticCatalog } from "../application/agent/diagnostic-catalog";
-import { createSqlQueries } from "../application/db/query";
-import { createResults } from "../application/results";
-import { isSqlTool } from "../application/plugins/catalog";
-import { createSqlSubmission } from "./sql";
-import { createConnections } from "../application/db/connections";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
 import type { TargetRegistryReason } from "../contracts/session";
 import { isHostnameTemplate } from "../domain/action";
-import { createDbLogin } from "../host/db/credentials";
-import { clickhouse } from "../host/db/clickhouse";
-import { postgres } from "../host/db/postgres";
-import { mysql } from "../host/db/mysql";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
@@ -38,17 +28,10 @@ import { pluginLimits, watchPlugins } from "../host/plugins/watch";
 import { createPluginWorkspace } from "../host/plugins/workspace";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
-import {
-  createTargetResolver,
-  loadDbTargets,
-  loadSshProfile,
-  type SshProfile,
-} from "../host/ssh/target";
-import { createTunnelAdapter } from "../host/ssh/tunnel";
+import { loadSshProfile, type SshProfile } from "../host/ssh/target";
 import { createContainerLogs } from "./container-logs";
 import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
-import { createResultActions } from "./results";
 import { openWindow, prepareDesktop } from "./window";
 
 async function loadTargetRegistry(directory: string): Promise<{
@@ -102,10 +85,6 @@ async function startDesktop() {
             ? (action.destination ?? action.source).targetId
             : (action.targetIds[0] ?? ""),
       };
-      if (action.kind === "sql") {
-        const text = classifiedSqlText(action.text);
-        return { ...details, ...(text && { text }) };
-      }
       if (action.kind !== "ssh") return details;
       const { command } = action;
       if (command.kind === "template") {
@@ -227,42 +206,6 @@ async function startDesktop() {
       randomUUID,
       (from, to) => !!controlledRoot(from.serverId) && !!controlledRoot(to.serverId),
     );
-  const dbTargets = profile
-    ? await loadDbTargets(profile).catch((error: unknown) => {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-          console.warn("Database destinations unavailable");
-        return [];
-      })
-    : [];
-  const connections =
-    profile &&
-    createConnections(
-      session,
-      createTunnelAdapter({
-        session,
-        targets: dbTargets,
-        resolveTarget: createTargetResolver({ profile, session, sshPath }),
-      }),
-    );
-  const connectDb =
-    connections &&
-    createDbLogin({
-      session,
-      targets: dbTargets,
-      drivers: { postgres, clickhouse, mysql, mariadb: mysql },
-      connections,
-    });
-  const results = createResults(session);
-  const sql =
-    connections &&
-    createSqlQueries({
-      ...execution,
-      catalog,
-      connections,
-      results,
-      settled: (scope, key, reply) => prompts.settleSql(scope, key, reply, results.reference),
-    });
-  const submitSql = connections && sql && createSqlSubmission(session, connections, sql);
   const invokeTool = files ? files.invoke : createToolInvoker(catalog, execute);
   const localCodex = process.env.SD_CODEX_LOCAL;
   const home = app.getPath("home");
@@ -275,10 +218,7 @@ async function startDesktop() {
         session,
         catalog,
         forms: prompts.forms,
-        invokeTool: (scope, call, options) =>
-          sql && isSqlTool(call.toolId)
-            ? sql.query(scope, call, options)
-            : invokeTool(scope, call, options),
+        invokeTool,
         ...(plugins && {
           run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
         }),
@@ -307,15 +247,12 @@ async function startDesktop() {
   let closed: Promise<void> | undefined;
   try {
     closed = attachSession(win, services.session, {
-      ...(connectDb && { connectDb }),
-      ...(submitSql && { submitSql }),
       agent,
       readContainerLog: containerLogs.read,
       approval: prompts,
       archives: createArchiveActions(win, app.getPath("userData"), (filter) =>
         audit.entries(filter),
       ),
-      results: createResultActions(session, results, prompts, agent),
       ...(comparisons && { comparisons }),
       ...(development && { development }),
       ...(drafts && { studio: drafts }),
@@ -326,11 +263,9 @@ async function startDesktop() {
           ...snapshot,
           chats: snapshot.chats.map((chat) => {
             const current = agent.snapshot(chat.id);
-            const databases = connections?.views(chat.id);
             return {
               ...chat,
               ...(current && { agent: current }),
-              ...(databases?.length && { databases }),
             };
           }),
           ...(reason

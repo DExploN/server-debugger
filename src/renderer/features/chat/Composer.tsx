@@ -1,36 +1,14 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { maxMessageLength } from "../../../contracts/agent";
-import type { ResultSummary } from "../../../contracts/results";
 import { ide } from "../../platform/ide";
 import { Icon } from "../../ui/Icon";
-import { Picker } from "../results/public";
 import { useChat, useChatStore, type ChatProps } from "./store";
 
 export function Composer({ chatId }: ChatProps) {
   const store = useChatStore();
-  const { chat, draft, ready, servers, shareStatus, turn } = useChat(chatId);
+  const { chat, draft, ready, servers, turn } = useChat(chatId);
   const [request, setRequest] = useState<"stop" | "resume">();
   const [error, setError] = useState<string>();
-  const [showResults, setShowResults] = useState(false);
-  const [results, setResults] = useState<ResultSummary[] | null>();
-  const [resultId, setResultId] = useState<string>();
-
-  useEffect(() => {
-    if (!showResults || !ready) return;
-    let current = true;
-    void ide.listResults(chatId).then(
-      (items) => {
-        if (current) setResults(items);
-      },
-      () => {
-        if (current) setResults(null);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [chatId, chat?.prompts, ready, showResults]);
-
   const unavailable = chat?.agent?.availability === "unavailable";
   const reconnect =
     !unavailable &&
@@ -41,7 +19,7 @@ export function Composer({ chatId }: ChatProps) {
     !ready ||
     unavailable ||
     !servers.length ||
-    Boolean(draft.pending || turn || reconnect || request || shareStatus === "pending");
+    Boolean(draft.pending || turn || reconnect || request);
 
   function send() {
     if (!draft.text.trim() || blocked) return;
@@ -103,11 +81,6 @@ export function Composer({ chatId }: ChatProps) {
         </button>
       )}
       {(error || draft.error) && <p role="alert">{error ?? draft.error}</p>}
-      {shareStatus === "pending" && <p role="status">Отправляется выборка…</p>}
-      {shareStatus === "sent" && <p role="status">Выборка отправлена.</p>}
-      {shareStatus === "unknown" && (
-        <p role="alert">Отправка не подтверждена. Проверьте историю исходного чата.</p>
-      )}
       <form
         className="composer"
         onSubmit={(event) => {
@@ -139,20 +112,6 @@ export function Composer({ chatId }: ChatProps) {
         />
         <div className="compose-actions">
           <button
-            type="button"
-            className="results"
-            title="Результаты чата"
-            disabled={!chat || !ready}
-            aria-expanded={showResults}
-            onClick={() => {
-              setShowResults(!showResults);
-              setResults(undefined);
-              setResultId(undefined);
-            }}
-          >
-            @result
-          </button>
-          <button
             type="submit"
             className="send"
             aria-label="Отправить"
@@ -163,44 +122,6 @@ export function Composer({ chatId }: ChatProps) {
           </button>
         </div>
       </form>
-      {showResults && (
-        <section aria-label="Результаты чата" className="result-list">
-          {results === null ? (
-            <p role="alert">Список результатов недоступен.</p>
-          ) : !results ? (
-            <p role="status">Загрузка результатов…</p>
-          ) : !results.length ? (
-            <p>Выполните SQL-запрос, чтобы сохранить результат в этом чате.</p>
-          ) : (
-            results.map(({ id, serverId, mode, sql }) => (
-              <button
-                type="button"
-                key={id}
-                aria-pressed={resultId === id}
-                onClick={() => setResultId(id)}
-              >
-                {serverId} ·{" "}
-                {mode === "agent"
-                  ? "Передано агенту"
-                  : mode === "private"
-                    ? "Только вам"
-                    : "Сохранено"}
-                <br />
-                {sql || "Текст SQL скрыт"}
-              </button>
-            ))
-          )}
-          {results?.some(({ id }) => id === resultId) && resultId && (
-            <Picker
-              key={resultId}
-              chatId={chatId}
-              id={resultId}
-              disabled={blocked || !chat?.serverIds.length}
-              shareCells={(previewId, note) => store.shareCells(chatId, previewId, note)}
-            />
-          )}
-        </section>
-      )}
     </>
   );
 }

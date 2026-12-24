@@ -28,15 +28,7 @@ async function openIncident(page: Page) {
   return page.evaluate(async (title) => {
     const chatId = await window.ide.openChat(title);
     await window.ide.setServers(chatId, ["prod", "stage"]);
-    const connection = await window.ide.connectDb({
-      chatId,
-      serverId: "prod",
-      engine: "postgres",
-      database: "shop-db",
-      username: "visual-fixture",
-      password: "visual-fixture",
-    });
-    return { chatId, connection };
+    return chatId;
   }, title);
 }
 
@@ -120,10 +112,14 @@ for (const viewport of viewports) {
     ]);
     await desktop.evaluate((_, ms) => desktopTest.setClock(ms), clock.valueOf());
     await reference.reload();
+    await reference.addStyleTag({
+      content:
+        '#messages .approval:has([data-action="review"]), [data-action="results"], [data-action="query"] { display: none }',
+    });
     await expect(reference.locator("#title")).toHaveText(title);
-    const { chatId, connection } = await openIncident(page);
+    const chatId = await openIncident(page);
     await desktop.evaluate(
-      (_, { chatId, at, question, diagnosis, log, connection }) => {
+      (_, { chatId, at, question, diagnosis, log }) => {
         desktopTest.showDiagnostics(
           [
             {
@@ -157,12 +153,9 @@ for (const viewport of viewports) {
             ],
           },
         );
-        desktopTest.sql().enableShareFixtures();
-        desktopTest.sql().start(chatId, connection, "design-locks", "postgres-locks");
       },
-      { chatId, at: clock.toISOString(), question, diagnosis, log, connection },
+      { chatId, at: clock.toISOString(), question, diagnosis, log },
     );
-    await expect(page.getByRole("region", { name: "Проверка блокировок" })).toBeVisible();
     await expect(page.locator("#title")).toHaveText(title);
 
     const narrow = viewport.width === 800;
@@ -196,7 +189,7 @@ for (const viewport of viewports) {
       compareGeometry(baseline, evidence),
       JSON.stringify([baseline.geometry, evidence.geometry]),
     ).toBeLessThanOrEqual(2);
-    for (const name of ["Серверы", "Консоль", "SQL-запрос", "@result", "Отправить"]) {
+    for (const name of ["Серверы", "Консоль", "Отправить"]) {
       const control = page.getByRole("button", { name, exact: true });
       await control.evaluate((element) =>
         element.scrollIntoView({ block: "center", inline: "nearest" }),
@@ -223,106 +216,8 @@ for (const viewport of viewports) {
       },
     );
 
-    for (const target of [reference, page]) {
-      await target.getByRole("button", { name: "Проверить запрос", exact: true }).click();
-    }
     const modal = page.getByRole("dialog");
     const mockModal = reference.getByRole("dialog");
-    await expect(modal.getByLabel("SQL-запрос", { exact: true })).toHaveValue(
-      await reference.locator("#sql").inputValue(),
-    );
-    for (const [dialog, sql] of [
-      [mockModal, reference.locator("#sql")],
-      [modal, modal.getByRole("textbox", { name: "SQL-запрос" })],
-    ] as const) {
-      await centered(
-        dialog.getByRole("button", { name: "Выполнить", exact: true }),
-        dialog.getByRole("button", { name: "Выполнить", exact: true }),
-      );
-      await expect(sql).toBeInViewport({ ratio: 1 });
-    }
-    await capturePair("sql-review", viewport, reference, page, info, ["dialog", "dialog"], {
-      editor: { selectors: ["#sql", '.sql-form [aria-label="SQL-запрос"]'], anchor: "size" },
-      primary: { selectors: ["#review .primary", ".sql-form .primary-action"], anchor: "size" },
-    });
-    for (const dialog of [mockModal, modal]) {
-      await expect(dialog.getByRole("radio", { name: /Показать только мне/ })).toBeChecked();
-      await dialog.getByRole("button", { name: "Выполнить", exact: true }).click();
-    }
-    const picker = page.getByRole("region", { name: "Выбор ячеек" });
-    await expect(picker.locator("tbody > tr")).toHaveCount(6);
-    await expect(mockModal.locator("tbody > tr")).toHaveCount(6);
-    await expect(page.getByRole("textbox", { name: "Сообщение" })).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(page.getByRole("button", { name: "@result", exact: true })).toBeFocused();
-    await mockModal.getByRole("checkbox", { name: "Строка 4271" }).check();
-    await picker.getByRole("checkbox", { name: "Строка 1", exact: true }).check();
-    for (const area of [mockModal, picker]) {
-      await centered(
-        area.locator("table"),
-        area.locator("tbody tr").first(),
-        area.getByRole("button", { name: /Предпросмотр/ }),
-      );
-    }
-    await expect(picker.locator("td")).toHaveText(await mockModal.locator("td").allTextContents());
-    await capturePair(
-      "cells",
-      viewport,
-      reference,
-      page,
-      info,
-      [".table", ".result-table"],
-      {
-        rows: { selectors: ["#data tbody", "[data-result-id] tbody"], anchor: "height" },
-        search: {
-          selectors: ["#filter", "[data-result-id] input[type=search]"],
-          anchor: "height",
-          style: false,
-        },
-      },
-      "style",
-    );
-    for (const area of [mockModal, picker]) {
-      const last = area.locator("tbody tr").last();
-      await centered(last, last, area.getByRole("button", { name: /Предпросмотр/ }));
-    }
-    if (narrow) {
-      await capturePair(
-        "cells-tail",
-        viewport,
-        reference,
-        page,
-        info,
-        [".table", ".result-table"],
-        {
-          lastRow: {
-            selectors: ["#data tbody tr:last-child", "[data-result-id] tbody tr:last-child"],
-            anchor: "height",
-          },
-        },
-        "style",
-      );
-    }
-    await mockModal.getByRole("button", { name: /Предпросмотр/ }).click();
-    await picker.getByRole("button", { name: "Предпросмотр" }).click();
-    for (const dialog of [mockModal, modal]) {
-      const send = dialog.getByRole("button", { name: "Отправить в чат" });
-      await centered(dialog.locator("table"), dialog.locator("table"), send);
-    }
-    await capturePair("preview", viewport, reference, page, info, ["dialog", "dialog"], {
-      table: { selectors: ["dialog table", "dialog table"], anchor: "size" },
-      primary: {
-        selectors: ["#share", ".result-preview-actions .primary-action"],
-        anchor: "height",
-      },
-      note: { selectors: ["#note", "dialog .result-note textarea"], anchor: "size" },
-    });
-    await expect(modal.locator("tbody td")).toHaveText(
-      await mockModal.locator("tbody td").allTextContents(),
-    );
-    await modal.getByRole("button", { name: "Изменить выбор" }).click();
-    await mockModal.getByRole("button", { name: "Закрыть", exact: true }).click();
-
     for (const target of [reference, page]) {
       await target.getByRole("button", { name: "Консоль", exact: true }).click();
     }

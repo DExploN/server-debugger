@@ -38,54 +38,6 @@ function sameResource(left: Resource, right: Resource): boolean {
   );
 }
 
-function sqlClient(executable: string, subcommand?: unknown): boolean {
-  const name = executable.split("/").pop();
-  return (
-    name === "psql" ||
-    name === "mysql" ||
-    name === "mariadb" ||
-    name === "sqlite3" ||
-    name === "clickhouse-client" ||
-    (name === "clickhouse" && subcommand === "client")
-  );
-}
-
-function invokesSqlClient(text: string): boolean {
-  // Identify literal program positions without treating quoted separators as new commands.
-  const tokens = text.matchAll(
-    /([;&|()`\n])|(\d*[<>]+&?)|((?:[^\s;&|()<>`'"\\]+|'[^']*'|"[^"]*"|\\.)+)/g,
-  );
-  let executable: string | undefined;
-  let hasArguments = false;
-  let redirectTarget = false;
-  for (const [token, boundary, redirect] of tokens) {
-    if (boundary) {
-      executable = undefined;
-      hasArguments = false;
-      redirectTarget = false;
-      continue;
-    }
-    if (redirect) {
-      redirectTarget = true;
-      continue;
-    }
-    if (redirectTarget) {
-      redirectTarget = false;
-      continue;
-    }
-    const word = token.replace(/['"\\]/g, "");
-    if (executable === undefined) {
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
-      executable = word;
-      if (sqlClient(executable)) return true;
-    } else if (!hasArguments) {
-      if (sqlClient(executable, word)) return true;
-      hasArguments = true;
-    }
-  }
-  return false;
-}
-
 function hasKnownTextDenial(text: string, targetIds: readonly string[], facts: Facts): boolean {
   // Recognize explicit Docker stages, including quoted IDs and ID:path operands.
   for (const stage of text.split(/[|;&\n]+/)) {
@@ -206,15 +158,14 @@ function assessSsh(
   }
   if (command.kind === "text") {
     const text = command.text.trim();
-    if (!text || invokesSqlClient(text) || hasKnownTextDenial(text, action.targetIds, facts)) {
+    if (!text || hasKnownTextDenial(text, action.targetIds, facts)) {
       return "deny";
     }
     return stricter(verdict, "warnOnce");
   }
 
   const { template, parameters } = command;
-  if (!absolutePath(template.executable) || sqlClient(template.executable, template.args[0]))
-    return "deny";
+  if (!absolutePath(template.executable)) return "deny";
 
   if (template.utilityId === nginxLogsId || template.utilityId === containerRestartId) {
     const operation = containerOperation(action, effect);

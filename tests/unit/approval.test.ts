@@ -249,7 +249,7 @@ test("rechecks raw edits and rejects an edit denied by the policy", async () => 
   expect(await malformed).toMatchObject({ kind: "deny" });
 
   const denied = approval.propose(plan("hostname"));
-  approval.decide((await nextPrompt()).id, { kind: "edit", input: "psql" });
+  approval.decide((await nextPrompt()).id, { kind: "edit", input: "cat /closed/private" });
   expect(await denied).toMatchObject({ kind: "deny" });
   expect(prompts).toHaveLength(2);
   expect(actualTexts).toEqual([]);

@@ -31,14 +31,12 @@ export async function desktopStudio(directory: string, session: Session) {
     },
   });
   const sshSources: (string | undefined)[] = [];
-  const sqlDrafts: string[] = [];
   const studio = {
     ...workspace,
     async editPlugin(...args: Parameters<typeof workspace.editPlugin>) {
       const draft = await workspace.editPlugin(...args);
       const origin = args[0].resolution?.plan.action.kind;
       if (origin === "ssh") sshSources.push(draft.source ?? undefined);
-      if (origin === "sql") sqlDrafts.push(draft.purpose);
       return draft;
     },
   };
@@ -77,7 +75,6 @@ export async function desktopStudio(directory: string, session: Session) {
     studio,
     development,
     sshSources,
-    sqlDrafts,
     controls: {
       requests: () => requests,
       search(chatId: string, term: string) {

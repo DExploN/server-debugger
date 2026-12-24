@@ -165,15 +165,6 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
       if (hasFields(data, "op", "diffId") && ref(data.diffId))
         return { op: data.op, diffId: data.diffId };
       return;
-    case "query":
-      if (
-        hasFields(data, "op", "connectionId", "sql") &&
-        typeof data.connectionId === "string" &&
-        /^db:[1-9][0-9]{0,15}$/.test(data.connectionId) &&
-        text(data.sql, 65536)
-      )
-        return { op: data.op, connectionId: data.connectionId, sql: data.sql };
-      return;
     case "runPipeline":
       if (hasFields(data, "op", "args")) return { op: data.op, args: data.args };
       return;

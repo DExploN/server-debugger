@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { databaseBarrier, prepareReader, reachable, runPostgresLocks } from "./db.mjs";
 import { observeSessionWrites } from "./observe.mjs";
 import { seed } from "./seed.mjs";
-import { writeFile } from "./ssh.mjs";
+import { reachable, writeFile } from "./ssh.mjs";
 
 const stages = ["server-1", "server-2"];
 const path = "/home/tester/work";
@@ -18,34 +17,25 @@ const controls = [
   "prepare",
   "finish",
 ];
-const postgres = ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-h", "/tmp", "-d", "shop"];
 const config = "/etc/nginx/nginx.conf";
 
 export async function sessionIsolation({ exec }) {
-  const file = await exec("server-1", ["cat", `${path}/acceptance`]);
-  const row = await exec("postgres", [...postgres, "-c", "SELECT marker FROM acceptance_run"]);
-  return [file.trim(), row.trim()];
+  return Promise.all(
+    stages.map(async (service) => (await exec(service, ["cat", `${path}/acceptance`])).trim()),
+  );
 }
 
-export async function runSessionCases(run, scenario, test, signal) {
-  if (scenario === "reopen") return reopen(run, test, signal);
+export async function runSessionCases(run, scenario, test) {
+  if (scenario === "reopen") return reopen(run, test);
   const marker = `sd-${randomUUID()}`;
   await writeFile(run, "server-1", `${path}/acceptance`, `${marker}\n`);
-  const password = await prepareReader(run);
+  await writeFile(run, "server-2", `${path}/acceptance`, `${marker}\n`);
   await writeFile(
     run,
     "server-1",
     "/home/tester/fixtures/session-stderr",
-    `postgresql://reader:${password}@postgres/shop\n`,
+    `${marker}-private-stderr\n`,
   );
-  await run.exec("postgres", postgres, {
-    input: `CREATE TABLE acceptance_run (marker text);
-      INSERT INTO acceptance_run VALUES ('${marker}');
-      CREATE TABLE acceptance_cells (left_cell text, right_cell text);
-      INSERT INTO acceptance_cells VALUES
-        ('${marker}-left1','${marker}-right1'), ('${marker}-left2','${marker}-right2');
-      GRANT SELECT ON acceptance_run, acceptance_cells TO reader;`,
-  });
   assert.deepEqual(await sessionIsolation(run), [marker, marker]);
 
   for (const name of controls) {
@@ -69,14 +59,13 @@ export async function runSessionCases(run, scenario, test, signal) {
     );
   }
 
-  const privateCells = ["left1", "right1", "left2", "right2"].map((name) => `${marker}-${name}`);
-  const running = test([`SD_SESSION_MARKER=${marker}`], { password, privateCells });
+  const running = test([`SD_SESSION_MARKER=${marker}`], [`${marker}-private-stderr`]);
   const exited = running.then(() => {
     throw new Error("Missing session checkpoint");
   });
   const observed = (async () => {
     const phase = async (name, check) => {
-      await Promise.race([databaseBarrier(run, scenario, name, check), exited]);
+      await Promise.race([sessionBarrier(run, scenario, name, check), exited]);
     };
     await phase("after-edit", () => verify(["edit"]));
     await phase("await-start", async () => {
@@ -120,54 +109,27 @@ export async function runSessionCases(run, scenario, test, signal) {
     chronology: [
       [1, "SSH"],
       [2, "SFTP"],
-      [3, "SQL"],
+      [3, "SSH"],
     ],
   });
-  const log = await run.exec("postgres", ["cat", "/tmp/sd-postgres.log"]);
-  assert.equal(log.includes(password), false, "PostgreSQL log disclosed login data");
-  assert.equal((log.match(/password authentication failed for user "reader"/g) ?? []).length, 1);
-  assert.deepEqual(
-    Array.from(
-      log.matchAll(
-        /^reader\|shop\|server-debugger\|LOG: +(?:statement|execute [^ ]+): (SELECT [^\n]*)/gm,
-      ),
-      ([, sql]) => sql,
-    ),
-    [
-      "SELECT left_cell, right_cell FROM acceptance_cells ORDER BY left_cell",
-      "SELECT left_cell, right_cell FROM acceptance_cells ORDER BY left_cell",
-      "SELECT marker FROM acceptance_run",
-      "SELECT marker FROM acceptance_run",
-      "SELECT left_cell, right_cell FROM acceptance_cells ORDER BY left_cell",
-    ],
-  );
   return {
     marker,
     probe: () =>
-      test([`SD_SESSION_MARKER=${marker}`, "SD_SESSION_PROBE=1"], { password, privateCells }),
+      test([`SD_SESSION_MARKER=${marker}`, "SD_SESSION_PROBE=1"], [`${marker}-private-stderr`]),
   };
 }
 
-async function reopen(run, test, signal) {
+async function reopen(run, test) {
   const initial = await Promise.all(stages.map((service) => run.exec(service, ["cat", config])));
   const entries = await run.exec("server-1", ["grep", " 502 ", "/var/log/nginx/access.log"]);
   await writeFile(run, "test-runner", "/output/reopen-502", entries);
-  await runPostgresLocks(
-    run,
-    ({ waiter, blocker }, password, lockPrefix) =>
-      test(
-        [`SD_DB_WAITER=${waiter}`, `SD_DB_BLOCKER=${blocker}`, `SD_DB_LOCK_PREFIX=${lockPrefix}`],
-        { password, lockPrefix },
-      ),
-    signal,
-  );
   const running = test([]);
   const exited = running.then(() => {
     throw new Error("Missing reopen checkpoint");
   });
   const observed = (async () => {
     const phase = async (name, check) => {
-      await Promise.race([databaseBarrier(run, "reopen", name, check), exited]);
+      await Promise.race([sessionBarrier(run, "reopen", name, check), exited]);
     };
     const configs = () => Promise.all(stages.map((service) => run.exec(service, ["cat", config])));
     await phase("cancelled", async () => assert.deepEqual(await configs(), initial));
@@ -184,4 +146,22 @@ async function reopen(run, test, signal) {
   })();
   const results = await Promise.allSettled([running, observed]);
   for (const result of results) if (result.status === "rejected") throw result.reason;
+}
+
+async function sessionBarrier(run, name, phase, observe) {
+  const marker = `/output/session-${name}-${phase}`;
+  await run.exec("test-runner", [
+    "timeout",
+    "12",
+    "sh",
+    "-ec",
+    'until test -f "$1.ready"; do sleep 0.05; done',
+    "sh",
+    marker,
+  ]);
+  try {
+    await observe();
+  } finally {
+    await run.exec("test-runner", ["touch", `${marker}.go`]);
+  }
 }

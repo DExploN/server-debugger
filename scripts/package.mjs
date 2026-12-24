@@ -63,13 +63,7 @@ try {
   for (const { target, directory, names, externals } of targets) {
     const to = join(dist, target);
     for (const external of externals) {
-      // mysql2 catches the optional SQL debug highlighter and prints plain SQL without it.
-      assert(
-        external === "electron" ||
-          (target === "main" && external === "cardinal") ||
-          isBuiltin(external),
-        `Unpackaged import: ${external}`,
-      );
+      assert(external === "electron" || isBuiltin(external), `Unpackaged import: ${external}`);
     }
     mkdirSync(to, { recursive: true });
     for (const name of names) {

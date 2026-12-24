@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
+import hostnameManifest from "../../plugins/hostname/plugin.json";
+import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
 import { createCatalog } from "../../src/application/plugins/catalog";
@@ -412,3 +414,51 @@ for (const { streams, output } of [
     }
   });
 }
+
+test("legacy SQL manifests and agent calls cannot enter the execution catalog", async () => {
+  const catalog = createCatalog(parseManifest);
+  const legacySql = {
+    ...hostnameManifest,
+    id: "sql-exec",
+    capabilities: ["sql"],
+    templates: [],
+  };
+  const legacyLocks = {
+    ...legacySql,
+    id: "postgres-locks",
+    proposalSql: "SELECT 42",
+  };
+  for (const manifest of [
+    legacySql,
+    legacyLocks,
+    { ...hostnameManifest, id: legacySql.id },
+    { ...hostnameManifest, id: legacyLocks.id },
+    { ...hostnameManifest, capabilities: ["sql"], entry: "index.ts", files: {} },
+  ]) {
+    expect(catalog.register(manifest)).toMatchObject({ code: "INVALID" });
+  }
+  const session = createSession(targets);
+  const scope = session.scope(session.openChat("Legacy operation"));
+  const invokeTool = vi.fn();
+  const binding = { profileId: "fixture", scope, threadId: "thread", turnId: "turn" };
+  for (const toolId of [legacySql.id, legacyLocks.id]) {
+    expect(catalog.search(scope, toolId)).toEqual([]);
+    const reply = await handleToolCall(
+      { ...catalog, invokeTool },
+      binding,
+      toolId,
+      {
+        tool: "execute_tool",
+        toolId,
+        revision: "1",
+        args: { connectionId: "db:1", sql: "SELECT 42" },
+      },
+      { current: () => true, subscribe: () => () => {} },
+    );
+    expect(reply).toMatchObject({
+      success: false,
+      contentItems: [{ text: JSON.stringify({ code: "UNAVAILABLE" }) }],
+    });
+  }
+  expect(invokeTool).not.toHaveBeenCalled();
+});

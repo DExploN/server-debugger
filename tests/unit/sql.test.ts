@@ -1,6 +1,4 @@
 import { expect, test, vi } from "vitest";
-import { evaluate } from "../../src/domain/policy";
-import type { Plan } from "../../src/domain/action";
 import { gate } from "../fixtures/gate";
 import { destination, sqlFixture } from "../fixtures/sql";
 
@@ -132,56 +130,6 @@ test("no SQL before fresh decision", async () => {
   expect(await f.audit.entries({})).toMatchObject([
     { type: "SQL", dbms: "postgres", database: "shop", text: "SELECT 43", mode: "save" },
   ]);
-});
-
-test("known database clients do not run as SSH or pipeline commands", async () => {
-  const f = await sqlFixture(() => ({ execute: async () => ({ columns: [], rows: [] }) }));
-  const targetIds = [destination.serverId];
-  const facts = {
-    targetIds: new Set(targetIds),
-    grants: { serverIds: new Set(targetIds), containerDecisions: new Map() },
-    resourceAccess: () => "allow" as const,
-    isTemplateAllowed: () => true,
-  };
-  const base = {
-    scope: f.owner,
-    callId: "call",
-    utilityVersion: "1",
-    effect: "write",
-    delivery: "private",
-  } as const;
-  for (const text of [
-    "psql",
-    "echo x | /usr/bin/psql -c 'SELECT 42'",
-    "/usr/bin/mysql<input.sql",
-    "echo x | /usr/bin/clickhouse client",
-  ]) {
-    const plan: Plan = {
-      ...base,
-      action: { kind: "ssh", targetIds, resources: [], command: { kind: "text", text } },
-    };
-    expect(evaluate(plan, facts)).toBe("deny");
-  }
-  for (const text of ["/usr/bin/systemctl status mysql", "echo mysql", "echo 'test | mysql'"]) {
-    const plan: Plan = {
-      ...base,
-      action: { kind: "ssh", targetIds, resources: [], command: { kind: "text", text } },
-    };
-    expect(evaluate(plan, facts)).toBe("warnOnce");
-  }
-  const resources = [
-    { kind: "database", targetId: destination.serverId, connectionId: "db:1" },
-  ] as const;
-  const sql = {
-    kind: "sql",
-    targetIds,
-    resources,
-    connectionId: "db:1",
-    text: "SELECT 42",
-  } as const;
-  expect(
-    evaluate({ ...base, action: { kind: "chain", targetIds, resources, steps: [sql] } }, facts),
-  ).toBe("deny");
 });
 
 test("the byte limit on direct delivery is independent of driver and storage limits", async () => {
@@ -405,11 +353,7 @@ test.each(["remove", "update", "after-allow"] as const)(
         await barrier.entered;
       }
       if (change === "update") {
-        await f.catalog.refresh(
-          tool.id,
-          () => Promise.resolve({ raw: { ...manifest, description: "Updated SQL tool" } }),
-          () => Promise.resolve(true),
-        );
+        f.catalog.refresh({ ...manifest, description: "Updated SQL tool" });
       } else f.catalog.remove(tool.id);
       expect(f.approval.pendingCount()).toBe(0);
       expect(() => f.approval.decide(prompt.id, { kind: "allow" })).toThrow();

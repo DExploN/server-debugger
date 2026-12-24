@@ -10,10 +10,13 @@ import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { findLockPair } from "../environment/db/locks.mjs";
 
 const source = new URL("../../src/", import.meta.url).href;
+const sqlFixture = new URL("../fixtures/sql-catalog.ts", import.meta.url).href;
 const hook = registerHooks({
   resolve(specifier, context, nextResolve) {
     return nextResolve(
-      (context.parentURL === import.meta.url || context.parentURL?.startsWith(source)) &&
+      (context.parentURL === import.meta.url ||
+        context.parentURL?.startsWith(source) ||
+        context.parentURL === sqlFixture) &&
         /^\.\.?\//.test(specifier) &&
         !/\.[a-z]+$/i.test(specifier)
         ? `${specifier}.ts`
@@ -25,31 +28,25 @@ const hook = registerHooks({
 const [
   { createApproval },
   { createConnections },
-  { createSqlQueries },
-  { createCatalog, postgresLocksId },
-  { createToolInvoker },
+  { createSqlQueries, postgresLocksId },
+  { sqlCatalog },
   { createResults },
   { createSession },
-  { parseManifest },
   { openAudit },
   { createDbLogin },
   { postgres },
-  { readPluginManifest },
   { createTargetResolver },
   { createTunnelAdapter },
 ] = await Promise.all([
   import("../../src/application/approval"),
   import("../../src/application/db/connections"),
   import("../../src/application/db/query"),
-  import("../../src/application/plugins/catalog"),
-  import("../../src/application/plugins/invoke"),
+  import("../fixtures/sql-catalog"),
   import("../../src/application/results"),
   import("../../src/application/session"),
-  import("../../src/contracts/plugin"),
   import("../../src/host/audit/jsonl"),
   import("../../src/host/db/credentials"),
   import("../../src/host/db/postgres"),
-  import("../../src/host/plugins/read"),
   import("../../src/host/ssh/target"),
   import("../../src/host/ssh/tunnel"),
 ]).finally(() => hook.deregister());
@@ -142,11 +139,7 @@ await test(
        pg_blocking_pids(pid) AS blocked_by
 FROM pg_stat_activity
 WHERE wait_event_type = 'Lock';`;
-    const catalog = createCatalog(parseManifest);
-    assert.equal(
-      catalog.register(await readPluginManifest(process.cwd(), postgresLocksId)).code,
-      "OK",
-    );
+    const catalog = sqlCatalog(postgresLocksId);
     const tool = catalog.describe(scope, postgresLocksId);
     assert.ok(tool);
     let nextPrompt = Promise.withResolvers<ApprovalPrompt>();
@@ -189,11 +182,8 @@ WHERE wait_event_type = 'Lock';`;
       authorizeReplay: (scope, key) =>
         key.sessionId === scope.sessionId && key.chatId === scope.chatId,
     });
-    const invokeTool = createToolInvoker(catalog, async () => assert.fail("Unexpected SSH tool"), {
-      query: (...args) => queries.query(...args),
-    });
     const invoke = (callId: string, args: unknown = { connectionId }) =>
-      invokeTool(scope, {
+      queries.query(scope, {
         toolId: tool.id,
         revision: tool.revision,
         args,

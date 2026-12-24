@@ -2,20 +2,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished, vi } from "vitest";
-import manifest from "../../plugins/sql-exec/plugin.json";
 import { createApproval } from "../../src/application/approval";
 import { createConnections } from "../../src/application/db/connections";
 import { createSqlQueries } from "../../src/application/db/query";
-import { createCatalog } from "../../src/application/plugins/catalog";
-import { createToolInvoker } from "../../src/application/plugins/invoke";
 import { createResults } from "../../src/application/results";
 import { createSession, type Scope } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
-import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { createDbLogin } from "../../src/host/db/credentials";
 import type { DriverFactory } from "../../src/host/db/credentials";
+import { sqlCatalog } from "./sql-catalog";
 import { prod, targets } from "./session";
 
 export const destination = {
@@ -71,9 +68,9 @@ export async function sqlFixture(
     password,
   } as const;
 
-  const catalog = createCatalog(parseManifest);
-  if (catalog.register(manifest).code !== "OK") throw new Error("SQL manifest unavailable");
-  const revision = catalog.describe(owner, manifest.id)?.revision ?? "";
+  const catalog = sqlCatalog();
+  const toolId = "sql-exec";
+  const revision = catalog.describe(owner, toolId)?.revision ?? "";
   const prompts: ApprovalPrompt[] = [];
   const approval = createApproval({
     current: (scope) => session.current(scope),
@@ -118,13 +115,6 @@ export async function sqlFixture(
     maxPending: 8,
     ...(settled && { settled }),
   });
-  const invoke = createToolInvoker(
-    catalog,
-    async () => {
-      throw new Error("Unexpected SSH dispatch");
-    },
-    { query: (...args) => queries.query(...args) },
-  );
   function key(scope: Scope, callId: string) {
     return {
       profileId: "fixture",
@@ -136,7 +126,7 @@ export async function sqlFixture(
     };
   }
   function plugin(scope: Scope, callId: string, args: unknown) {
-    return invoke(scope, { toolId: manifest.id, revision, key: key(scope, callId), args });
+    return queries.query(scope, { toolId, revision, key: key(scope, callId), args });
   }
   const prompt = (index: number) => vi.waitUntil(() => prompts[index]);
   return {

@@ -12,9 +12,7 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "sql"
-  ],
+  "capabilities": ["sql"],
   "templates": [],
   "result": {
     "type": "json",

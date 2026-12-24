@@ -1,10 +1,5 @@
-import { EventEmitter } from "node:events";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { DbExecutionFailure } from "../../src/application/db/driver";
-import { sessionChannels } from "../../src/contracts/session";
-import { registerIpc } from "../../src/main/ipc";
-import { gate } from "../fixtures/gate";
 import { leakSites } from "../fixtures/leaks";
 import {
   destination,
@@ -14,108 +9,6 @@ import {
   sqlFixture,
   username,
 } from "../fixtures/sql";
-
-const handlers = vi.hoisted(
-  () => new Map<string, (event: IpcMainInvokeEvent, value: unknown) => unknown>(),
-);
-vi.mock("electron", () => ({
-  ipcMain: {
-    handle: (channel: string, fn: (event: IpcMainInvokeEvent, value: unknown) => unknown) =>
-      handlers.set(channel, fn),
-    removeHandler: (channel: string) => handlers.delete(channel),
-  },
-}));
-
-test("login reaches the bound adapter only after frame and destination checks", async () => {
-  const opening = gate();
-  const factory = vi.fn<import("../../src/host/db/credentials").DriverFactory>(() => ({
-    execute: async () => ({ columns: [], rows: [] }),
-  }));
-  const f = await sqlFixture(factory, () => opening.wait());
-  const url = "app://ide/index.html";
-  const mainFrame = { url, parent: null, detached: false, isDestroyed: () => false };
-  const webContents = Object.assign(new EventEmitter(), {
-    mainFrame,
-    isDestroyed: () => false,
-    getURL: () => url,
-  });
-  const dispose = registerIpc({
-    webContents: webContents as unknown as WebContents,
-    actions: f.session,
-    readSession: () => f.session.snapshot(),
-    onSessionChange: (callback) => f.session.onChange(callback),
-    connectDb: f.connectDb,
-  });
-  onTestFinished(dispose);
-  const invoke = (channel: string, data: object, senderFrame: unknown = mainFrame) =>
-    handlers.get(channel)?.({ sender: webContents, senderFrame } as unknown as IpcMainInvokeEvent, {
-      version: 1,
-      ...data,
-    });
-  const offer = invoke(sessionChannels.bind, { attemptId: "attempt" }) as { pageToken: string };
-  const { pageToken } = offer;
-  expect(invoke(sessionChannels.confirm, { attemptId: "attempt", pageToken })).toEqual({
-    ok: true,
-  });
-  const denied = { ok: false, code: "DENIED" };
-  const login = (value: unknown) => invoke(sessionChannels.connectDb, { pageToken, login: value });
-  expect(
-    await invoke(
-      sessionChannels.connectDb,
-      { pageToken, login: f.login },
-      { ...mainFrame, parent: mainFrame },
-    ),
-  ).toEqual(denied);
-  for (const bad of [
-    { ...f.login, port: 5432 },
-    { ...f.login, service: "other" },
-    { ...f.login, database: "other" },
-    { ...f.login, engine: "mysql" },
-    { ...f.login, serverId: "unknown" },
-    { ...f.login, chatId: "unknown" },
-  ])
-    expect(await login(bad)).toEqual(denied);
-  expect(f.openTunnel).not.toHaveBeenCalled();
-  const pending = login(f.login);
-  await opening.entered;
-  expect(f.openTunnel).toHaveBeenCalledTimes(1);
-  webContents.emit("render-process-gone");
-  opening.release();
-  expect(await pending).toEqual(denied);
-  expect(f.close).toHaveBeenCalledTimes(1);
-  expect(factory).not.toHaveBeenCalled();
-
-  webContents.emit("did-frame-navigate", {}, url, 200, "OK", true);
-  const next = invoke(sessionChannels.bind, { attemptId: "next" }) as { pageToken: string };
-  expect(invoke(sessionChannels.confirm, { attemptId: "next", pageToken: next.pageToken })).toEqual(
-    { ok: true },
-  );
-  const submitLogin = () =>
-    invoke(sessionChannels.connectDb, { pageToken: next.pageToken, login: f.login });
-  factory.mockImplementationOnce(() => {
-    throw Object.assign(new Error(password), { code: "AUTH" });
-  });
-  const failed = await submitLogin();
-  expect(leakSites({ failed }, [username, password])).toEqual([]);
-  expect(failed).toEqual({ ok: false, code: "AUTH" });
-  expect(f.close).toHaveBeenCalledTimes(2);
-
-  const linked = await submitLogin();
-  expect(factory).toHaveBeenCalledTimes(2);
-  expect(
-    leakSites(
-      { adapterConnection: factory.mock.lastCall?.[0], adapterLogin: factory.mock.lastCall?.[1] },
-      [username, password],
-    ),
-  ).toEqual(["adapterLogin"]);
-  expect(
-    leakSites({ linked, session: f.session.snapshot(), tunnelArgs: f.openTunnel.mock.calls }, [
-      username,
-      password,
-    ]),
-  ).toEqual([]);
-  expect(linked).toEqual({ ok: true, value: "db:3" });
-});
 
 test("driver results and failures preserve disclosure modes and expose only fixed error codes", async () => {
   const codes = ["AUTH", "DB_UNREACHABLE", "PERMISSION", "QUERY"] as const;

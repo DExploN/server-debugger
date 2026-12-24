@@ -4,7 +4,6 @@ export type SdkCapability =
   | "ssh"
   | "ssh-proposal"
   | "files"
-  | "sql"
   | "pipeline"
   | "form"
   | "editor"
@@ -49,7 +48,6 @@ export type SdkMessage =
   | { op: "readFile"; target: string; path: string }
   | { op: "compare"; from: File; to: File }
   | { op: "writeFile"; diffId: string }
-  | { op: "query"; connectionId: string; sql: string }
   | { op: "runPipeline"; args: unknown }
   | { op: "form" | "editor"; schema: FormSpec }
   | { op: "table" | "read" | "save"; resultId: string }

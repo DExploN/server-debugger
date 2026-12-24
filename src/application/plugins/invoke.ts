@@ -26,7 +26,7 @@ import type {
   ToolInvocationOptions,
 } from "../ports";
 import type { Scope, Target } from "../session";
-import { catId, compareId, isSqlTool, sshCommandId } from "./catalog";
+import { catId, compareId, sshCommandId } from "./catalog";
 import type { CompiledBundle, createCatalog } from "./catalog";
 import type { Lease } from "./refresh";
 
@@ -177,9 +177,7 @@ export function createToolInvoker(
   execute: (scope: Scope, request: ActionRequest) => Promise<ActionReply>,
   {
     compare,
-    query,
   }: {
-    query?: (scope: Scope, call: ToolCall, options?: ToolInvocationOptions) => Promise<ActionReply>;
     compare?: (
       scope: Scope,
       pair: readonly [FileRef, FileRef],
@@ -196,9 +194,6 @@ export function createToolInvoker(
     const { guard: parent, pluginRecipient } = options;
     if (parent && !parent.current()) return { status: "denied", code: "DENIED" };
     const { toolId, revision } = call;
-    if (isSqlTool(toolId)) {
-      return query ? query(scope, call, options) : { status: "denied", code: "UNAVAILABLE" };
-    }
     const guard =
       toolId === pipelineId ? parent : (catalog.actionGuard?.(toolId, revision, parent) ?? parent);
     const checkedGuard = (

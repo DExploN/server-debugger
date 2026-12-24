@@ -95,7 +95,6 @@ export const integrationCases = {
     "audit failures and damaged import cannot trigger a retry",
   ]),
   reopen: [
-    ...locks,
     ...repeated("reopen", ["reopen preserves the copied configuration until independent reset"]),
   ],
 };
