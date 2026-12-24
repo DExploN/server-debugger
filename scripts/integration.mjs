@@ -8,7 +8,7 @@ import { checkEngine, createEngineController, readEngine } from "../tests/enviro
 import { createRuntime, images } from "../tests/environment/runtime.mjs";
 import { sftpCases } from "../tests/environment/sftp.mjs";
 import { scenarios } from "../tests/environment/scenarios.mjs";
-import { validateTopology } from "../tests/environment/topology.mjs";
+import { topology, validateTopology } from "../tests/environment/topology.mjs";
 
 function reportFor(selected) {
   return {
@@ -16,6 +16,7 @@ function reportFor(selected) {
     stage: "preflight",
     selected,
     completed: [],
+    scenarios: [],
     error: null,
     cleanup: { error: null, remaining: [] },
     exitCode: 1,
@@ -43,27 +44,29 @@ export function createRun({
       signal?.throwIfAborted();
       if (
         !Array.isArray(selection) ||
-        selection.length !== 1 ||
-        !Object.hasOwn(scenarios, selection[0])
+        !selection.length ||
+        new Set(selection).size !== selection.length ||
+        Array.from(selection).some((name) => !Object.hasOwn(scenarios, name))
       ) {
         report.error = "SERVICES";
         return report;
       }
 
-      await checkEngine(engine, controller, images);
+      await checkEngine(
+        engine,
+        controller,
+        topology(selection).services.includes("server-1") ? images : images.slice(0, 1),
+      );
       signal?.throwIfAborted();
       const directory = mkdtempSync("/tmp/server-debugger-run-");
       scope = { runId: report.runId, directory, composeFile: join(directory, "compose.json") };
-      if (verificationId || expectedCases) {
-        scope.testCases = [];
-        report.verificationId = verificationId;
-        report.testCases = scope.testCases;
-      }
+      if (verificationId) report.verificationId = verificationId;
       report.stage = "config";
       scope.config = resolveCompose
         ? await resolveCompose(selection, scope.runId)
         : await controller.prepare(scope, selection);
       scope.exec = controller.exec?.bind(controller, scope);
+      scope.observe = controller.observe?.bind(controller, scope);
       const workspace = resolveCompose ? root : join(directory, "workspace");
       validateTopology(scope.config, selection, workspace);
       const config = JSON.stringify(scope.config);
@@ -89,40 +92,55 @@ export function createRun({
       report.stage = "ready";
       await controller.waitReady(scope, selection);
       signal?.throwIfAborted();
-      report.stage = "initial";
-      await controller.verifyInitial(scope, selection);
-      signal?.throwIfAborted();
-      report.stage = "test";
-      const completed = await controller.runTests(scope, selection);
-      signal?.throwIfAborted();
-      if (!Array.isArray(completed) || completed.length !== 1 || completed[0] !== selection[0]) {
-        throw Object.assign(new Error("Selected test did not complete"), { code: "TEST" });
-      }
-      if (expectedCases) {
-        const observed = scope.testCases.map((entry) => ({
-          id: JSON.stringify(entry),
-          status: "pass",
-        }));
-        const result = coverage(
-          expectedCases.map((entry) => JSON.stringify(entry)),
-          observed,
-        );
-        if (!result.valid) {
-          report.missingCases = result.missing;
-          throw Object.assign(new Error("Selected test cases did not complete"), { code: "TEST" });
+      for (const name of selection) {
+        const selected = [name];
+        const receipt = { name, testCases: [] };
+        report.scenarios.push(receipt);
+        if (report.completed.length) {
+          report.stage = "restore";
+          await controller.restore(scope);
+          signal?.throwIfAborted();
+        }
+        scope.testCases = expectedCases ? receipt.testCases : undefined;
+        report.stage = "initial";
+        await controller.verifyInitial(scope, selected);
+        signal?.throwIfAborted();
+        report.stage = "test";
+        const completed = await controller.runTests(scope, selected);
+        signal?.throwIfAborted();
+        if (!Array.isArray(completed) || completed.length !== 1 || completed[0] !== name) {
+          throw Object.assign(new Error("Selected test did not complete"), { code: "TEST" });
+        }
+        if (expectedCases) {
+          const result = coverage(
+            expectedCases[name].map((entry) => JSON.stringify(entry)),
+            receipt.testCases.map((entry) => ({ id: JSON.stringify(entry), status: "pass" })),
+          );
+          if (!result.valid) {
+            report.missingCases = result.missing;
+            throw Object.assign(new Error("Selected test cases did not complete"), {
+              code: "TEST",
+            });
+          }
+        }
+        report.stage = "compare";
+        const marker = await controller.compare(scope, selected);
+        signal?.throwIfAborted();
+        await onReady?.({
+          runId: scope.runId,
+          scenario: name,
+          exec: scope.exec,
+          observe: scope.observe,
+          signal,
+          ...(scope.probeClient && { probeClient: scope.probeClient }),
+        });
+        signal?.throwIfAborted();
+        report.completed.push(name);
+        if (marker !== undefined) {
+          receipt.marker = marker;
+          if (selection.length === 1) report.marker = marker;
         }
       }
-      report.stage = "compare";
-      const marker = await controller.compare(scope, selection);
-      signal?.throwIfAborted();
-      await onReady?.({
-        runId: scope.runId,
-        exec: scope.exec,
-        ...(scope.probeClient && { probeClient: scope.probeClient }),
-      });
-      signal?.throwIfAborted();
-      report.completed = completed;
-      if (marker !== undefined) report.marker = marker;
       report.stage = "complete";
     } catch (error) {
       report.error = signal?.aborted ? "INTERRUPTED" : safeCode(error, report.stage.toUpperCase());
@@ -192,13 +210,9 @@ export async function runCli(
       skipped: names.filter((name) => !selected.includes(name)),
     }),
   );
-  let exitCode = 0;
-  for (const name of selected) {
-    const report = await run([name], { expectedCases: integrationCases[name] });
-    write(JSON.stringify(report));
-    exitCode = Math.max(exitCode, report.exitCode);
-  }
-  return exitCode;
+  const report = await run(selected, { expectedCases: integrationCases });
+  write(JSON.stringify(report));
+  return report.exitCode;
 }
 
 async function withInterrupts(callback) {

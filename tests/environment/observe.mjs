@@ -20,7 +20,7 @@ export async function checkPathsFixtures(run) {
 export async function checkPathsEvidence(run) {
   assert.equal(run.nodes, 2, "expected two paths servers");
   const [prod, stage] = await checkPathsFixtures(run);
-  const report = JSON.parse(await run.exec("test-runner", ["cat", "/output/paths.json"]));
+  const report = JSON.parse(await run.observe("test-runner", "read", "/output/paths.json"));
   assert.ok(
     !JSON.stringify(report).includes(pathsProtectedMarker),
     "protected marker in paths report",
@@ -50,14 +50,7 @@ export async function observe(run, marker) {
   assert.match(marker, /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, "invalid fixture marker");
   return Promise.all(
     servers.slice(0, run.nodes).map(async (service) => {
-      const records = await run.exec(service, [
-        "sh",
-        "-ec",
-        'test -d "$1"; if test -e "$2" || test -L "$2"; then cat "$2"; fi',
-        "sh",
-        startsDir,
-        `${startsDir}/${marker}`,
-      ]);
+      const records = (await run.observe(service, "read", `${startsDir}/${marker}`)) ?? "";
       const starts = records.length / (marker.length + 1);
       assert.ok(Number.isInteger(starts), `incomplete start record on ${service}`);
       assert.equal(records, `${marker}\n`.repeat(starts), `invalid start record on ${service}`);
@@ -69,7 +62,7 @@ export async function observe(run, marker) {
 
 export async function checkEvidence(run, initialProtected) {
   const { control, clean, osDenied } = JSON.parse(
-    await run.exec("test-runner", ["cat", "/output/ssh-ready.json"]),
+    await run.observe("test-runner", "read", "/output/ssh-ready.json"),
   );
   assert.equal(new Set([control, clean, osDenied]).size, 3, "expected distinct fixture markers");
   for (const [marker, target] of [
@@ -88,19 +81,26 @@ export async function checkEvidence(run, initialProtected) {
 export async function observeSessionWrites(run, service, markers) {
   assert.ok(servers.slice(0, run.nodes).includes(service));
   assert.ok(markers.every((marker) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(marker)));
-  const output = await run.exec(service, [
-    "sh",
-    "-ec",
-    `for marker do
-      starts="/home/tester/fixtures/.starts/$marker"
-      file="/home/tester/work/$marker"
-      test -f "$file"
-      printf '%s\n' "$marker"
-      if test -f "$starts"; then sed 's/^/start:/' "$starts"; fi
-      sed 's/^/write:/' "$file"
-    done`,
-    "sh",
-    ...markers,
-  ]);
-  return output.trimEnd().split("\n");
+  const lines = [];
+  for (const marker of markers) {
+    const starts = await run.observe(service, "read", `${startsDir}/${marker}`);
+    const bytes = await run.observe(service, "read", `/home/tester/work/${marker}`);
+    assert.notEqual(bytes, null);
+    lines.push(marker);
+    if (starts)
+      lines.push(
+        ...starts
+          .trimEnd()
+          .split("\n")
+          .map((line) => `start:${line}`),
+      );
+    if (bytes)
+      lines.push(
+        ...bytes
+          .trimEnd()
+          .split("\n")
+          .map((line) => `write:${line}`),
+      );
+  }
+  return lines;
 }

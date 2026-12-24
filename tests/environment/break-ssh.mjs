@@ -8,30 +8,21 @@ const runner = "test-runner";
 const cases = ["streams", "drop", "timeout", "ambiguous", "permission"];
 
 function readWork(run, path) {
-  return run.exec(server, ["sh", "-ec", 'test -f "$1"; test ! -L "$1"; cat "$1"', "sh", path]);
+  return run.observe(server, "read", path);
 }
 
 async function publishDrop(run, path, evidence, marker, signal) {
   const deadline = Date.now() + 12_000;
   for (;;) {
     signal.throwIfAborted();
-    const bytes = await run.exec(server, [
-      "sh",
-      "-ec",
-      'if test -p "$1.wait"; then cat "$1"; fi',
-      "sh",
-      path,
-    ]);
-    if (bytes === `${marker}\n`) {
+    const waiting = await run.observe(server, "fifo", `${path}.wait`);
+    if (waiting) {
+      const bytes = await readWork(run, path);
+      assert.equal(bytes, `${marker}\n`);
       signal.throwIfAborted();
-      await run.exec(
-        runner,
-        ["sh", "-ec", 'umask 077; cat > "$1.tmp"; mv -T "$1.tmp" "$1"', "sh", evidence],
-        { input: bytes },
-      );
+      await run.publish(evidence, bytes);
       return;
     }
-    assert.equal(bytes, "", "unexpected bytes at the write barrier");
     assert.ok(Date.now() < deadline, "controller did not observe the append");
     await delay(25, undefined, { signal });
   }
@@ -82,7 +73,16 @@ export async function runExecCases(run, initialProtected, test) {
     ]).finally(() => barrier.abort());
     const results = await Promise.allSettled(
       scenario === "drop"
-        ? [pending, publishDrop(run, path, `${evidence}.drop`, marker, barrier.signal)]
+        ? [
+            pending,
+            publishDrop(
+              run,
+              path,
+              `${evidence.replace("/output/", "/evidence/")}.drop`,
+              marker,
+              barrier.signal,
+            ),
+          ]
         : [pending],
     );
     if (waits) results.push(...(await Promise.allSettled([releaseWaiter(run, marker, path)])));
@@ -94,7 +94,7 @@ export async function runExecCases(run, initialProtected, test) {
       );
     }
 
-    const receipt = JSON.parse(await run.exec(runner, ["cat", `${evidence}.json`]));
+    const receipt = JSON.parse(await run.observe(runner, "read", `${evidence}.json`));
     assert.deepEqual(receipt, { scenario, marker });
     for (const { service, starts, bytes } of await observe(run, marker)) {
       assert.equal(starts, 1, `starts for ${scenario} on ${service}`);
@@ -120,7 +120,16 @@ export async function runPluginStopCases(run, initialProtected, test) {
     ]).finally(() => barrier.abort());
     const results = await Promise.allSettled(
       phase === "after"
-        ? [pending, publishDrop(run, path, `${evidence}.drop`, marker, barrier.signal)]
+        ? [
+            pending,
+            publishDrop(
+              run,
+              path,
+              `${evidence.replace("/output/", "/evidence/")}.drop`,
+              marker,
+              barrier.signal,
+            ),
+          ]
         : [pending],
     );
     if (phase === "after") {
@@ -134,7 +143,7 @@ export async function runPluginStopCases(run, initialProtected, test) {
       );
     }
 
-    assert.deepEqual(JSON.parse(await run.exec(runner, ["cat", `${evidence}.json`])), {
+    assert.deepEqual(JSON.parse(await run.observe(runner, "read", `${evidence}.json`)), {
       phase,
       marker,
       worker: "STOPPED",

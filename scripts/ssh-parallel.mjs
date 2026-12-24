@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { run } from "./integration.mjs";
@@ -22,7 +23,12 @@ function start() {
   const done = run(["ready-one"], {
     async onReady(context) {
       ready.resolve(context);
-      await release.promise;
+      const listener = addAbortListener(context.signal, release.resolve);
+      try {
+        await release.promise;
+      } finally {
+        listener[Symbol.dispose]();
+      }
     },
   });
   return {
@@ -59,7 +65,11 @@ async function observeParallel() {
       });
     }
 
-    async function read({ exec }, own, other) {
+    async function read({ exec, observe }, own, other) {
+      const ownBytes = await observe("server-1", "read", own);
+      const otherBytes = await observe("server-1", "read", other);
+      if (ownBytes === null || otherBytes !== null)
+        throw new Error("SSH isolation evidence mismatch");
       return {
         own: await exec("test-runner", [...ssh, `cat ${own}`]),
         other: await exec("test-runner", [

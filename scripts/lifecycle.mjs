@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { createEngineController, readEngine } from "../tests/environment/control.mjs";
+import { openReader } from "../tests/environment/reader.mjs";
 import { readWorkspaceInput, workspaceMounts } from "../tests/environment/inputs.mjs";
 
 const endpoint = "unix:///var/run/docker.sock";
@@ -42,11 +43,14 @@ function snapshot(destination) {
 function installBarrier(cwd, value, fail = false) {
   writeFileSync(join(cwd, probe), `export const environmentProbe = "${value}";\n`);
   const testFile = join(cwd, environmentTest);
+  const source = readWorkspaceInput(environmentTest).toString("utf8");
+  const end = /\n\}\);\s*$/;
+  if (!end.test(source)) throw new Error("ENVIRONMENT_TEST");
   writeFileSync(
     testFile,
-    readWorkspaceInput(environmentTest).toString("utf8") +
+    source.replace(
+      end,
       `
-test("lifecycle barrier", { timeout: 55_000 }, async () => {
   await writeFile("/output/lifecycle-marker", ${JSON.stringify(value)}, { flag: "wx" });
   const deadline = Date.now() + 50_000;
   for (;;) {
@@ -59,6 +63,7 @@ test("lifecycle barrier", { timeout: 55_000 }, async () => {
   if (${fail}) assert.fail("Synthetic lifecycle failure");
 });
 `,
+    ),
   );
 }
 
@@ -74,7 +79,7 @@ async function lifecycle() {
   }
   const docker = engine.docker.bind(engine);
   const pins = JSON.parse(readWorkspaceInput("tests/environment/images.json"));
-  const imageTags = [pins.runner, pins.server];
+  const imageTags = [pins.runner];
   const prepared = JSON.parse(readWorkspaceInput(".run/images.json")).images;
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "sd-lifecycle-"));
   const children = new Set();
@@ -168,27 +173,36 @@ async function lifecycle() {
     return docker(["exec", "--user", user, runner.id, ...argv]);
   }
 
+  const readers = new Map();
+
   async function barrier(run) {
+    let runner;
     const deadline = Date.now() + 45_000;
     while (run.running() && !interrupted && Date.now() < deadline) {
-      const listing = await docker([
-        "ps",
-        "--no-trunc",
-        "--filter",
-        "name=sd-run-",
-        "--filter",
-        `label=${serviceLabel}=test-runner`,
-        "--format",
-        `{{.ID}} {{.Label "${projectLabel}"}}`,
-      ]);
-      for (const row of listing.trim().split("\n").filter(Boolean)) {
-        const [id, project] = row.split(" ");
-        if (!projectPattern.test(project)) continue;
-        const runner = await inspectRunner(id, run.identity).catch(() => null);
-        if (runner?.running && runner.project === project && runner.ownsMount) {
-          const observed = await observe(runner);
-          if (observed) return { runner, observed, images: await runningImages(runner) };
+      if (!runner) {
+        const listing = await docker([
+          "ps",
+          "--no-trunc",
+          "--filter",
+          "name=sd-run-",
+          "--filter",
+          `label=${serviceLabel}=test-runner`,
+          "--format",
+          `{{.ID}} {{.Label "${projectLabel}"}}`,
+        ]);
+        for (const row of listing.trim().split("\n").filter(Boolean)) {
+          const [id, project] = row.split(" ");
+          if (!projectPattern.test(project)) continue;
+          const candidate = await inspectRunner(id, run.identity).catch(() => null);
+          if (candidate?.running && candidate.project === project && candidate.ownsMount) {
+            runner = candidate;
+            break;
+          }
         }
+      }
+      if (runner) {
+        const observed = await observe(runner);
+        if (observed) return { runner, observed, images: await runningImages(runner) };
       }
       await delay(100);
     }
@@ -196,24 +210,25 @@ async function lifecycle() {
   }
 
   async function observe(runner) {
-    const value = await exec(runner, [
-      "node",
-      "-e",
-      `
-const fs = require("node:fs");
-const read = (path) => fs.readFileSync(path, "utf8");
-const marker = "/output/lifecycle-marker";
-if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
-  console.log(JSON.stringify({
-    value: read(marker),
-    source: read("/workspace/${probe}"),
-    marker: read("/output/environment.ok"),
-    released: fs.existsSync("/output/lifecycle-release"),
-  }));
-}
-`,
-    ]);
-    return value.trim() ? JSON.parse(value) : null;
+    if (!readers.has(runner.id)) {
+      if ((await engine.connect(endpoint)) !== id) throw new Error("ENGINE");
+      readers.set(runner.id, openReader(engine.open, runner.id, "test-runner"));
+    }
+    const { read } = await readers.get(runner.id);
+    const value = await read("read", "/output/lifecycle-marker");
+    if (!value) return null;
+    return {
+      value,
+      source: await read("read", `/workspace/${probe}`),
+      marker: await read("read", "/output/environment.ok"),
+      released: Boolean(await read("ready", "/output/lifecycle-release")),
+    };
+  }
+
+  async function closeReader(id) {
+    const reader = readers.get(id);
+    readers.delete(id);
+    if (reader) await (await reader).close();
   }
 
   async function resources(project) {
@@ -241,7 +256,7 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
 
   async function runningImages(runner) {
     const [containers] = await resources(runner.project);
-    const tags = { "test-runner": pins.runner, "server-1": pins.server };
+    const tags = { "test-runner": pins.runner };
     const format = `{{.Id}} {{index .Config.Labels "${projectLabel}"}} {{index .Config.Labels "${serviceLabel}"}} {{.Image}}`;
     return Object.fromEntries(
       await Promise.all(
@@ -271,6 +286,7 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
   }
 
   async function finish(run, observation) {
+    if (observation) await closeReader(observation.runner.id);
     const { exitCode, signal, stdout } = await run.done;
     const report = JSON.parse(stdout);
     const remaining = (await resources(report.runId)).map((group) => group.length);
@@ -424,6 +440,7 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
     process.stdout.write(output);
   } finally {
     eventStream.abort();
+    await Promise.allSettled([...readers.keys()].map(closeReader));
     const active = [...children];
     stop();
     await Promise.all(

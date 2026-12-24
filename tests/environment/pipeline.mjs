@@ -48,11 +48,7 @@ export async function runPipelineCases(run, test) {
     blocked,
   ]);
   const check = async (path, expected) => {
-    if (expected === null) {
-      await run.exec(prod, ["sh", "-ec", 'test ! -e "$1" && test ! -L "$1"', "sh", path]);
-    } else {
-      assert.equal(await run.exec(prod, ["cat", "--", path]), expected);
-    }
+    assert.equal(await run.observe(prod, "read", path), expected);
   };
   await check(created, null);
   await check(existing, "old\n");
@@ -60,7 +56,7 @@ export async function runPipelineCases(run, test) {
     await test([`SD_PIPELINE_CASE=${scenario}`]);
     await check(created, expectedCreated);
     await check(existing, expectedExisting);
-    assert.equal(await run.exec(prod, ["readlink", "--", blocked]), `${existing}\n`);
+    assert.equal(await run.observe(prod, "link", blocked), `${existing}\n`);
     await checkAccessLogs(run, 1);
     assert.equal(await run.readProtected(prod), expectedProtectedBytes);
   }

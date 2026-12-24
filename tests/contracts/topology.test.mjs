@@ -16,6 +16,10 @@ import { workspaceMounts } from "../environment/inputs.mjs";
 import { resolveCompose, topology, validateTopology } from "../environment/topology.mjs";
 
 await test("no host reachability", () => {
+  const noSsh = ["environment"];
+  const local = resolveCompose(noSsh);
+  assert.deepEqual(Object.keys(local.services), ["test-runner"]);
+  assert.doesNotThrow(() => validateTopology(local, noSsh));
   const one = ["ready-one"];
   const two = ["ready-two"];
   const singleServices = ["server-1", "test-runner"];
@@ -31,6 +35,12 @@ await test("no host reachability", () => {
 
   const singleActual = resolveCompose(one);
   const twoActual = resolveCompose(two);
+  for (const selection of [
+    ["ready-one", "ready-two"],
+    ["ready-two", "ready-one"],
+  ]) {
+    assert.deepEqual(resolveCompose(selection), twoActual);
+  }
   assert.deepEqual(Object.keys(singleActual.services).sort(), singleServices);
   assert.deepEqual(Object.keys(twoActual.services).sort(), twoServices);
   assert.doesNotThrow(() => validateTopology(singleActual, one));

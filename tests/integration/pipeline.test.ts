@@ -117,6 +117,7 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     session,
     catalog,
     facts,
+    trustedRoot: (id) => (id === target.id ? process.env.SD_PATHS_ROOT : undefined),
     readBoundary: (targetId, path) =>
       path.startsWith(fixtures + "/")
         ? { root: fixtures, targetId, namespace: { kind: "host", id: targetId }, exclusions: [] }

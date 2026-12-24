@@ -21,7 +21,9 @@ const fixtures = [
 export async function checkAccessLogs(run, nodes) {
   const logs = [];
   for (const { service, alias, log } of fixtures.slice(0, nodes)) {
-    const bytes = await run.exec(service, ["cat", "/var/log/nginx/access.log"]);
+    const bytes = run.observe
+      ? await run.observe(service, "read", "/var/log/nginx/access.log")
+      : await run.exec(service, ["cat", "/var/log/nginx/access.log"]);
     assert.equal(bytes, log, `${alias} log`);
     logs.push(bytes);
   }

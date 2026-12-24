@@ -363,10 +363,12 @@ if (live) {
         // The controller creates this receipt only after independently reading the unique line.
         const deadline = Date.now() + 15_000;
         for (;;) {
-          const receipt = await readFile(`${evidence}.drop`, "utf8").catch((error: unknown) => {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-            return undefined;
-          });
+          const receipt = await readFile(`/evidence/ssh-exec-${marker}.drop`, "utf8").catch(
+            (error: unknown) => {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+              return undefined;
+            },
+          );
           if (receipt !== undefined) {
             assert.equal(receipt, `${marker}\n`);
             break;

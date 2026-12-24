@@ -560,47 +560,42 @@ async function runHost(destination) {
               capture: true,
             },
           );
-          const seen = new Set();
-          const cases = result.stdout
-            .trim()
-            .split("\n")
-            .filter(Boolean)
-            .flatMap((line) => {
-              const entry = JSON.parse(line);
-              const [selected] = entry.selected;
-              const valid =
-                entry.verificationId === runId &&
-                !seen.has(entry.runId) &&
-                /^sd-run-[a-f0-9-]{36}$/.test(entry.runId) &&
-                entry.selected.length === 1 &&
-                entry.completed.length === 1 &&
-                entry.completed[0] === selected &&
-                entry.stage === "complete" &&
-                entry.exitCode === 0 &&
-                entry.error === null &&
-                entry.cleanup.error === null &&
-                entry.cleanup.remaining.length === 0;
-              seen.add(entry.runId);
-              if (!valid)
-                console.error(
-                  JSON.stringify({
-                    scenario: selected,
-                    stage: entry.stage,
-                    error: entry.error,
-                    cleanup: entry.cleanup,
-                  }),
-                );
-              if (entry.cleanup?.error) {
-                cleanupErrors.push(`integration cleanup: ${selected}`);
-                if (entry.verificationId === runId && entry.composeFile) recover.push(entry);
-                else for (const resource of entry.cleanup.remaining) remaining.add(resource);
-              }
-              const status = valid ? "pass" : "fail";
-              return [
-                { id: selected, status },
-                ...(entry.testCases ?? []).map((test) => ({ id: id(selected, ...test), status })),
-              ];
-            });
+          const lines = result.stdout.trim().split("\n").filter(Boolean);
+          const entry = lines.length === 1 ? JSON.parse(lines[0]) : null;
+          const owned =
+            entry?.verificationId === runId &&
+            /^sd-run-[a-f0-9-]{36}$/.test(entry.runId) &&
+            JSON.stringify(entry.selected) === JSON.stringify(mandatoryIntegration);
+          const valid =
+            owned &&
+            JSON.stringify(entry.completed) === JSON.stringify(mandatoryIntegration) &&
+            JSON.stringify(entry.scenarios.map(({ name }) => name)) ===
+              JSON.stringify(mandatoryIntegration) &&
+            entry.stage === "complete" &&
+            entry.exitCode === 0 &&
+            entry.error === null &&
+            entry.cleanup.error === null &&
+            entry.cleanup.remaining.length === 0;
+          if (!valid) {
+            console.error(
+              JSON.stringify({
+                selected: entry?.selected,
+                stage: entry?.stage,
+                error: entry?.error,
+                cleanup: entry?.cleanup,
+              }),
+            );
+          }
+          if (entry?.cleanup?.error) {
+            cleanupErrors.push(`integration cleanup: ${entry.runId}`);
+            if (owned && entry.composeFile) recover.push(entry);
+            else for (const resource of entry.cleanup.remaining) remaining.add(resource);
+          }
+          const status = valid ? "pass" : "fail";
+          const cases = (entry?.scenarios ?? []).flatMap(({ name, testCases }) => [
+            { id: name, status },
+            ...testCases.map((test) => ({ id: id(name, ...test), status })),
+          ]);
           return { runId, step, expected: expected.integration, cases, exitCode: result.exitCode };
         }
         const desktop = packageSteps.includes(step);

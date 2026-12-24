@@ -47,7 +47,8 @@ export function topology(selection) {
     "SERVICES",
     "invalid scenario selection",
   );
-  const services = ["test-runner", "server-1"];
+  const services = ["test-runner"];
+  if (selection.some((scenario) => scenarios[scenario].nodes)) services.push("server-1");
   if (selection.some((scenario) => scenarios[scenario].nodes === 2)) services.push("server-2");
   return { services, networks: ["front"] };
 }
@@ -71,6 +72,7 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
     "-f",
     "-",
   ];
+  if (services.includes("server-1")) args.push("--profile", "ssh");
   if (services.includes("server-2")) args.push("--profile", "two");
   args.push("config", "--no-env-resolution", "--format", "json");
   const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
@@ -226,7 +228,9 @@ export function validateTopology(config, selection, root = process.cwd()) {
         ...(service === "test-runner"
           ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
           : {}),
-        ...(service === "server-2" ? { profiles: ["two"] } : {}),
+        ...(service !== "test-runner"
+          ? { profiles: [service === "server-1" ? "ssh" : "two"] }
+          : {}),
         ...(service === "server-1" && selection.some((scenario) => initScenarios.includes(scenario))
           ? { init: true }
           : {}),

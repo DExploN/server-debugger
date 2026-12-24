@@ -8,7 +8,6 @@ function syntheticReports() {
   const lockSha256 = "a".repeat(64);
   const images = {
     "server-debugger-integration:local": `sha256:${"a".repeat(64)}`,
-    "server-debugger-ssh:local": `sha256:${"b".repeat(64)}`,
   };
   function run(value, stage = "complete", error = null) {
     const runId = `sd-run-${value}`;
@@ -54,8 +53,8 @@ function syntheticReports() {
     rightWhileBlocked: {
       observed: { value, source, marker, released },
       running: true,
-      counts: [1, 1, 1],
-      leftCounts: [1, 1, 1],
+      counts: [1, 1, 2],
+      leftCounts: [1, 1, 2],
       sameResources: true,
       disjoint: true,
     },
@@ -79,7 +78,7 @@ function checkSourceEdits({ before, after, stale }) {
     assert.equal(run.source, text);
     assert.match(run.lockSha256, /^[a-f0-9]{64}$/);
     assert.match(run.images["server-debugger-integration:local"], /^sha256:[a-f0-9]{64}$/);
-    assert.match(run.images["server-debugger-ssh:local"], /^sha256:[a-f0-9]{64}$/);
+    assert.deepEqual(Object.keys(run.images), ["server-debugger-integration:local"]);
   }
 
   assert.equal(after.lockSha256, before.lockSha256);
@@ -164,7 +163,7 @@ function checkLifecycle({
   assert.equal(rightWhileBlocked.running, true);
   assert.equal(rightWhileBlocked.sameResources, true);
   assert.equal(rightWhileBlocked.disjoint, true);
-  assert.ok(rightWhileBlocked.counts.every((count) => count > 0));
+  assert.deepEqual(rightWhileBlocked.counts, [1, 1, 2]);
   assert.deepEqual(rightWhileBlocked.leftCounts, rightWhileBlocked.counts);
   assert.equal(sourceUnchanged, true);
 }

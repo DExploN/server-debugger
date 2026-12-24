@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -118,19 +118,29 @@ export function createEngineController(root) {
   const images = preparedImages(root);
   const cwd = resolve(root);
 
-  async function docker(args, { timeout = 30_000, input, signal } = {}) {
+  function checkArgs(args) {
     if (
       !/^[a-z][a-z-]*$/u.test(args[0]) ||
       args.some((arg) => /^(?:--(?:host|context|config)(?:=|$)|-H)/u.test(arg))
     ) {
       throw failure("ENGINE", "Docker command may not override the local CLI configuration.");
     }
+  }
+
+  const environment = (home) => ({
+    HOME: home,
+    PATH: "/usr/bin:/bin",
+    COMPOSE_DISABLE_ENV_FILE: "1",
+  });
+
+  async function docker(args, { timeout = 30_000, input, signal } = {}) {
+    checkArgs(args);
     const home = await mkdtemp("/tmp/server-debugger-docker.");
     try {
       signal?.throwIfAborted();
       const pending = exec("/usr/bin/docker", [`--host=${endpoint}`, ...args], {
         cwd,
-        env: { HOME: home, PATH: "/usr/bin:/bin", COMPOSE_DISABLE_ENV_FILE: "1" },
+        env: environment(home),
         encoding: "utf8",
         timeout,
         signal,
@@ -175,6 +185,29 @@ export function createEngineController(root) {
     }
   }
 
+  async function open(args) {
+    checkArgs(args);
+    const home = await mkdtemp("/tmp/server-debugger-docker.");
+    const child = spawn("/usr/bin/docker", [`--host=${endpoint}`, ...args], {
+      cwd,
+      env: environment(home),
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    child.on("error", () => {});
+    child.stdin.on("error", () => {});
+    const closed = new Promise((resolveClose) => child.once("close", resolveClose));
+    return {
+      child,
+      async close() {
+        child.kill("SIGKILL");
+        child.stdin.destroy();
+        child.stdout.destroy();
+        await closed;
+        await rm(home, { recursive: true, force: true });
+      },
+    };
+  }
+
   return {
     endpoint,
     async connect(expectedEndpoint) {
@@ -195,5 +228,6 @@ export function createEngineController(root) {
       return stdout.trim() === images[tag];
     },
     docker,
+    open,
   };
 }

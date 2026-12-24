@@ -12,7 +12,7 @@ export const sftpMarker = "FULL_FILE_MARKER";
 const write = (exec, node, bytes) =>
   exec(node, ["sh", "-ec", 'umask 077; printf "%b" "$1" > "$2"', "sh", bytes, file]);
 
-export async function runSftpCases(exec, test) {
+export async function runSftpCases({ exec, observe }, test) {
   for (const node of Object.keys(original)) {
     await exec(node, ["install", "-d", "-m", "0700", root]);
     await exec(node, [
@@ -38,14 +38,7 @@ export async function runSftpCases(exec, test) {
       const deadline = Date.now() + 15_000;
       const mutate = async () => {
         for (;;) {
-          const ready = await exec("test-runner", [
-            "sh",
-            "-c",
-            'if test -f "$1"; then printf ready; fi',
-            "sh",
-            `/output/${scenario}.approval`,
-          ]);
-          if (ready === "ready") break;
+          if (await observe("test-runner", "ready", `/output/${scenario}.approval`)) break;
           assert.ok(Date.now() < deadline, "SFTP write approval was never published");
           await delay(50);
         }
@@ -61,13 +54,18 @@ export async function runSftpCases(exec, test) {
     }
 
     for (const [node, initial] of Object.entries(original)) {
-      const bytes = (await exec(node, ["od", "-An", "-v", "-tu1", "--", file]))
-        .trim()
-        .replace(/\s+/g, " ");
       const expected =
         scenario === "allow" ? original["server-2"] : node === stale ? external : initial;
-      assert.equal(bytes, expected, `${scenario}: ${node} bytes`);
-      assert.equal(await exec(node, ["find", root, "-name", ".sd-*", "-print"]), "");
+      assert.deepEqual(
+        await observe(node, "bytes", file),
+        Buffer.from(expected.split(" ").map(Number)),
+        `${scenario}: ${node} bytes`,
+      );
+      const entries = await observe(node, "entries", root);
+      assert.deepEqual(
+        entries?.trimEnd().split("\n").sort(),
+        ["large", "limit", "locked", file.slice(root.length + 1), "private", "unreadable"].sort(),
+      );
     }
   }
 }

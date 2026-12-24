@@ -205,9 +205,11 @@ await test(
     if (phase === "after") {
       const deadline = Date.now() + 15_000;
       for (;;) {
-        const receipt = await readFile(`${evidence}.drop`, "utf8").catch((error: unknown) => {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        });
+        const receipt = await readFile(`/evidence/plugin-stop-${marker}.drop`, "utf8").catch(
+          (error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          },
+        );
         if (receipt !== undefined) {
           assert.equal(receipt, `${marker}\n`);
           break;

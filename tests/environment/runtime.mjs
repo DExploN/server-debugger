@@ -13,6 +13,7 @@ import {
   installFixtures,
   pathsProtectedMarker,
 } from "./observe.mjs";
+import { openReader } from "./reader.mjs";
 import { runPipelineCases } from "./pipeline.mjs";
 import { runSessionCases } from "./session-cases.mjs";
 import { scenarios } from "./scenarios.mjs";
@@ -26,6 +27,46 @@ const runner = "test-runner";
 const markerPath = "/output/environment.ok";
 const timeout = 30_000;
 const label = "com.docker.compose.";
+const fixtureProcesses = String.raw`
+use strict;
+use warnings;
+my ($uid, $mode, $base) = @ARGV;
+sub active {
+  my %processes;
+  for my $path (glob '/proc/[0-9]*/stat') {
+    my ($pid) = $path =~ m{/proc/(\d+)/stat};
+    next if $pid == 1 || $pid == $$;
+    open(my $status, '<', "/proc/$pid/status") or next;
+    my ($owner) = map { /^Uid:\s+(\d+)/ ? $1 : () } <$status>;
+    next unless defined($owner) && $owner == $uid;
+    open(my $stat, '<', $path) or next;
+    my $line = <$stat> // '';
+    my ($fields) = $line =~ /^\d+ \(.*\) (.*)$/s;
+    next unless defined($fields);
+    my ($state, $parent, $start) = (split /\s+/, $fields)[0, 1, 19];
+    next if $state eq 'Z' || $state eq 'X';
+    $processes{$pid} = [$parent, "$pid:$start"];
+  }
+  return %processes;
+}
+if ($mode eq 'baseline') {
+  my %processes = active();
+  my @children = grep { $_->[0] == 1 } values %processes;
+  die unless @children == 1;
+  print $children[0][1];
+  exit;
+}
+for (1 .. 40) {
+  my %processes = active();
+  die "Fixture init child changed" if length($base) &&
+    !grep { $_->[1] eq $base } values %processes;
+  my @others = grep { $processes{$_}[1] ne $base } keys %processes;
+  exit unless @others;
+  kill 'KILL', @others;
+  select undef, undef, undef, 0.05;
+}
+die "Fixture processes did not stop";
+`;
 
 function expect(condition, code) {
   if (!condition) throw Object.assign(new Error(code), { code });
@@ -61,6 +102,29 @@ export function createRuntime(root, engine, controller, signal) {
   };
   const inspect = async (kind, ids) =>
     JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
+
+  const privileged = (scope, service, args, options) =>
+    compose(scope, ["exec", "-T", "-u", "0", service, ...args], { signal, ...options });
+
+  async function observe(scope, service, op, path, mode = service) {
+    expect(Object.hasOwn(scope.config.services, service), "SERVICES");
+    scope.readers ??= new Map();
+    const key = `${service}:${mode}`;
+    if (!scope.readers.has(key)) {
+      scope.readers.set(
+        key,
+        openReader(controller.open, scope.containers.get(service), mode, signal),
+      );
+    }
+    return (await scope.readers.get(key)).read(op, path);
+  }
+
+  async function closeReaders(scope) {
+    await Promise.allSettled(
+      [...(scope.readers?.values() ?? [])].map(async (reader) => (await reader).close()),
+    );
+    scope.readers?.clear();
+  }
 
   async function test(scope, testCase, files, environment = [], nodeOptions = [], protectedMarker) {
     const started = performance.now();
@@ -174,7 +238,7 @@ export function createRuntime(root, engine, controller, signal) {
       );
     }
 
-    const observed = new Set();
+    const observed = new Map();
     for (const container of containers) {
       const { Config, HostConfig, Mounts, NetworkSettings, State } = container;
       const service = Config.Labels?.[label + "service"];
@@ -185,7 +249,7 @@ export function createRuntime(root, engine, controller, signal) {
           !observed.has(service),
         "SERVICES",
       );
-      observed.add(service);
+      observed.set(service, container.Id);
       const expected = config.services[service];
       expect(container.Image === scope.images[expected.image], "IMAGE");
       expect(State.Running && !State.Paused && !State.Restarting, "READY");
@@ -228,11 +292,14 @@ export function createRuntime(root, engine, controller, signal) {
         "MOUNT",
       );
     }
+    if (scope.containers) expect(isDeepStrictEqual(observed, scope.containers), "SERVICES");
+    scope.containers = observed;
   }
 
   return {
     ...controller,
     exec: runExec,
+    observe,
     async prepare(scope, selection) {
       expect(uid > 0 && gid > 0, "PRIVILEGED");
       const prepared = JSON.parse(readWorkspaceInput(".run/images.json"));
@@ -297,6 +364,7 @@ export function createRuntime(root, engine, controller, signal) {
     },
     async waitReady(scope) {
       await verifyTopology(scope);
+      scope.baseline = new Map();
       const deadline = Date.now() + timeout;
       for (const service of Object.keys(scope.config.services)) {
         for (;;) {
@@ -309,6 +377,16 @@ export function createRuntime(root, engine, controller, signal) {
               signal,
             });
             expect(ids.trim() === `${uid}\n${gid}`, "PRIVILEGED");
+            if (scope.config.services[service].init) {
+              const process = await exec(
+                scope,
+                service,
+                ["/usr/bin/perl", "-e", fixtureProcesses, String(uid), "baseline"],
+                { timeout: Math.min(remaining, 2_000), signal },
+              );
+              expect(/^\d+:\d+$/.test(process), "READY");
+              scope.baseline.set(service, process);
+            }
             break;
           } catch (error) {
             if (error?.code === "PRIVILEGED") throw error;
@@ -316,6 +394,45 @@ export function createRuntime(root, engine, controller, signal) {
           }
         }
       }
+    },
+    async restore(scope) {
+      await closeReaders(scope);
+      // PID 1 (and the init container's sleep child) belongs to the shared service.
+      // All other processes under the fixture UID belong to the completed scenario.
+      const reset = await Promise.allSettled(
+        Object.keys(scope.config.services).map((service) =>
+          privileged(scope, service, [
+            "sh",
+            "-ec",
+            `
+          /usr/bin/perl -e "$3" "$1" reset "$4"
+          case "$2" in
+            test-runner)
+              find /home/node /output /tmp -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              if test -d /evidence; then find /evidence -mindepth 1 -delete; fi ;;
+            *)
+              find /home/tester -mindepth 1 -maxdepth 1 ! -name root-only ! -name paths-alias -exec rm -rf -- {} +
+              find /tmp -mindepth 1 -delete
+              find /var/log/nginx/mutable -mindepth 1 ! -path /var/log/nginx/mutable/access.log -delete ;;
+          esac
+        `,
+            "sh",
+            String(uid),
+            service,
+            fixtureProcesses,
+            scope.baseline.get(service) ?? "",
+          ]),
+        ),
+      );
+      expect(
+        reset.every(({ status }) => status === "fulfilled"),
+        "RESTORE",
+      );
+      await verifyTopology(scope);
+      delete scope.ssh;
+      delete scope.pathsRoot;
+      delete scope.sessionMarker;
+      delete scope.probeClient;
     },
     async verifyInitial(scope, [scenario]) {
       const { nodes } = scenarios[scenario];
@@ -330,13 +447,28 @@ export function createRuntime(root, engine, controller, signal) {
         const run = {
           nodes,
           exec: scope.exec,
+          observe: (service, op, path) => observe(scope, service, op, path),
+          async publish(path, input) {
+            expect(
+              /^\/evidence\/(?:ssh-exec|plugin-stop)-[a-f0-9-]{36}\.drop$/.test(path),
+              "ASSERT",
+            );
+            await privileged(
+              scope,
+              runner,
+              [
+                "sh",
+                "-ec",
+                'install -d -m 0755 /evidence; umask 022; set -C; cat > "$1.tmp"; mv -T "$1.tmp" "$1"',
+                "sh",
+                path,
+              ],
+              { input },
+            );
+          },
           readProtected(service) {
             expect(servers.includes(service), "SERVICES");
-            return compose(
-              scope,
-              ["exec", "-T", "-u", "0", service, "cat", "/home/tester/root-only"],
-              { signal },
-            );
+            return observe(scope, service, "read", "/home/tester/root-only", "protected");
           },
         };
         const { aliases, configPath } = await prepareSsh(run, nodes);
@@ -369,6 +501,13 @@ export function createRuntime(root, engine, controller, signal) {
         );
         if (scenario === "paths") {
           await checkPathsFixtures(run);
+        } else if (scenario !== "sftp") {
+          await installFixtures(run);
+        }
+        if (
+          scenario === "paths" ||
+          (scenario === "pipeline" && scope.config.volumes["server-1-logs"])
+        ) {
           // Pin the volume verified by the controller independently of SSH.
           const root = await run.exec("server-1", [
             "sh",
@@ -378,7 +517,7 @@ export function createRuntime(root, engine, controller, signal) {
           ]);
           expect(/^\d+:\d+:\d+\n$/.test(root), "MOUNT");
           scope.pathsRoot = root.trim();
-        } else if (scenario !== "sftp") await installFixtures(run);
+        }
         for (const alias of aliases) {
           await run.exec(runner, [
             "/usr/bin/ssh",
@@ -437,7 +576,7 @@ export function createRuntime(root, engine, controller, signal) {
           test(scope, scenario, files, environment, ["--experimental-transform-types"]),
         );
       } else if (scenario === "sftp") {
-        await runSftpCases(scope.exec, (environment, testCase) =>
+        await runSftpCases(scope.ssh.run, (environment, testCase) =>
           test(
             scope,
             testCase,
@@ -475,7 +614,11 @@ export function createRuntime(root, engine, controller, signal) {
             scope,
             scenario,
             files,
-            ["SD_SSH_READY=pipeline", ...environment],
+            [
+              "SD_SSH_READY=pipeline",
+              ...(scope.pathsRoot ? [`SD_PATHS_ROOT=${scope.pathsRoot}`] : []),
+              ...environment,
+            ],
             ["--experimental-transform-types"],
             "PRIVATE_INTERMEDIATE",
           ),
@@ -506,11 +649,12 @@ export function createRuntime(root, engine, controller, signal) {
         await checkEvidence(run, initialProtected);
         return;
       }
-      const marker = await exec(scope, runner, ["cat", markerPath], { signal }).catch(() => null);
+      const marker = await observe(scope, runner, "read", markerPath);
       expect(marker === "ok", "ASSERT");
       return marker;
     },
     async cleanup(scope) {
+      await closeReaders(scope);
       expect((await controller.connect(engine.endpoint)) === engine.id, "CLEANUP");
       await cleanupRun({ ...scope, docker });
     },

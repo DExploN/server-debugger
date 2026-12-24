@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { observeSessionWrites } from "./observe.mjs";
 import { seed } from "./seed.mjs";
@@ -69,15 +70,7 @@ export async function runSessionCases(run, scenario, test) {
     };
     await phase("after-edit", () => verify(["edit"]));
     await phase("await-start", async () => {
-      await run.exec("server-1", [
-        "timeout",
-        "8",
-        "sh",
-        "-ec",
-        'until test -p "$1"; do sleep 0.05; done',
-        "sh",
-        `${path}/${marker}-live.wait`,
-      ]);
+      await waitFor(run, "server-1", "fifo", `${path}/${marker}-live.wait`, 8000);
       await verify(["edit", "live"]);
     });
     await phase("after-start", async () => {
@@ -102,7 +95,7 @@ export async function runSessionCases(run, scenario, test) {
   for (const check of checks) if (check.status === "rejected") throw check.reason;
   assert.deepEqual(await sessionIsolation(run), [marker, marker]);
   const operatorReport = JSON.parse(
-    await run.exec("test-runner", ["cat", "/output/sessions.json"]),
+    await run.observe("test-runner", "read", "/output/sessions.json"),
   );
   assert.deepEqual(operatorReport, {
     status: "ok",
@@ -120,7 +113,7 @@ export async function runSessionCases(run, scenario, test) {
 }
 
 async function reopen(run, test) {
-  const initial = await Promise.all(stages.map((service) => run.exec(service, ["cat", config])));
+  const initial = await Promise.all(stages.map((service) => run.observe(service, "read", config)));
   const entries = await run.exec("server-1", ["grep", " 502 ", "/var/log/nginx/access.log"]);
   await writeFile(run, "test-runner", "/output/reopen-502", entries);
   const running = test([]);
@@ -131,7 +124,8 @@ async function reopen(run, test) {
     const phase = async (name, check) => {
       await Promise.race([sessionBarrier(run, "reopen", name, check), exited]);
     };
-    const configs = () => Promise.all(stages.map((service) => run.exec(service, ["cat", config])));
+    const configs = () =>
+      Promise.all(stages.map((service) => run.observe(service, "read", config)));
     await phase("cancelled", async () => assert.deepEqual(await configs(), initial));
     await phase("reopened", async () => {
       assert.deepEqual(await configs(), [initial[1], initial[1]]);
@@ -150,18 +144,18 @@ async function reopen(run, test) {
 
 async function sessionBarrier(run, name, phase, observe) {
   const marker = `/output/session-${name}-${phase}`;
-  await run.exec("test-runner", [
-    "timeout",
-    "12",
-    "sh",
-    "-ec",
-    'until test -f "$1.ready"; do sleep 0.05; done',
-    "sh",
-    marker,
-  ]);
+  await waitFor(run, "test-runner", "ready", `${marker}.ready`, 12000);
   try {
     await observe();
   } finally {
     await run.exec("test-runner", ["touch", `${marker}.go`]);
+  }
+}
+
+async function waitFor(run, service, op, path, timeout) {
+  const deadline = Date.now() + timeout;
+  while (!(await run.observe(service, op, path))) {
+    assert.ok(Date.now() < deadline, "Missing fixture checkpoint");
+    await delay(50);
   }
 }
