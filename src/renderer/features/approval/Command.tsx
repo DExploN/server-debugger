@@ -8,10 +8,12 @@ export function Command({
   prompt,
   disabled,
   onReply,
+  onDevelop,
   onTemplate,
 }: {
   prompt: CommandPrompt;
   disabled: boolean;
+  onDevelop(this: void): void;
   onReply(this: void, decision: PromptDecision): void;
   onTemplate(this: void, allow: boolean): void;
 }) {
@@ -75,11 +77,7 @@ export function Command({
           Отмена
         </button>
         {prompt.develop && (
-          <button
-            type="button"
-            disabled={changed || !unambiguous}
-            onClick={() => onReply({ kind: "develop" })}
-          >
+          <button type="button" disabled={changed || !unambiguous} onClick={onDevelop}>
             Создать плагин
           </button>
         )}

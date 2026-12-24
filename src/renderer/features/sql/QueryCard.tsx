@@ -23,9 +23,11 @@ export function QueryCard({
   disabled,
   chatId,
   connections = [],
+  onDevelop,
 }: {
   item: SqlPrompt | SqlResultCard;
   disabled?: boolean | undefined;
+  onDevelop?(this: void, id: string): Promise<void>;
   chatId?: string;
   connections?: readonly DbConnectionView[];
 }) {
@@ -96,6 +98,9 @@ export function QueryCard({
               connections={connections}
               disabled={Boolean(disabled || pending)}
               onReply={(decision) => ide.replyPrompt(item.id, decision)}
+              onDevelop={() =>
+                onDevelop ? onDevelop(item.id) : ide.replyPrompt(item.id, { kind: "develop" })
+              }
             />
           )}
         </div>

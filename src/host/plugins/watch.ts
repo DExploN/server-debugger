@@ -51,7 +51,7 @@ export function watchPlugins({
   // Reopen from the root on each scan so directory replacement cannot strand the watcher.
   const observed = new Map<
     string,
-    { readonly fingerprint: string; retryAt?: number } | undefined
+    { readonly fingerprint: string; retryAt?: number; building?: boolean } | undefined
   >();
   const diagnostics = new Map<string, string>();
   const installations = new Map<string, object>();
@@ -103,7 +103,7 @@ export function watchPlugins({
           (previous.retryAt === undefined || previous.retryAt > now())
         )
           continue;
-        const attempt: NonNullable<typeof previous> = { fingerprint };
+        const attempt: NonNullable<typeof previous> = { fingerprint, building: true };
         observed.set(id, attempt);
         const work = catalog
           .refresh(
@@ -120,11 +120,13 @@ export function watchPlugins({
           .then(
             (result) => {
               if (observed.get(id) !== attempt || stopped) return;
+              attempt.building = false;
               if (result === "superseded") observed.set(id, undefined);
               else diagnostics.delete(id);
             },
             (error: unknown) => {
               if (stopped || observed.get(id) !== attempt) return;
+              attempt.building = false;
               const failure = reason(error);
               if (failure === "ISOLATION_UNAVAILABLE") attempt.retryAt = now() + 1000;
               reportOnce(id, failure);
@@ -153,6 +155,21 @@ export function watchPlugins({
   return {
     ready,
     scan,
+    states(this: void) {
+      return new Map(
+        [...observed.keys(), ...installations.keys()].map(
+          (id) =>
+            [
+              id,
+              installations.has(id) || observed.get(id)?.building
+                ? "building"
+                : diagnostics.has(id)
+                  ? "invalid"
+                  : "ready",
+            ] as const,
+        ),
+      );
+    },
     beginInstall(this: void, id: string) {
       if (stopped || installations.has(id)) throw new Error("CONFLICT");
       const token = {};

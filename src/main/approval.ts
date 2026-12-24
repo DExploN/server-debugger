@@ -1,3 +1,4 @@
+import type { Resolution } from "../application/approval";
 import { createApproval } from "../application/approval";
 import type { FormPorts } from "../application/plugins/forms";
 import type { ActionReply } from "../application/ports";
@@ -242,6 +243,23 @@ export function createWorkbenchApproval(
       if (finished.length > 32 && finished[0]) sqlCards.delete(finished[0][0]);
       session.invalidate();
     },
+    develop<T>(
+      id: string,
+      transfer: (
+        resolution: Extract<Resolution, { kind: "develop" }>,
+        current: () => boolean,
+      ) => Promise<T>,
+    ) {
+      const view = prompts.get(id)?.view;
+      if (
+        !document ||
+        !view ||
+        !((view.kind === "sql" && !view.editing) || view.kind === "command") ||
+        !view.develop
+      )
+        throw new Error("DENIED");
+      return approval.develop(id, transfer);
+    },
     replyPrompt(id: string, decision: PromptDecision) {
       const pending = prompts.get(id);
       const view = pending?.view;
@@ -256,6 +274,7 @@ export function createWorkbenchApproval(
       }
       if (view.kind === "sql") {
         if (decision.kind === "beginSqlEdit") {
+          if (approval.isDeveloping(id)) throw new Error("DENIED");
           if (!view.editing) {
             pending.view = { ...view, editing: true };
             session.invalidate();

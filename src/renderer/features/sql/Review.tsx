@@ -17,10 +17,12 @@ export function Review({
   connections,
   disabled,
   onReply,
+  onDevelop,
 }: {
   prompt: SqlPrompt;
   connections: readonly DbConnectionView[];
   disabled: boolean;
+  onDevelop(this: void): Promise<void>;
   onReply(this: void, decision: PromptDecision): Promise<void>;
 }) {
   const [sql, setSql] = useState(prompt.sql);
@@ -58,18 +60,18 @@ export function Review({
     });
   }
 
-  function answer(decision: PromptDecision) {
+  function answer(send: () => Promise<void>) {
     if (disabled || busy.current) return;
     busy.current = true;
     setPending(true);
     setError(false);
-    void onReply(decision).catch(() => {
+    void send().catch(() => {
       busy.current = false;
       setPending(false);
       setError(true);
     });
   }
-  const cancel = () => answer({ kind: "deny" });
+  const cancel = () => answer(() => onReply({ kind: "deny" }));
   return (
     <Dialog title="Подтверждение запроса" wide onClose={cancel}>
       <form
@@ -77,8 +79,12 @@ export function Review({
         onSubmit={(event) => {
           event.preventDefault();
           if (isSql(sql))
-            answer(
-              changed ? { kind: "editSql", connectionId, sql, delivery, note } : { kind: "allow" },
+            answer(() =>
+              onReply(
+                changed
+                  ? { kind: "editSql", connectionId, sql, delivery, note }
+                  : { kind: "allow" },
+              ),
             );
         }}
       >
@@ -178,7 +184,7 @@ export function Review({
             <button
               type="button"
               disabled={disabled || pending || changed}
-              onClick={() => answer({ kind: "develop" })}
+              onClick={() => answer(onDevelop)}
             >
               Создать плагин
             </button>

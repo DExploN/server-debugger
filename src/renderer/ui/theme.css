@@ -1,3 +1,5 @@
+@import "../features/plugins/studio.css";
+
 :root {
   --ink: #242528;
   --muted: #75787f;

@@ -269,3 +269,37 @@ test("development requests use the confirmed document and drop late replies", as
     value: "published",
   });
 });
+
+test("a studio document cannot publish without the working-copy revision", async () => {
+  const publishDraft = vi.fn(async () => "published" as const);
+  const { bind, invoke } = setup(
+    undefined,
+    {
+      startDevelopment: () => Promise.reject(new Error("Unexpected start")),
+      requestChange: () => Promise.reject(new Error("Unexpected change")),
+      publishDraft,
+    },
+    {
+      listPlugins: () => Promise.resolve([]),
+      editPlugin: () => Promise.reject(new Error("Unexpected edit")),
+      readView: () => Promise.reject(new Error("Unexpected read")),
+      updateDraft: () => Promise.reject(new Error("Unexpected update")),
+    },
+  );
+  const binding = await bind("studio-document");
+  const target = { ...binding, draftId: "draft", base: null };
+  expect(await invoke("publishDraft", target)).toEqual(denied);
+  expect(await invoke("publishDraftRevision", { ...target, revision: null })).toEqual(denied);
+  expect(publishDraft).not.toHaveBeenCalled();
+  const revision = "00000000-0000-0000-0000-000000000000";
+  expect(await invoke("publishDraftRevision", { ...target, revision })).toEqual({
+    ok: true,
+    value: "published",
+  });
+  expect(publishDraft).toHaveBeenCalledExactlyOnceWith(
+    "draft",
+    null,
+    expect.any(Function),
+    revision,
+  );
+});

@@ -1,3 +1,5 @@
+import type { Draft } from "../../contracts/development";
+import { Catalog, Studio } from "../features/plugins/public";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionView, TargetRegistryReason } from "../../contracts/session";
 import {
@@ -43,6 +45,9 @@ function Workbench() {
   const [drawer, setDrawer] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [pluginView, setPluginView] = useState<"catalog" | Draft>();
+  const title = useRef<HTMLHeadingElement>(null);
+  const leaveStudio = useRef<(leave: () => void) => void>(null);
   const [selectedId, setSelectedId] = useState<string>();
   const [opening, setOpening] = useState<{ id?: string }>();
   const selectionRevision = useRef(0);
@@ -134,10 +139,43 @@ function Workbench() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [drawerOpen]);
 
+  useLayoutEffect(() => {
+    if (pluginView) title.current?.focus();
+  }, [pluginView]);
+
+  function navigate(leave: () => void) {
+    if (leaveStudio.current) {
+      setSearchOpen(false);
+      if (drawerOpen) dismissDrawer();
+      leaveStudio.current(leave);
+    } else {
+      leave();
+    }
+  }
+
+  function openCatalog() {
+    selectionRevision.current += 1;
+    setPluginView("catalog");
+    if (drawerOpen) setDrawer(false);
+  }
+
+  async function developPrompt(id: string) {
+    const revision = selectionRevision.current;
+    try {
+      const draft = await ide.developPrompt(id);
+      if (revision === selectionRevision.current) setPluginView(draft);
+    } catch {
+      if (revision === selectionRevision.current)
+        setError("Не удалось открыть черновик из согласования.");
+      throw new Error("DENIED");
+    }
+  }
+
   function selectChat(id: string) {
     selectionRevision.current += 1;
     setOpening(undefined);
     setSelectedId(id);
+    setPluginView(undefined);
     setSearchOpen(false);
     if (drawerOpen) dismissDrawer();
   }
@@ -150,6 +188,7 @@ function Workbench() {
       if (action === "open") {
         const revision = ++selectionRevision.current;
         setOpening({});
+        setPluginView(undefined);
         if (drawerOpen) dismissDrawer();
         try {
           const id = await ide.openChat("Новый чат");
@@ -173,7 +212,7 @@ function Workbench() {
         className={current ? "sidebar-item active" : "sidebar-item"}
         aria-current={current ? "true" : undefined}
         title={chat.title}
-        onClick={() => selectChat(chat.id)}
+        onClick={() => navigate(() => selectChat(chat.id))}
         onFocus={(event) => {
           focusedChat.current = event.currentTarget;
         }}
@@ -213,6 +252,7 @@ function Workbench() {
     }
   });
 
+  const navigation = selectionRevision.current;
   return (
     <div className="workbench">
       {drawerOpen && (
@@ -245,9 +285,11 @@ function Workbench() {
           type="button"
           className="new-chat"
           disabled={!ready || changing}
-          onClick={() => {
-            changeChat("open").catch(() => setError("Не удалось создать чат."));
-          }}
+          onClick={() =>
+            navigate(() => {
+              changeChat("open").catch(() => setError("Не удалось создать чат."));
+            })
+          }
         >
           <Icon name="new" />
           Новый чат
@@ -268,7 +310,12 @@ function Workbench() {
           {chats.length > 0 && <p className="chat-section">Диагностика</p>}
           {chats.map(chatButton)}
         </nav>
-        <button type="button" className="sidebar-item plugins" disabled>
+        <button
+          type="button"
+          className="sidebar-item plugins"
+          disabled={!ready}
+          onClick={() => navigate(openCatalog)}
+        >
           <Icon name="puzzle" />
           Плагины
         </button>
@@ -288,15 +335,25 @@ function Workbench() {
           >
             <Icon name="panel" />
           </button>
-          <h1 id="title" className="clip" title={active?.title}>
-            {active?.title ?? (opening ? "Новый чат" : "Server Debugger")}
+          <h1
+            id="title"
+            className="clip"
+            ref={title}
+            tabIndex={-1}
+            title={pluginView ? undefined : active?.title}
+          >
+            {pluginView === "catalog"
+              ? "Серверные утилиты"
+              : pluginView
+                ? "Студия разработки"
+                : (active?.title ?? (opening ? "Новый чат" : "Server Debugger"))}
           </h1>
-          {active && <Servers key={active.id} chatId={active.id} />}
-          <button type="button" className="journal" disabled>
+          {!pluginView && active && <Servers key={active.id} chatId={active.id} />}
+          <button type="button" className="journal" hidden={Boolean(pluginView)} disabled>
             <Icon name="history" />
             Консоль
           </button>
-          {active && (
+          {!pluginView && active && (
             <button
               type="button"
               className="icon-button"
@@ -311,7 +368,42 @@ function Workbench() {
             </button>
           )}
         </header>
-        <div id="thread">
+        {pluginView === "catalog" && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                selectionRevision.current += 1;
+                setPluginView(undefined);
+                title.current?.focus();
+              }}
+            >
+              К чату
+            </button>
+            <Catalog
+              onOpen={(draft) => {
+                if (navigation === selectionRevision.current) setPluginView(draft);
+              }}
+            />
+          </>
+        )}
+        {pluginView && pluginView !== "catalog" && (
+          <Studio
+            key={pluginView.id}
+            ref={leaveStudio}
+            initial={pluginView}
+            onCatalog={() => {
+              if (navigation === selectionRevision.current) openCatalog();
+            }}
+            onChat={() => {
+              if (navigation !== selectionRevision.current) return;
+              selectionRevision.current += 1;
+              setPluginView(undefined);
+              title.current?.focus();
+            }}
+          />
+        )}
+        <div id="thread" hidden={Boolean(pluginView)}>
           <div id="messages" className="thread-width">
             {status && <p role="status">{status}</p>}
             {failed && (
@@ -321,10 +413,10 @@ function Workbench() {
             )}
             {opening && !active && !failed && <p role="status">Открывается новый чат…</p>}
             {error && <p role="alert">{error}</p>}
-            {active && <Chat key={active.id} chatId={active.id} />}
+            {active && <Chat key={active.id} chatId={active.id} onDevelop={developPrompt} />}
           </div>
         </div>
-        <footer className="thread-footer thread-width">
+        <footer className="thread-footer thread-width" hidden={Boolean(pluginView)}>
           <Composer key={active?.id} chatId={active?.id ?? ""} />
         </footer>
       </main>

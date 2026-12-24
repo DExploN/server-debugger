@@ -7,7 +7,6 @@ import { DbExecutionFailure } from "../../src/application/db/driver";
 import { createSqlQueries } from "../../src/application/db/query";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createCatalog } from "../../src/application/plugins/catalog";
-import { createDrafts } from "../../src/application/plugins/drafts";
 import type { Session } from "../../src/application/session";
 import { parseManifest } from "../../src/contracts/plugin";
 import { openAudit } from "../../src/host/audit/jsonl";
@@ -21,6 +20,7 @@ export async function desktopSql(
   session: Session,
   directory: string,
   prompts: ReturnType<typeof createWorkbenchApproval>,
+  developments: string[],
 ) {
   const catalog = createCatalog(parseManifest);
   for (const id of ["postgres-locks", "sql-exec"]) {
@@ -35,7 +35,6 @@ export async function desktopSql(
     port: 5432,
   }));
   const starts: { serverId: string; database: string; sql: string }[] = [];
-  const developments: string[] = [];
   const replies = new Map<string, { chatId: string; text: string }>();
   const connections = createConnections(session, (_scope, { database }) => {
     if (database === "offline")
@@ -89,14 +88,6 @@ export async function desktopSql(
       return { chat: "fixture", target: action.targetIds[0] ?? "", ...(text && { text }) };
     },
   });
-  const drafts = createDrafts({
-    read: () => Promise.resolve(undefined),
-    create(draft, _proposal, current) {
-      if (!current()) throw new Error("Draft expired");
-      developments.push(draft.description);
-      return Promise.resolve(draft);
-    },
-  });
   const results = createResults(session);
   const queries = createSqlQueries({
     results,
@@ -109,9 +100,6 @@ export async function desktopSql(
     authorizeReplay: (scope, key) =>
       scope.sessionId === key.sessionId && scope.chatId === key.chatId,
     settled: prompts.settleSql,
-    async onDevelop(resolution, current) {
-      await drafts.openDraft({ id: "draft-sql", resolution, includeSource: true }, current);
-    },
   });
   return {
     connectDb,

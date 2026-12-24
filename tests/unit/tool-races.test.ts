@@ -12,13 +12,15 @@ import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { attachDynamicTools } from "../../src/host/codex/dynamic";
+import { createPluginWorkspace } from "../../src/host/plugins/workspace";
 import { settleIO } from "../fixtures/codex/peer";
 import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
 import { controlledExecutor } from "../fixtures/executor";
 import { gate } from "../fixtures/gate";
+import { versionDirectory } from "../fixtures/plugins/versions";
 import { prod, stage, targets } from "../fixtures/session";
 
-async function setup(atBarrier = false) {
+async function setup(atBarrier = false, toolId: "hostname" | "ssh-command" = "hostname") {
   const directory = await mkdtemp(join(tmpdir(), "tool-races-"));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const session = createSession(targets, "fixture-session");
@@ -28,10 +30,10 @@ async function setup(atBarrier = false) {
   const profileId = "fixture-profile";
   const catalog = createCatalog(parseManifest);
   const raw: unknown = JSON.parse(
-    await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
+    await readFile(new URL(`../../plugins/${toolId}/plugin.json`, import.meta.url), "utf8"),
   );
   expect(catalog.register(raw)).toMatchObject({ code: "OK" });
-  const tool = catalog.describe(scope, "hostname");
+  const tool = catalog.describe(scope, toolId);
   if (!tool) throw new Error("Expected hostname fixture");
 
   const audit = await openAudit(directory, {
@@ -93,7 +95,11 @@ async function setup(atBarrier = false) {
     await session.close();
   });
   router.start(turnId);
-  const args = { toolId: tool.id, revision: tool.revision, args: { target: prod.alias } };
+  const args = {
+    toolId: tool.id,
+    revision: tool.revision,
+    args: { target: prod.alias, ...(toolId === "ssh-command" && { command: "whoami" }) },
+  };
   return {
     approval,
     prompts,
@@ -107,7 +113,7 @@ async function setup(atBarrier = false) {
     session,
     scope,
     tool,
-    async nextPrompt() {
+    async nextPrompt(this: void) {
       await vi.waitFor(() => expect(prompts.length).toBeGreaterThan(0));
       const prompt = prompts.shift();
       if (!prompt) throw new Error("Expected operator prompt");
@@ -246,5 +252,62 @@ test.each([false, true])(
         ]),
       );
     }
+  },
+);
+
+test.each([false, true])(
+  "development handoff holds RPC authority until transfer (withdrawn: %s)",
+  async (withdrawn) => {
+    const { approval, args, executor, peer, nextPrompt } = await setup(false, "ssh-command");
+    const project = await versionDirectory();
+    onTestFinished(project.close);
+    const workspace = createPluginWorkspace({
+      projectRoot: project.root,
+      stateRoot: project.root,
+      catalog: createCatalog(parseManifest),
+      installer: "/unused",
+      beginInstall: () => () => {},
+    });
+    peer.call("develop", "execute_tool", args);
+    peer.item("execute_tool", args);
+    const { id } = await nextPrompt();
+    const barrier = gate();
+    const transfer = approval.develop(id, async (resolution, current) => {
+      await barrier.wait();
+      return workspace.editPlugin({ id: "handoff", resolution, includeSource: true }, current);
+    });
+    const outcome = withdrawn
+      ? expect(transfer).rejects.toThrow("DENIED")
+      : expect(transfer).resolves.toMatchObject({ id: "handoff", source: "whoami" });
+    try {
+      await settleIO();
+      expect(peer.replies()).toEqual([]);
+      expect(() => approval.decide(id, { kind: "allow" })).toThrow(
+        "Development transfer in progress",
+      );
+      if (withdrawn) {
+        peer.withdraw("develop");
+        await settleIO();
+      }
+    } finally {
+      barrier.release();
+    }
+    await outcome;
+    if (withdrawn) expect(await workspace.readDraft("handoff")).toBeUndefined();
+    else {
+      expect((await workspace.readDraft("handoff"))?.draft.source).toBe("whoami");
+      await vi.waitFor(() =>
+        expect(peer.replies()).toMatchObject([
+          {
+            id: "develop",
+            result: {
+              success: false,
+              contentItems: [{ text: '{"status":"denied"}' }],
+            },
+          },
+        ]),
+      );
+    }
+    expect(executor.starts).toHaveLength(0);
   },
 );

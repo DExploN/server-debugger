@@ -1,3 +1,4 @@
+import type { createPluginWorkspace } from "../host/plugins/workspace";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
 import type { createComparisons } from "./comparisons";
@@ -21,7 +22,18 @@ import {
   type SqlSubmission,
 } from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
-import { isDraftBase, isDraftId, isDevThread, isPublishResult } from "../contracts/development";
+import {
+  isDraftBase,
+  isDraftId,
+  isDevThread,
+  isPublishResult,
+  isDraft,
+  isDraftFields,
+  isDraftRevision,
+  isDraftSource,
+  isDraftUpdate,
+  isPluginList,
+} from "../contracts/development";
 import type { createAgentSessions } from "../application/agent/session";
 import type { createDevelopment } from "../application/agent/development";
 import type { Session } from "../application/session";
@@ -49,7 +61,12 @@ interface Services {
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot">;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
-  development?: ReturnType<typeof createDevelopment>;
+  studio?: Pick<
+    ReturnType<typeof createPluginWorkspace>,
+    "listPlugins" | "editPlugin" | "readView" | "updateDraft"
+  >;
+  development?: Omit<ReturnType<typeof createDevelopment>, "history"> &
+    Partial<Pick<ReturnType<typeof createDevelopment>, "history">>;
   actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat"> &
     Partial<Pick<Session, "cancelContainerRequests">>;
 }
@@ -81,6 +98,7 @@ export function registerIpc({
   connectDb,
   submitSql,
   agent,
+  studio,
   development,
   approval,
   comparisons,
@@ -346,7 +364,12 @@ export function registerIpc({
     [sessionChannels.replyPrompt]: serviceAction(
       approval,
       async (service, { id, decision }) => {
-        if (!isSessionIdentifier(id) || !isPromptDecision(decision)) return denied;
+        if (
+          !isSessionIdentifier(id) ||
+          !isPromptDecision(decision) ||
+          (studio && decision.kind === "develop")
+        )
+          return denied;
         return complete(service.replyPrompt(id, decision));
       },
       "id",
@@ -427,6 +450,59 @@ export function registerIpc({
       const value = await service.listChats();
       return isChatList(value) ? { ok: true, value } : denied;
     }),
+    [sessionChannels.listPlugins]: serviceAction(studio, async (service) => {
+      const value = await service.listPlugins();
+      return isPluginList(value) ? { ok: true, value } : denied;
+    }),
+    [sessionChannels.editPlugin]: serviceAction(
+      studio,
+      async (service, { source }, current) => {
+        if (!isDraftSource(source)) return denied;
+        const id = source?.id ?? `draft-${randomUUID()}`;
+        const value = await service.editPlugin({ id, requireInstalled: source !== null }, current);
+        return isDraft(value) && value.id === id ? { ok: true, value } : denied;
+      },
+      "source",
+    ),
+    [sessionChannels.readDraft]: serviceAction(
+      studio,
+      async (service, { draftId }, current) => {
+        if (!isDraftId(draftId)) return denied;
+        const draft = await service.readView(draftId, current);
+        const value = { ...draft, turns: (await development?.history?.(draftId)) ?? [] };
+        return isDraft(value) && value.id === draftId ? { ok: true, value } : denied;
+      },
+      "draftId",
+    ),
+    [sessionChannels.updateDraft]: serviceAction(
+      studio,
+      async (service, { draftId, revision, fields }, current) => {
+        if (!isDraftId(draftId) || !isDraftRevision(revision) || !isDraftFields(fields))
+          return denied;
+        const value = await service.updateDraft(draftId, revision, fields, current);
+        return isDraftUpdate(value) && ("code" in value || value.id === draftId)
+          ? { ok: true, value }
+          : denied;
+      },
+      "draftId",
+      "revision",
+      "fields",
+    ),
+    [sessionChannels.developPrompt]: serviceAction(
+      studio,
+      async (service, { id }, current) => {
+        if (!approval || !isSessionIdentifier(id) || !current()) return denied;
+        const draftId = `draft-${randomUUID()}`;
+        const value = await approval.develop(id, (resolution, canTransfer) =>
+          service.editPlugin(
+            { id: draftId, resolution, includeSource: true },
+            () => current() && canTransfer(),
+          ),
+        );
+        return isDraft(value) && value.id === draftId ? { ok: true, value } : denied;
+      },
+      "id",
+    ),
     [sessionChannels.startDevelopment]: serviceAction(
       development,
       async (service, { draftId }, current) => {
@@ -446,10 +522,21 @@ export function registerIpc({
       "draftId",
       "text",
     ),
+    [sessionChannels.publishDraftRevision]: serviceAction(
+      development,
+      async (service, { draftId, base, revision }, current) => {
+        if (!isDraftId(draftId) || !isDraftBase(base) || !isDraftRevision(revision)) return denied;
+        const value = await service.publishDraft(draftId, base, current, revision);
+        return isPublishResult(value) ? { ok: true, value } : denied;
+      },
+      "draftId",
+      "base",
+      "revision",
+    ),
     [sessionChannels.publishDraft]: serviceAction(
       development,
       async (service, { draftId, base }, current) => {
-        if (!isDraftId(draftId) || !isDraftBase(base)) return denied;
+        if (studio || !isDraftId(draftId) || !isDraftBase(base)) return denied;
         const value = await service.publishDraft(draftId, base, current);
         return isPublishResult(value) ? { ok: true, value } : denied;
       },
@@ -592,6 +679,7 @@ export function attachSession(
       | "submitSql"
       | "agent"
       | "development"
+      | "studio"
       | "approval"
       | "comparisons"
     >
@@ -605,6 +693,7 @@ export function attachSession(
     ...(overrides?.connectDb && { connectDb: overrides.connectDb }),
     ...(overrides?.submitSql && { submitSql: overrides.submitSql }),
     ...(overrides?.agent && { agent: overrides.agent }),
+    ...(overrides?.studio && { studio: overrides.studio }),
     ...(overrides?.development && { development: overrides.development }),
     ...(overrides?.approval && { approval: overrides.approval }),
     ...(overrides?.comparisons && { comparisons: overrides.comparisons }),

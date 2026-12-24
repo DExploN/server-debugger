@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { createDrafts } from "../../src/application/plugins/drafts";
 import { createExecution } from "../../src/application/execute";
 import { compareId, createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
@@ -17,7 +16,11 @@ import { createContainerEngine, nginx } from "./container-engine";
 import { desktopComparison } from "./desktop-comparison";
 import { stage, targets } from "./session";
 
-export async function desktopApproval(session: Session, directory: string) {
+export async function desktopApproval(
+  session: Session,
+  directory: string,
+  draftSources: (string | undefined)[],
+) {
   const catalog = createCatalog(parseManifest);
   for (const id of [nginxLogsId, sshCommandId, compareId]) {
     const result = catalog.register(await readPluginManifest(process.cwd(), id));
@@ -28,15 +31,6 @@ export async function desktopApproval(session: Session, directory: string) {
   let grantCount = 0;
   const executedTexts: string[] = [];
   const executedInputs: (string | undefined)[] = [];
-  const draftSources: (string | undefined)[] = [];
-  const drafts = createDrafts({
-    read: () => Promise.resolve(undefined),
-    create(draft, _proposal, current) {
-      if (!current()) throw new Error("Draft expired");
-      draftSources.push(draft.source);
-      return Promise.resolve(draft);
-    },
-  });
   const prompts = createWorkbenchApproval(session, {
     canDevelop: true,
     allowTemplate(template) {
@@ -124,9 +118,6 @@ export async function desktopApproval(session: Session, directory: string) {
         : ssh.prepareAction(scope, request, final);
     },
     authorizeReplay: (scope, key) => scope.chatId === key.chatId,
-    async onDevelop(resolution, current) {
-      await drafts.openDraft({ id: "fixture-draft", resolution, includeSource: true }, current);
-    },
     maxPending: 8,
   });
   const invoke = createToolInvoker(catalog, execute);

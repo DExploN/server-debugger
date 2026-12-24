@@ -174,8 +174,10 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   await expect(card.getByRole("status")).toBeVisible();
   await button("Создать плагин").click();
   await settled("text-develop").toBe("denied");
+  await expect(page.getByRole("heading", { name: "Черновик утилиты" })).toBeVisible();
   expect(await report()).toMatchObject({ draftSources: ["whoami"], executedTexts: ["whoami"] });
 
+  await page.getByRole("button", { name: "К чату" }).click();
   await start("text-denied", "psql");
   await settled("text-denied").toBe("denied");
   await expect(card).toHaveCount(0);

@@ -309,6 +309,7 @@ test("cancel, develop, invalid input and window close do not execute SQL", async
   modal = await review(page);
   await modal.getByRole("button", { name: "Создать плагин" }).click();
   await expect.poll(async () => (await report(desktop)).developments).toEqual(["SQL query"]);
+  await page.getByRole("button", { name: "К чату" }).click();
   await start(desktop, chat, connection, "close");
   modal = await review(page);
   const id = await promptId(page, chat, "private");

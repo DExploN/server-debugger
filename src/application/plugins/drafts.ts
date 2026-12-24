@@ -1,3 +1,4 @@
+import type { DraftFields } from "../../contracts/development";
 import type { ToolSpec } from "../../contracts/plugin";
 import type { Resolution } from "../approval";
 
@@ -14,6 +15,7 @@ export type DraftSource = {
   readonly id: string;
   readonly resolution?: Extract<Resolution, { kind: "develop" }>;
   readonly includeSource?: boolean;
+  readonly requireInstalled?: boolean;
 };
 
 export function isPublicDraftSource(value: unknown): value is string {
@@ -30,14 +32,36 @@ export function isPublicDraftSource(value: unknown): value is string {
   );
 }
 
+export function updateDraft(
+  id: string,
+  revision: string,
+  fields: DraftFields,
+  copy: { draft: Draft; generation: string } | undefined,
+) {
+  if (!copy || copy.draft.id !== id || copy.generation !== revision) throw new Error("CONFLICT");
+  for (const [value, limit] of [
+    [fields.name, 128],
+    [fields.purpose, 4096],
+  ] as const) {
+    if (typeof value !== "string" || value.length > limit || !value.trim() || value.includes("\0"))
+      throw new Error("INVALID");
+  }
+  return { ...copy.draft, name: fields.name.trim(), description: fields.purpose.trim() };
+}
+
 export function createDrafts(ports: {
   read(id: string): Promise<Draft | undefined>;
-  create(draft: Draft, fromProposal: boolean, current: () => boolean): Promise<Draft>;
+  create(
+    draft: Draft,
+    fromProposal: boolean,
+    current: () => boolean,
+    requireInstalled?: boolean,
+  ): Promise<Draft>;
 }) {
   return {
     async openDraft(
       this: void,
-      { id, resolution, includeSource }: DraftSource,
+      { id, resolution, includeSource, requireInstalled }: DraftSource,
       authorized = () => true,
     ): Promise<Draft> {
       const current = () => authorized() && !resolution?.plan.scope.signal.revoked;
@@ -74,6 +98,7 @@ export function createDrafts(ports: {
         },
         resolution !== undefined,
         current,
+        requireInstalled,
       );
     },
   };

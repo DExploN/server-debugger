@@ -16,13 +16,23 @@ import { join } from "node:path";
 import type { createCatalog } from "../../application/plugins/catalog";
 import {
   createDrafts,
+  updateDraft,
   isPublicDraftSource,
   type Draft,
   type DraftSource,
 } from "../../application/plugins/drafts";
-import { isDraftBase, isDraftId, type PublishResult } from "../../contracts/development";
+import {
+  isDraftBase,
+  isDraftId,
+  isDraftFields,
+  type Draft as DraftView,
+  type DraftFields,
+  type DraftUpdate,
+  type PluginCard,
+  type PublishResult,
+} from "../../contracts/development";
 import { isDraftPath, isWritableDraftPath } from "../../contracts/draft-path";
-import { parsePluginInput } from "../../contracts/plugin";
+import { parseManifest, parsePluginInput } from "../../contracts/plugin";
 import { matchesToolInput } from "../../application/plugins/sdk-input";
 import { hasFields } from "../../contracts/shape";
 import type { Scalar } from "../../contracts/sdk";
@@ -36,6 +46,8 @@ interface WorkingCopy {
   readonly base: string | null;
   readonly generation: string;
   readonly files: Files;
+  readonly fields?: DraftFields;
+  readonly sourceWithheld?: true;
 }
 
 const manifest = "plugin.json";
@@ -182,6 +194,7 @@ export function createPluginWorkspace({
   runPlugin,
   beforeManifest,
   beginInstall,
+  states = () => new Map(),
 }: {
   projectRoot: string;
   stateRoot: string;
@@ -190,6 +203,7 @@ export function createPluginWorkspace({
   runPlugin?: RunPlugin;
   beforeManifest?: () => Promise<void>;
   beginInstall: ReturnType<typeof watchPlugins>["beginInstall"];
+  states?: ReturnType<typeof watchPlugins>["states"];
 }) {
   async function privateDirectory() {
     const directory = join(stateRoot, "plugin-drafts");
@@ -214,8 +228,16 @@ export function createPluginWorkspace({
     });
     if (!bytes) return;
     const copy: unknown = JSON.parse(decoder.decode(bytes));
+    const fieldsKey = "fields";
+    const withheldKey = "sourceWithheld";
+    const optional =
+      copy && typeof copy === "object"
+        ? ([fieldsKey, withheldKey] as const).filter((key) => Object.hasOwn(copy, key))
+        : [];
     if (
-      !hasFields(copy, "draft", "base", "generation", "files") ||
+      !hasFields(copy, "draft", "base", "generation", "files", ...optional) ||
+      (Object.hasOwn(copy, fieldsKey) && !isDraftFields(copy.fields)) ||
+      (Object.hasOwn(copy, withheldKey) && copy.sourceWithheld !== true) ||
       !isDraftBase(copy.base) ||
       typeof copy.generation !== "string" ||
       !/^[a-f0-9-]{36}$/.test(copy.generation)
@@ -244,6 +266,8 @@ export function createPluginWorkspace({
     )
       throw new Error("INVALID");
     return {
+      ...(isDraftFields(copy.fields) && { fields: copy.fields }),
+      ...(copy.sourceWithheld === true && { sourceWithheld: true as const }),
       base: copy.base,
       generation: copy.generation,
       files: checkFiles(copy.files),
@@ -266,9 +290,11 @@ export function createPluginWorkspace({
     const temp = child(directory, "." + randomUUID());
     await using file = await open(temp, "wx", 0o600);
     try {
-      await file.writeFile(JSON.stringify({ ...copy, generation: randomUUID() }));
+      const next = { ...copy, generation: randomUUID() };
+      await file.writeFile(JSON.stringify(next));
       if (!current()) throw new Error("DENIED");
       await rename(temp, child(directory, copy.draft.id));
+      return next;
     } finally {
       await unlink(temp).catch(() => {});
     }
@@ -291,7 +317,7 @@ export function createPluginWorkspace({
       await using directory = await privateDirectory();
       return (await read(directory, id))?.draft;
     },
-    create(draft, fromProposal, current) {
+    create(draft, fromProposal, current, requireInstalled = false) {
       return exclusive(draft.id, async () => {
         const { id } = draft;
         await using directory = await privateDirectory();
@@ -299,6 +325,7 @@ export function createPluginWorkspace({
         await using root = await openRoot(projectRoot);
         await using plugins = await open(child(root, "plugins"), directoryFlags);
         await using existing = await openBundle(plugins, id);
+        if (requireInstalled && !existing) throw new Error("CONFLICT");
         const files = existing ? await readTree(existing) : {};
         // A proposal opens a new ID, never an existing utility's working copy.
         if (existing && fromProposal) throw new Error("CONFLICT");
@@ -316,6 +343,7 @@ export function createPluginWorkspace({
           directory,
           {
             draft: metadata,
+            ...(fromProposal && draft.source === undefined && { sourceWithheld: true as const }),
             base: existing ? fingerprint(files) : null,
             files,
           },
@@ -331,7 +359,108 @@ export function createPluginWorkspace({
     throw new Error(["DENIED", "INVALID", "CONFLICT"].includes(message) ? message : "UNAVAILABLE");
   }
 
+  function view(copy: WorkingCopy): DraftView {
+    const { draft, fields, base, generation, sourceWithheld } = copy;
+    let spec;
+    try {
+      const manifestText = copy.files[manifest];
+      if (manifestText !== undefined) spec = parseManifest(JSON.parse(manifestText));
+    } catch {
+      // An unfinished manifest remains editable and is checked again at publication.
+    }
+    if (spec?.id !== draft.id) spec = undefined;
+    return {
+      id: draft.id,
+      base,
+      revision: generation,
+      name: fields?.name ?? spec?.name ?? draft.name,
+      purpose: fields?.purpose ?? spec?.description ?? draft.description,
+      parameters: spec?.input ?? draft.parameters,
+      output: spec?.result.type ?? draft.output,
+      source: draft.source ?? null,
+      sourceWithheld: sourceWithheld === true,
+      turns: [],
+    };
+  }
+
+  async function readView(id: string, current: () => boolean) {
+    draftId(id);
+    await using directory = await privateDirectory();
+    const copy = await read(directory, id);
+    if (!current() || !copy) throw new Error("DENIED");
+    return view(copy);
+  }
+
+  async function editPlugin(source: DraftSource, current: () => boolean) {
+    draftId(source.id);
+    await drafts.openDraft(source, current);
+    return readView(source.id, current);
+  }
+
   return {
+    editPlugin,
+    readView,
+    async listPlugins(): Promise<PluginCard[]> {
+      await using directory = await privateDirectory();
+      const copies = new Map<string, Draft>();
+      for (const id of await readdir(child(directory, "."))) {
+        if (!isDraftId(id)) continue;
+        const copy = await read(directory, id).catch(() => undefined);
+        if (copy) copies.set(id, copy.draft);
+      }
+      const observed = states();
+      const published = new Map(catalog.published().map((tool) => [tool.id, tool]));
+      return [...new Set([...published.keys(), ...observed.keys(), ...copies.keys()])]
+        .filter(isDraftId)
+        .sort()
+        .map((id) => {
+          const active = published.get(id);
+          const draft = copies.get(id);
+          const status = observed.get(id);
+          return {
+            id,
+            name: active?.name ?? draft?.name ?? id,
+            purpose: active?.description ?? draft?.description ?? id,
+            version: active?.version ?? null,
+            revision: active?.revision ?? null,
+            status:
+              status === "ready" && !active
+                ? "missing"
+                : (status ?? (active ? "ready" : "missing")),
+            draft: draft !== undefined,
+          };
+        });
+    },
+    async updateDraft(
+      id: string,
+      revision: string,
+      fields: DraftFields,
+      current: () => boolean,
+    ): Promise<DraftUpdate> {
+      try {
+        return await exclusive(id, async () => {
+          if (!current()) throw new Error("DENIED");
+          await using directory = await privateDirectory();
+          const copy = await read(directory, id);
+          const draft = updateDraft(id, revision, fields, copy);
+          if (!copy) throw new Error("CONFLICT");
+          const next = await persist(
+            directory,
+            {
+              ...copy,
+              draft,
+              fields: { name: draft.name, purpose: draft.description },
+            },
+            current,
+          );
+          return view(next);
+        });
+      } catch (error) {
+        if (error instanceof Error && (error.message === "CONFLICT" || error.message === "INVALID"))
+          return { code: error.message };
+        safe(error);
+      }
+    },
     async openDraft(this: void, source: DraftSource, current = () => true) {
       draftId(source.id);
       return await drafts.openDraft(source, current).catch(safe);
@@ -379,16 +508,35 @@ export function createPluginWorkspace({
       id: string,
       base: string | null,
       authorized = () => true,
+      revision?: string,
     ): Promise<PublishResult> {
       try {
         return await exclusive(id, async () => {
           if (!authorized()) return { code: "UNAVAILABLE" };
           await using directory = await privateDirectory();
           const copy = await read(directory, id);
-          if (!copy || copy.base !== base) return { code: "CONFLICT" };
-          const files = checkFiles(copy.files);
-          const manifestText = files[manifest];
-          if (manifestText === undefined) return { code: "INVALID" };
+          if (
+            !copy ||
+            copy.base !== base ||
+            (revision !== undefined && copy.generation !== revision)
+          )
+            return { code: "CONFLICT" };
+          const originalManifest = copy.files[manifest];
+          if (originalManifest === undefined) return { code: "INVALID" };
+          const raw: unknown = JSON.parse(originalManifest);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { code: "INVALID" };
+          const manifestText = copy.fields
+            ? JSON.stringify(
+                {
+                  ...raw,
+                  name: copy.fields.name,
+                  description: copy.fields.purpose,
+                },
+                null,
+                2,
+              ) + "\n"
+            : originalManifest;
+          const files = checkFiles({ ...copy.files, [manifest]: manifestText });
 
           await using root = await openRoot(projectRoot);
           await using plugins = await open(child(root, "plugins"), directoryFlags);

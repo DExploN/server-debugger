@@ -1,3 +1,4 @@
+import { desktopStudio } from "./desktop-studio";
 import { desktopApproval } from "./desktop-approval";
 import { desktopSql } from "./desktop-sql";
 import { EventEmitter } from "node:events";
@@ -25,6 +26,7 @@ let history: AgentSessionView | undefined;
 let approvals: Awaited<ReturnType<typeof desktopApproval>>;
 let sql: Awaited<ReturnType<typeof desktopSql>>;
 let liveAudit = false;
+let studio: Awaited<ReturnType<typeof desktopStudio>>;
 
 function snapshot(): SessionView {
   const current = session.snapshot();
@@ -48,6 +50,7 @@ function snapshot(): SessionView {
 }
 
 const controls = {
+  studio: () => studio.controls,
   comparison() {
     liveAudit = true;
     return approvals.comparison.controls;
@@ -116,11 +119,14 @@ globalThis.desktopTest = controls;
 app
   .whenReady()
   .then(async () => {
-    approvals = await desktopApproval(session, app.getPath("userData"));
-    sql = await desktopSql(session, app.getPath("userData"), approvals.prompts);
+    studio = await desktopStudio(app.getPath("userData"), session);
+    approvals = await desktopApproval(session, app.getPath("userData"), studio.sshSources);
+    sql = await desktopSql(session, app.getPath("userData"), approvals.prompts, studio.sqlDrafts);
     const win = openWindow();
     closing = attachSession(win, session, {
       approval: approvals.prompts,
+      studio: studio.studio,
+      development: studio.development,
       comparisons: approvals.comparison.comparisons,
       connectDb: sql.connectDb,
       submitSql: sql.submitSql,

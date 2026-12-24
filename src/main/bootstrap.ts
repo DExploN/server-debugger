@@ -160,6 +160,7 @@ async function startDesktop() {
       catalog,
       installer: resolve(__dirname, "../workers/plugin-install"),
       beginInstall: watcher.beginInstall,
+      states: watcher.states,
       ...(plugins && { runPlugin: plugins.runPlugin }),
     });
   const prompts = createWorkbenchApproval(session, {
@@ -179,18 +180,6 @@ async function startDesktop() {
     approval,
     authorizeReplay,
     maxPending: 4,
-    ...(drafts && {
-      async onDevelop(
-        resolution: Parameters<typeof drafts.openDraft>[0]["resolution"] & object,
-        current: () => boolean,
-      ) {
-        const draft = await drafts.openDraft(
-          { id: `draft-${randomUUID()}`, resolution, includeSource: true },
-          current,
-        );
-        if (development) await development.startDevelopment(draft.id, current);
-      },
-    }),
   };
   const execute = ssh
     ? createExecution({ ...ssh, ...execution })
@@ -303,6 +292,7 @@ async function startDesktop() {
       approval: prompts,
       ...(comparisons && { comparisons }),
       ...(development && { development }),
+      ...(drafts && { studio: drafts }),
       readSession: async () => {
         const entries = servers.length ? await audit.entries({}) : [];
         const snapshot = session.snapshot();

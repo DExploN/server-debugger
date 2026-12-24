@@ -26,7 +26,12 @@ interface Workspace {
     text: string | null,
     current: () => boolean,
   ): Promise<string | null>;
-  saveDraft(id: string, base: string | null, current?: () => boolean): Promise<PublishResult>;
+  saveDraft(
+    id: string,
+    base: string | null,
+    current?: () => boolean,
+    revision?: string,
+  ): Promise<PublishResult>;
 }
 
 type Link = {
@@ -142,7 +147,12 @@ export function createDevelopment(
     }
   }
 
-  async function publishDraft(draftId: string, base: string | null, authorized = () => true) {
+  async function publishDraft(
+    draftId: string,
+    base: string | null,
+    authorized = () => true,
+    revision?: string,
+  ) {
     if (!authorized()) throw new Error("DENIED");
     if (busy.has(draftId)) return { code: "CONFLICT" } as const;
     busy.add(draftId);
@@ -150,7 +160,7 @@ export function createDevelopment(
       const opening = links.get(draftId);
       const link = await opening?.catch(() => undefined);
       if (!authorized()) throw new Error("DENIED");
-      const result = await workspace.saveDraft(draftId, base, authorized);
+      const result = await workspace.saveDraft(draftId, base, authorized, revision);
       if ((result === "published" || result === "unchanged") && link) {
         links.delete(draftId);
         await link.port.close().catch(() => {});
@@ -161,7 +171,12 @@ export function createDevelopment(
     }
   }
 
-  return { startDevelopment, requestChange, publishDraft };
+  async function history(draftId: string) {
+    const link = await links.get(draftId)?.catch(() => undefined);
+    return link?.turns.slice() ?? [];
+  }
+
+  return { startDevelopment, requestChange, publishDraft, history };
 }
 
 async function finishTurn(

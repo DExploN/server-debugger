@@ -35,11 +35,15 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "connectDb",
       "decideContainer",
       "decideTemplate",
+      "developPrompt",
+      "editPlugin",
       "interrupt",
       "listChats",
+      "listPlugins",
       "onChange",
       "openChat",
       "publishDraft",
+      "readDraft",
       "replyFields",
       "replyPrompt",
       "requestChange",
@@ -50,6 +54,7 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "snapshot",
       "startDevelopment",
       "submitSql",
+      "updateDraft",
     ],
     require: "undefined",
   });
@@ -233,9 +238,14 @@ test("starts the built product with an isolated profile", async ({ profile }) =>
     await expect(status).toHaveText("В профиле SSH отсутствуют необходимые файлы.");
     firstSessionId = snapshot.sessionId;
     expect(firstSessionId).not.toBe("");
-    expect(await page.evaluate(() => window.ide.publishDraft("unopened-draft", null))).toEqual({
-      code: "CONFLICT",
-    });
+    await expect(
+      page.evaluate(() => window.ide.publishDraft("unopened-draft", null)),
+    ).rejects.toThrow("Unable to handle the agent command");
+    expect(
+      await page.evaluate(() =>
+        window.ide.publishDraft("unopened-draft", null, "00000000-0000-0000-0000-000000000000"),
+      ),
+    ).toEqual({ code: "CONFLICT" });
     expect(await page.evaluate(() => window.ide.snapshot())).toEqual(snapshot);
     expect(await desktop.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
     const cache = await desktop.evaluate(({ app }) => {
