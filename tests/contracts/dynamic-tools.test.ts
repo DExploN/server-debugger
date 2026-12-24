@@ -1,0 +1,289 @@
+import { expect, onTestFinished, test, vi } from "vitest";
+import type { DiagnosticCatalog } from "../../src/application/agent/tools";
+import { createSession } from "../../src/application/session";
+import { attachDynamicTools, diagnosticTools } from "../../src/host/codex/dynamic";
+import { decodeRequest } from "../../src/host/codex/protocol";
+import { accountRead, accountResult, settleIO } from "../fixtures/codex/peer";
+import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
+
+async function setup(timeout?: number) {
+  const session = createSession([], "fixture-session");
+  const scope = session.scope(session.openChat("Fixture"));
+  const peer = await toolPeer(timeout);
+  let revision = "v1";
+  const summary = () => ({ id: "sample", name: "Sample", description: "Read a fixture", revision });
+  const invokeTool = vi.fn<DiagnosticCatalog["invokeTool"]>(() =>
+    Promise.resolve({ status: "ok" }),
+  );
+  const router = attachDynamicTools(peer.transport, {
+    profileId: "fixture-profile",
+    scope,
+    threadId,
+    tools: {
+      search: (_scope, query) => (query === "sample" ? [summary()] : []),
+      describe: (_scope, id) => (id === "sample" ? { ...summary(), input: {} } : undefined),
+      invokeTool,
+    },
+  });
+  onTestFinished(() => {
+    router.close();
+    peer.close();
+  });
+  router.start(turnId);
+  return {
+    peer,
+    router,
+    invokeTool,
+    scope,
+    refresh: () => {
+      revision = "v2";
+    },
+  };
+}
+
+function response(id: string | number, success: boolean, value: unknown) {
+  return {
+    id,
+    result: { success, contentItems: [{ type: "inputText", text: JSON.stringify(value) }] },
+  };
+}
+
+test("advertises exactly three flat functions in the pinned thread schema", () => {
+  const dynamicTools = diagnosticTools();
+  expect(dynamicTools.map(({ name }) => name)).toEqual([
+    "search_tools",
+    "describe_tool",
+    "execute_tool",
+  ]);
+  expect(
+    decodeRequest({
+      id: 0,
+      method: "thread/start",
+      params: { isolatedDynamicTools: true, dynamicTools },
+    }),
+  ).toMatchObject({ params: { dynamicTools } });
+  expect(() =>
+    decodeRequest({
+      id: 0,
+      method: "thread/resume",
+      params: { threadId, dynamicTools },
+    }),
+  ).toThrow();
+});
+
+test("an item completed with failure rejects a late request", async () => {
+  const { peer, invokeTool } = await setup();
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  peer.item("execute_tool", args);
+  peer.send({
+    method: "item/completed",
+    params: {
+      threadId,
+      turnId,
+      item: {
+        type: "dynamicToolCall",
+        id: "call",
+        namespace: null,
+        tool: "execute_tool",
+        arguments: args,
+        status: "failed",
+      },
+    },
+  });
+  peer.call(1, "execute_tool", args);
+  await settleIO();
+  expect(invokeTool).not.toHaveBeenCalled();
+  expect(peer.replies()).toEqual([response(1, false, { code: "DENIED" })]);
+});
+
+test("an old queued result becomes a refusal at stdin drain", async () => {
+  const { peer, router, invokeTool } = await setup();
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  peer.holdWrites();
+  const account = peer.transport.request(accountRead);
+  peer.item("execute_tool", args);
+  peer.call(42, "execute_tool", args);
+  await settleIO();
+  expect(invokeTool).toHaveBeenCalledTimes(1);
+  expect(peer.replies()).toEqual([accountRead]);
+  router.end();
+  router.start("next");
+  peer.send({ id: accountRead.id, result: accountResult });
+  await account;
+  peer.releaseWrites();
+  await settleIO();
+  expect(peer.replies()).toEqual([
+    accountRead,
+    { id: 42, result: { success: false, contentItems: [] } },
+  ]);
+});
+
+test("a completed call returns its status to an identical new RPC without replaying output", async () => {
+  const { peer, invokeTool } = await setup();
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  const output = { status: "ok", stdout: { value: "first result", sources: ["public"] } } as const;
+  invokeTool.mockResolvedValueOnce({ status: "ok", output });
+  peer.item("execute_tool", args);
+  peer.call(1, "execute_tool", args);
+  await settleIO();
+  peer.send({
+    method: "item/completed",
+    params: {
+      threadId,
+      turnId,
+      item: {
+        type: "dynamicToolCall",
+        id: "call",
+        namespace: null,
+        tool: "execute_tool",
+        arguments: args,
+        status: "completed",
+      },
+    },
+  });
+  peer.call(2, "execute_tool", args);
+  peer.call(3, "execute_tool", { ...args, args: { other: true } });
+  await settleIO();
+  expect(invokeTool).toHaveBeenCalledTimes(1);
+  expect(peer.replies()).toEqual([
+    response(1, true, { status: "ok", output }),
+    response(2, true, { status: "ok" }),
+    response(3, false, { code: "DENIED" }),
+  ]);
+});
+
+test("search and describe use the live catalog in the same turn", async () => {
+  const { peer, invokeTool, refresh, scope } = await setup();
+  const describe = { toolId: "sample" };
+  peer.item("describe_tool", describe, { id: "before" });
+  peer.call(1, "describe_tool", describe, { callId: "before" });
+  await settleIO();
+  expect(peer.replies()).toEqual([
+    response(1, true, {
+      id: "sample",
+      name: "Sample",
+      description: "Read a fixture",
+      revision: "v1",
+      input: {},
+    }),
+  ]);
+
+  refresh();
+  const search = { query: "sample" };
+  const old = { ...describe, revision: "v1", args: {} };
+  const current = { ...old, revision: "v2" };
+  peer.item("search_tools", search, { id: "live-search" });
+  peer.call(2, "search_tools", search, { callId: "live-search" });
+  peer.item("execute_tool", old, { id: "old" });
+  peer.call(3, "execute_tool", old, { callId: "old" });
+  peer.item("execute_tool", current, { id: "new" });
+  peer.call(4, "execute_tool", current, { callId: "new" });
+  await settleIO();
+  expect(peer.replies()).toEqual([
+    response(1, true, {
+      id: "sample",
+      name: "Sample",
+      description: "Read a fixture",
+      revision: "v1",
+      input: {},
+    }),
+    response(2, true, [
+      { id: "sample", name: "Sample", description: "Read a fixture", revision: "v2" },
+    ]),
+    response(3, false, { code: "STALE", message: "Call describe_tool again" }),
+    response(4, true, { status: "ok" }),
+  ]);
+  expect(invokeTool).toHaveBeenCalledExactlyOnceWith(
+    scope,
+    {
+      key: {
+        profileId: "fixture-profile",
+        sessionId: scope.sessionId,
+        chatId: scope.chatId,
+        dialogId: threadId,
+        turnId,
+        callId: "new",
+      },
+      ...current,
+    },
+    expect.objectContaining({ guard: expect.anything() }),
+  );
+});
+
+test("rejects foreign bindings, mismatched items and malformed arguments", async () => {
+  const { peer, invokeTool } = await setup();
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  peer.item("execute_tool", args);
+  peer.send({
+    method: "item/tool/call",
+    params: {
+      threadId,
+      turnId,
+      callId: "call",
+      namespace: null,
+      tool: "execute_tool",
+      arguments: args,
+    },
+  });
+  await settleIO();
+  expect(peer.replies()).toEqual([]);
+  peer.call(1, "execute_tool", args, { threadId: "foreign" });
+  peer.call(2, "execute_tool", args, { turnId: "foreign" });
+  peer.call(3, "execute_tool", args, { namespace: "foreign" });
+  peer.call(4, "execute_tool", args, { arguments: { ...args, chatId: "foreign" } });
+  peer.call(5, "sample", args);
+  peer.call(6, "execute_tool", { ...args, args: { foreign: true } });
+  await settleIO();
+  expect(invokeTool).not.toHaveBeenCalled();
+  expect(peer.replies()).toEqual(
+    [1, 2, 3, 4, 5, 6].map((id) => response(id, false, { code: "DENIED" })),
+  );
+});
+
+test("a missing item times out once and a late item does not revive the call", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { peer, invokeTool } = await setup(100);
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  peer.call(1, "execute_tool", args);
+  await settleIO();
+  await vi.advanceTimersByTimeAsync(100);
+  peer.item("execute_tool", args);
+  await settleIO();
+  expect(peer.replies()).toEqual([
+    {
+      id: 1,
+      result: {
+        success: false,
+        contentItems: [
+          {
+            type: "inputText",
+            text: "Codex server request timed out",
+          },
+        ],
+      },
+    },
+  ]);
+  expect(invokeTool).not.toHaveBeenCalled();
+});
+
+test("duplicate requests share the item deadline", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { peer, invokeTool } = await setup();
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  peer.call(1, "execute_tool", args);
+  await settleIO();
+  await vi.advanceTimersByTimeAsync(1_500);
+  peer.call(2, "execute_tool", args);
+  await settleIO();
+  await vi.advanceTimersByTimeAsync(500);
+  peer.item("execute_tool", args);
+  await settleIO();
+  expect(peer.replies()).toEqual([1, 2].map((id) => response(id, false, { code: "DENIED" })));
+  expect(invokeTool).not.toHaveBeenCalled();
+});

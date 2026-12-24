@@ -1,7 +1,8 @@
 #!/bin/sh
-# Run from make check with the isolated QEMU probe image.
+# Run from the QEMU snapshot controller in the isolated guest runner.
 set -eu
-test "$(id -u):$(id -g)" = 1000:1000
+test "$(id -u)" -ne 0
+test "$(id -u):$(id -g)" = "$SD_QEMU_RUNNER_USER"
 work=$(mktemp -d "$SD_OUT/codex-qemu-XXXXXX")
 guest="$work/root"
 mkdir -p "$guest/bin" "$guest/dev" "$guest/proc" "$guest/etc" "$guest/tmp" "$guest/workspace"
@@ -19,9 +20,10 @@ ldd /usr/local/bin/node | awk '/=> \/|^[[:space:]]*\/.*ld-linux/ {
   mkdir -p "$guest$(dirname "$path")"
   cp -L "$path" "$guest$path"
 done
-pnpm exec tsc --target ES2024 --module NodeNext --lib ES2024 --types node --strict \
+pnpm exec tsc --target ES2024 --module ES2022 --moduleResolution Bundler --lib ES2024 --types node --strict \
   --rootDir . --outDir "$guest/workspace" tests/fixtures/codex/qemu.ts
 printf '{"type":"module"}\n' > "$guest/workspace/package.json"
+node -e 'import(process.argv[1])' "$guest/workspace/src/host/codex/runtime.js"
 printf 'root:x:0:0:root:/:/bin/sh\nnode:x:1000:1000:Node:/home/node:/bin/sh\n' > "$guest/etc/passwd"
 printf 'root:x:0:\nnode:x:1000:\n' > "$guest/etc/group"
 cp tests/environment/codex-qemu-init.sh "$guest/init"

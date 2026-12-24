@@ -42,6 +42,7 @@ type FrameHandlers = {
 
 type QueuedFrame = {
   line: string;
+  fallback?: { line: string; current: () => boolean };
   beforeWrite?: () => void;
   afterWrite?: () => void;
 };
@@ -156,8 +157,9 @@ export function createFrameTransport(
       // Guard against writes initiated by a synchronous reply.
       blocked = true;
       try {
+        const line = frame.fallback && !frame.fallback.current() ? frame.fallback.line : frame.line;
         frame.beforeWrite?.();
-        blocked = !stdin.write(frame.line);
+        blocked = !stdin.write(line);
         if (!closed) frame.afterWrite?.();
       } catch {
         close(failure("IO", "Codex stdin write failed"));
@@ -170,17 +172,28 @@ export function createFrameTransport(
     pump();
   }
 
-  function write(frame: object, callbacks?: Omit<QueuedFrame, "line">): () => void {
-    if (closed) throw closed;
-    if (outgoing.length >= maxOutgoingFrames) {
-      throw failure("QUEUE_FULL", "Codex stdin queue is full");
-    }
+  function encodeLine(frame: object): string {
     const line = JSON.stringify(frame);
     if (line === undefined) throw failure("FRAME", "Codex frame is not serializable");
     if (Buffer.byteLength(line) > maxFrameBytes) {
       throw failure("TOO_LARGE", "Codex frame exceeds the byte limit");
     }
-    const queued = { line: line + "\n", ...callbacks };
+    return line + "\n";
+  }
+
+  function write(frame: object, callbacks?: WriteCallbacks): () => void {
+    if (closed) throw closed;
+    if (outgoing.length >= maxOutgoingFrames) {
+      throw failure("QUEUE_FULL", "Codex stdin queue is full");
+    }
+    const { fallback, ...lifecycle } = callbacks ?? {};
+    const queued: QueuedFrame = {
+      ...lifecycle,
+      line: encodeLine(frame),
+      ...(fallback && {
+        fallback: { line: encodeLine(fallback.frame), current: fallback.current },
+      }),
+    };
     outgoing.push(queued);
     pump();
     return () => {
@@ -211,17 +224,22 @@ export function createFrameTransport(
 }
 
 type FrameListener = (epoch: string, frame: IncomingFrame) => void;
+type WriteCallbacks = Omit<QueuedFrame, "line" | "fallback"> & {
+  fallback?: { frame: object; current: () => boolean };
+};
 
 type IncomingCall = {
   threadId: string;
+  signal: AbortSignal;
   finish(): void;
-  reply(frame: RpcReply): void;
+  reply(frame: RpcReply, current?: () => boolean): void;
 };
 
 export type Transport = {
   readonly closed: Promise<void>;
   request(frame: ClientRequest): Promise<RpcReply>;
-  respond(id: RpcId, reply: RpcReply): void;
+  respond(id: RpcId, reply: RpcReply, current?: () => boolean): void;
+  requestSignal(id: RpcId): AbortSignal | undefined;
   onFrame(listener: FrameListener): () => void;
   close(): void;
 };
@@ -272,7 +290,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
     idBytes += bytes;
   }
 
-  function writeRequired(frame: object, callbacks?: Omit<QueuedFrame, "line">) {
+  function writeRequired(frame: object, callbacks?: WriteCallbacks) {
     try {
       const cancel = frames.write(frame, callbacks);
       if (closed) throw closed;
@@ -315,22 +333,31 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
         throw new ProtocolError("FRAME");
       }
       let cancelReply: (() => void) | undefined;
+      const waiting = new AbortController();
       const finish = () => {
         incoming.delete(id);
         clearTimeout(timer);
         cancelReply?.();
         release();
+        waiting.abort();
       };
       const pending: IncomingCall = {
         threadId: params.threadId,
+        signal: waiting.signal,
         finish,
-        reply(reply) {
+        reply(reply, current) {
           if (cancelReply) return;
-          cancelReply = writeRequired(reply, { beforeWrite: finish });
+          cancelReply = writeRequired(reply, {
+            beforeWrite: finish,
+            ...(current && {
+              fallback: { current, frame: { id, result: { success: false, contentItems: [] } } },
+            }),
+          });
         },
       };
       const timer = setTimeout(() => {
         if (incoming.get(id) !== pending) return;
+        waiting.abort();
         cancelReply?.();
         cancelReply = undefined;
         try {
@@ -364,6 +391,8 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
           break;
         }
         case "item/agentMessage/delta":
+        case "item/started":
+        case "item/completed":
         case "turn/started":
         case "turn/completed":
           break;
@@ -451,17 +480,18 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
         }
       });
     },
-    respond(id, reply) {
+    respond(id, reply, current) {
       const pending = incoming.get(id);
-      if (!pending) return;
+      if (!pending || pending.signal.aborted) return;
       const checked = decodeReply(reply);
       if (checked.id !== id) throw new ProtocolError("INVALID_ID");
       if ("result" in checked) {
         if (handshake !== "ready") throw new ProtocolError("FRAME");
         decodeToolResult(checked.result);
       }
-      pending.reply(checked);
+      pending.reply(checked, current);
     },
+    requestSignal: (id) => incoming.get(id)?.signal,
     onFrame(listener) {
       if (!closed) listeners.add(listener);
       return () => listeners.delete(listener);

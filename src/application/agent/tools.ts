@@ -1,0 +1,81 @@
+import type { ToolCall, ToolSpec, ToolSummary } from "../../contracts/plugin.js";
+import { truncateValue } from "../../domain/disclosure.js";
+import type { ActionGuard, ActionReply, ToolInvocationOptions } from "../ports.js";
+import type { Scope } from "../session.js";
+
+export interface DiagnosticCatalog {
+  search(scope: Scope, query: string): readonly ToolSummary[];
+  describe(scope: Scope, id: string): (ToolSummary & { input: ToolSpec["input"] }) | undefined;
+  invokeTool(scope: Scope, call: ToolCall, options: ToolInvocationOptions): Promise<ActionReply>;
+}
+
+export interface Binding {
+  readonly profileId: string;
+  readonly scope: Scope;
+  readonly threadId: string;
+  readonly turnId: string;
+}
+
+export type DiagnosticInput =
+  | { tool: "search_tools"; query: string }
+  | { tool: "describe_tool"; toolId: string }
+  | { tool: "execute_tool"; toolId: string; revision: string; args: Record<string, unknown> };
+
+export function toolResponse(success: boolean, value: unknown) {
+  const { value: clipped, truncated } = truncateValue(JSON.stringify(value), 32_768);
+  const text = truncated ? clipped + "\n[truncated]" : clipped;
+  return { success, contentItems: [{ type: "inputText" as const, text }] };
+}
+
+export async function handleToolCall(
+  catalog: DiagnosticCatalog,
+  binding: Binding,
+  callId: string,
+  input: DiagnosticInput,
+  guard: ActionGuard,
+) {
+  if (!guard.current()) return toolResponse(false, { code: "DENIED" });
+  const { scope, profileId, threadId, turnId } = binding;
+  switch (input.tool) {
+    case "search_tools":
+      return toolResponse(true, catalog.search(scope, input.query).slice(0, 20));
+    case "describe_tool": {
+      const tool = catalog.describe(scope, input.toolId);
+      if (!tool) return toolResponse(false, { code: "UNAVAILABLE" });
+      const { id, name, description, revision, input: schema } = tool;
+      return toolResponse(true, { id, name, description, revision, input: schema });
+    }
+    case "execute_tool": {
+      const tool = catalog.describe(scope, input.toolId);
+      if (!tool) return toolResponse(false, { code: "UNAVAILABLE" });
+      if (tool.revision !== input.revision) {
+        return toolResponse(false, { code: "STALE", message: "Call describe_tool again" });
+      }
+      const reply = await catalog.invokeTool(
+        scope,
+        {
+          key: {
+            profileId,
+            sessionId: scope.sessionId,
+            chatId: scope.chatId,
+            dialogId: threadId,
+            turnId,
+            callId,
+          },
+          toolId: input.toolId,
+          revision: input.revision,
+          args: input.args,
+        },
+        { guard },
+      );
+      const success = reply.status === "ok" && !reply.code;
+      return {
+        response: toolResponse(success, reply),
+        replay: toolResponse(success, {
+          status: reply.status,
+          ...(reply.code && { code: reply.code }),
+        }),
+      };
+    }
+  }
+}

@@ -149,7 +149,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         afterStart: () => parent?.afterStart?.() ?? parent?.current() ?? true,
       };
     },
-    search(_scope: Scope, query: string): ToolSummary[] {
+    search(this: void, _scope: Scope, query: string): ToolSummary[] {
       const term = query.trim().toLowerCase();
       return tools
         .values()
@@ -169,7 +169,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         capabilities: tool.capabilities.filter((cap) => cap !== "sftp"),
       };
     },
-    describe(_scope: Scope, id: string): PublishedTool | undefined {
+    describe(this: void, _scope: Scope, id: string): PublishedTool | undefined {
       const tool = tools.get(id)?.tool;
       return tool && (JSON.parse(JSON.stringify(tool)) as PublishedTool);
     },

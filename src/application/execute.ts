@@ -357,7 +357,7 @@ export function createExecution(ports: ExecutionPorts) {
               audit.assertCanStart(intent);
               let result: Promise<Outcome> | undefined;
               try {
-                result = (local ?? ports.executor).start(plan);
+                if (ownsPlan(plan)) result = (local ?? ports.executor).start(plan);
               } catch {
                 reply = notSent;
               }

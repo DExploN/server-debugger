@@ -26,7 +26,7 @@ type ThreadOptions = {
   sandbox?: "read-only" | "workspace-write" | "danger-full-access" | null;
 };
 
-type DynamicTool = {
+export type DynamicToolSpec = {
   type: "function";
   name: string;
   description: string;
@@ -54,7 +54,7 @@ type RequestParams = {
   "thread/start": ThreadOptions & {
     ephemeral?: boolean | null;
     isolatedDynamicTools?: boolean;
-    dynamicTools?: readonly DynamicTool[] | null;
+    dynamicTools?: readonly DynamicToolSpec[] | null;
     baseInstructions?: string;
     developerInstructions?: string;
     environments?: readonly [];
@@ -221,6 +221,10 @@ export function decodeFrame(line: string): IncomingFrame {
   switch (method) {
     case "item/agentMessage/delta":
       check(object(params) && hasTurnIds(params) && string(params.itemId) && string(params.delta));
+      break;
+    case "item/started":
+    case "item/completed":
+      check(object(params) && hasTurnIds(params) && object(params.item));
       break;
     case "turn/started":
     case "turn/completed":

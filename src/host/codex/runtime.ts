@@ -6,7 +6,9 @@ import { Writable } from "node:stream";
 import { codexContext } from "./process.js";
 import type { ReserveCodexRuntime } from "./process.js";
 import { CodexError, openAgent } from "./isolation.js";
-import type { AgentMode, AgentPort } from "./isolation.js";
+import type { AgentMode, AgentPort, DiagnosticContext } from "./isolation.js";
+import type { DiagnosticCatalog } from "../../application/agent/tools.js";
+import type { Scope } from "../../application/session.js";
 
 async function trustedExecutable(file: string) {
   if (!isAbsolute(file) || (await realpath(file)) !== file) return false;
@@ -166,36 +168,49 @@ export function reserveDiagnosticRuntime(
   };
 }
 
-export function createCodexHost(userData: string, reserve = reserveDiagnosticRuntime()) {
+export function createCodexHost(
+  userData: string,
+  reserve = reserveDiagnosticRuntime(),
+  tools?: DiagnosticCatalog,
+) {
   const directory = join(userData, "codex-sessions");
   const context = codexContext({
     directory,
     binary: CODEX_BINARY,
     reserve,
   });
-  return trackCodexPorts((mode) =>
-    openAgent(mode, {
-      async prepare(mode) {
-        await mkdir(directory, { mode: 0o700 }).catch((error: unknown) => {
-          if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST")
-            throw error;
-        });
-        return context.prepare(mode);
+  return trackCodexPorts((mode, scope) => {
+    const diagnostic: DiagnosticContext | undefined =
+      tools && scope ? { profileId: "local-diagnostic", scope, tools } : undefined;
+    if (tools && mode === "diagnostic" && (!scope || scope.signal.revoked)) {
+      return Promise.reject(new CodexError("DENIED"));
+    }
+    return openAgent(
+      mode,
+      {
+        async prepare(mode) {
+          await mkdir(directory, { mode: 0o700 }).catch((error: unknown) => {
+            if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST")
+              throw error;
+          });
+          return context.prepare(mode);
+        },
       },
-    }),
-  );
+      diagnostic,
+    );
+  });
 }
 
-export function trackCodexPorts(open: (mode: AgentMode) => Promise<AgentPort>) {
+export function trackCodexPorts(open: (mode: AgentMode, scope?: Scope) => Promise<AgentPort>) {
   const ports = new Set<AgentPort>();
   const opening = new Set<Promise<AgentPort>>();
   let shuttingDown = false;
   let shutdown: Promise<void> | undefined;
   let cleanupFailed = false;
   return {
-    openAgent(mode: AgentMode) {
+    openAgent(mode: AgentMode, scope?: Scope) {
       if (shuttingDown) return Promise.reject(new Error("Codex host is closed"));
-      const pending = open(mode).then((port) => {
+      const pending = open(mode, scope).then((port) => {
         ports.add(port);
         port.closed.then(
           () => ports.delete(port),

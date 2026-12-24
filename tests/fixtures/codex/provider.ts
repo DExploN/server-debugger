@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 
-export async function fakeProvider() {
+export async function fakeProvider(firstCall?: { name: string; arguments: string }) {
   const requests: unknown[] = [];
   let connections = 0;
   const server = createServer((request, response) => {
@@ -17,7 +17,22 @@ export async function fakeProvider() {
     request.on("end", () => {
       requests.push(JSON.parse(body));
       response.writeHead(200, { "content-type": "text/event-stream" });
-      const result = { id: "fixture_response", status: "completed", output: [] };
+      const item =
+        firstCall && requests.length === 1
+          ? { type: "function_call", id: "fixture_item", call_id: "fixture_call", ...firstCall }
+          : undefined;
+      if (item) {
+        for (const type of ["response.output_item.added", "response.output_item.done"]) {
+          response.write(
+            "event: " +
+              type +
+              "\ndata: " +
+              JSON.stringify({ type, item, output_index: 0 }) +
+              "\n\n",
+          );
+        }
+      }
+      const result = { id: "fixture_response", status: "completed", output: item ? [item] : [] };
       response.end(
         "event: response.completed\ndata: " +
           JSON.stringify({ type: "response.completed", response: result }) +

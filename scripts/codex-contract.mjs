@@ -44,6 +44,8 @@ import type { DynamicToolCallParams } from "./bindings/v2/DynamicToolCallParams"
 import type { DynamicToolCallResponse } from "./bindings/v2/DynamicToolCallResponse";
 import type { GetAccountParams } from "./bindings/v2/GetAccountParams";
 import type { GetAccountResponse } from "./bindings/v2/GetAccountResponse";
+import type { ItemCompletedNotification } from "./bindings/v2/ItemCompletedNotification";
+import type { ItemStartedNotification } from "./bindings/v2/ItemStartedNotification";
 import type { ThreadResumeParams } from "./bindings/v2/ThreadResumeParams";
 import type { ThreadResumeResponse } from "./bindings/v2/ThreadResumeResponse";
 import type { ThreadStartParams } from "./bindings/v2/ThreadStartParams";
@@ -141,6 +143,16 @@ const call = {
 const structuredCall = {
   ...call, supportedResultFormat: "structuredContent",
 } satisfies DynamicToolCallParams;
+const item = {
+  threadId, turnId, startedAtMs: 0,
+  item: {
+    type: "dynamicToolCall", id: call.callId, namespace: call.namespace, tool: call.tool,
+    arguments: call.arguments, status: "inProgress", contentItems: null, success: null, durationMs: null,
+  },
+} satisfies ItemStartedNotification;
+const completedItem = {
+  threadId, turnId, completedAtMs: 0, item: { ...item.item, status: "failed" },
+} satisfies ItemCompletedNotification;
 const result = {
   contentItems: [{ type: "inputText", text: "fixture" }], success: true,
 } satisfies DynamicToolCallResponse;

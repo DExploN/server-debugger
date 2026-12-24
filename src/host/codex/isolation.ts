@@ -1,5 +1,8 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { DiagnosticCatalog } from "../../application/agent/tools.js";
+import type { Scope } from "../../application/session.js";
+import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
 import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, AgentMode, PreparedCodex } from "./process.js";
 import { decodeResult } from "./protocol.js";
@@ -51,13 +54,11 @@ const states = new WeakMap<
   }
 >();
 
-const tool = {
-  type: "function",
-  name: "describe_tool",
-  description: "Describe a fixture tool",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
-  deferLoading: false,
-} as const;
+export type DiagnosticContext = {
+  readonly scope: Scope;
+  readonly profileId: string;
+  readonly tools: DiagnosticCatalog;
+};
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -184,7 +185,12 @@ function checkConfiguration(value: Record<string, unknown>, codexHome: string) {
   for (const [key, value] of Object.entries(activeFeatures)) same(value, allowedFeatures[key]);
 }
 
-export async function openAgent(mode: AgentMode, context: AgentContext): Promise<AgentPort> {
+export async function openAgent(
+  mode: AgentMode,
+  context: AgentContext,
+  diagnostic?: DiagnosticContext,
+): Promise<AgentPort> {
+  const binding = diagnostic && { ...diagnostic };
   let prepared: PreparedCodex | undefined;
   try {
     prepared = await context.prepare(mode);
@@ -209,6 +215,8 @@ export async function openAgent(mode: AgentMode, context: AgentContext): Promise
   let closed = false;
   let closing: Promise<void> | undefined;
   let nextId = 0;
+  let tools: ReturnType<typeof attachDynamicTools> | undefined;
+  let unsubscribeScope: (() => void) | undefined;
   const { transport } = connection;
   const completion = Promise.withResolvers<void>();
   completion.promise.catch(() => {});
@@ -219,6 +227,8 @@ export async function openAgent(mode: AgentMode, context: AgentContext): Promise
     },
     close() {
       closed = true;
+      tools?.close();
+      unsubscribeScope?.();
       if (!closing) {
         closing = Promise.resolve()
           .then(() => connection.close())
@@ -229,11 +239,15 @@ export async function openAgent(mode: AgentMode, context: AgentContext): Promise
           () => completion.resolve(),
           (error: unknown) => completion.reject(error),
         );
+        transport.close();
       }
       return closing;
     },
   });
   transport.closed.then(() => port.close()).catch(() => {});
+  unsubscribeScope = binding?.scope.signal.subscribe(() => {
+    void port.close().catch(() => {});
+  });
 
   async function rpc(request: OmitId<ClientRequest>, errorCode: ErrorCode) {
     if (closed) throw new CodexError("DENIED");
@@ -260,10 +274,9 @@ export async function openAgent(mode: AgentMode, context: AgentContext): Promise
     same(limits.requirements, null);
   }
 
-  // T31 will route authorized calls. For now every server-initiated action is denied.
   try {
     transport.onFrame((_epoch, frame) => {
-      if ("id" in frame && "method" in frame) {
+      if (!tools && "id" in frame && "method" in frame) {
         transport.respond(frame.id, { id: frame.id, error: { code: -32601, message: "Denied" } });
       }
     });
@@ -338,7 +351,7 @@ export async function openAgent(mode: AgentMode, context: AgentContext): Promise
           baseInstructions: "Use only the diagnostic tools provided by Server Debugger.",
           developerInstructions: "",
           environments: [],
-          dynamicTools: [tool],
+          dynamicTools: diagnosticTools(),
         },
       },
       "POLICY_UNVERIFIED",
@@ -357,14 +370,70 @@ export async function openAgent(mode: AgentMode, context: AgentContext): Promise
     const threadId = thread.id;
     if (typeof threadId !== "string" || !threadId) throw new CodexError("POLICY_UNVERIFIED");
 
+    if (binding) tools = attachDynamicTools(transport, { ...binding, threadId });
+    let active:
+      | {
+          id?: string;
+          confirmation: PromiseWithResolvers<boolean>;
+          completed: boolean;
+          earlyCompletions: Set<string>;
+        }
+      | undefined;
+    if (tools) {
+      transport.onFrame((_epoch, frame) => {
+        if (
+          !active ||
+          active.completed ||
+          !("method" in frame) ||
+          "id" in frame ||
+          (frame.method !== "turn/started" && frame.method !== "turn/completed")
+        )
+          return;
+        const params = record(frame.params);
+        if (params.threadId !== threadId) return;
+        const turn = record(params.turn);
+        if (typeof turn.id !== "string" || !turn.id) return;
+        if (frame.method === "turn/started" && !active.id && turn.status === "inProgress") {
+          active.id = turn.id;
+          active.completed = active.earlyCompletions.has(turn.id);
+          if (!active.completed) tools?.start(turn.id, active.confirmation.promise);
+        }
+        if (frame.method === "turn/completed" && active.id === turn.id) {
+          tools?.end();
+          active.completed = true;
+        }
+        if (frame.method === "turn/completed" && !active.id) {
+          if (active.earlyCompletions.size >= 256) {
+            transport.close();
+            return;
+          }
+          active.earlyCompletions.add(turn.id);
+        }
+      });
+    }
     let starting = false;
     return Object.freeze({
       async startTurn(text: string) {
-        if (starting || closed || typeof text !== "string") throw new CodexError("DENIED");
+        if (
+          starting ||
+          closed ||
+          binding?.scope.signal.revoked ||
+          (active && !active.completed) ||
+          typeof text !== "string"
+        )
+          throw new CodexError("DENIED");
         starting = true;
         try {
           await checkPolicy();
-          await rpc(
+          if (binding?.scope.signal.revoked) throw new CodexError("DENIED");
+          if (tools) {
+            active = {
+              confirmation: Promise.withResolvers(),
+              completed: false,
+              earlyCompletions: new Set(),
+            };
+          }
+          const reply = await rpc(
             {
               method: "turn/start",
               params: {
@@ -377,7 +446,27 @@ export async function openAgent(mode: AgentMode, context: AgentContext): Promise
             },
             "TURN_FAILED",
           );
+          if (active) {
+            const turn = record(reply.turn);
+            if (
+              typeof turn.id !== "string" ||
+              !turn.id ||
+              (active.id !== undefined && active.id !== turn.id)
+            ) {
+              throw new CodexError("TURN_FAILED");
+            }
+            active.completed ||=
+              active.earlyCompletions.has(turn.id) || turn.status !== "inProgress";
+            active.earlyCompletions.clear();
+            if (!active.id && !active.completed) {
+              active.id = turn.id;
+              tools?.start(turn.id, active.confirmation.promise);
+            }
+            if (active.completed) tools?.end();
+            active.confirmation.resolve(!active.completed);
+          }
         } catch (error) {
+          active?.confirmation.resolve(false);
           await port.close().catch(() => {});
           throw error;
         } finally {

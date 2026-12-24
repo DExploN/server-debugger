@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
-import { createCompiledPluginInvoker, createFileTools } from "../application/plugins/invoke";
+import {
+  createCompiledPluginInvoker,
+  createFileTools,
+  createToolInvoker,
+} from "../application/plugins/invoke";
+import { createExecution } from "../application/execute";
 import { createConnections, type DbTarget } from "../application/db/connections";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
@@ -115,9 +120,41 @@ async function startDesktop() {
     });
   if (watcher) await watcher.ready;
   else console.warn("Plugin catalog unavailable: expected the application project root");
+  const ssh = profile && createSshCommands({ profile, sshPath, session, catalog, facts });
+  const approval = {
+    // The window cannot yet issue decisions for diagnostic actions.
+    propose: () => Promise.resolve({ kind: "deny" } as const),
+    consume: () => false,
+  };
+  const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>
+    scope.sessionId === key.sessionId && scope.chatId === key.chatId;
+  const execute = ssh
+    ? createExecution({ ...ssh, session, audit, approval, authorizeReplay, maxPending: 4 })
+    : () => Promise.resolve({ status: "denied", code: "UNAVAILABLE" } as const);
+  const files =
+    profile &&
+    createFileTools(
+      catalog,
+      execute,
+      {
+        session,
+        audit,
+        facts,
+        id: randomUUID,
+        maxPending: 4,
+        open: createSftp({ profile, sshPath, session, controlledRoot: () => undefined }),
+        approval,
+        authorizeReplay,
+      },
+      () => {},
+    );
   const services = {
     session,
-    codex: createCodexHost(app.getPath("userData")),
+    codex: createCodexHost(app.getPath("userData"), undefined, {
+      search: catalog.search,
+      describe: catalog.describe,
+      invokeTool: files ? files.invoke : createToolInvoker(catalog, execute),
+    }),
     catalog,
     plugins,
     drafts:
@@ -132,29 +169,8 @@ async function startDesktop() {
       }),
     runPlugin:
       plugins && createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
-    ssh: profile && createSshCommands({ profile, sshPath, session, catalog, facts }),
-    files:
-      profile &&
-      createFileTools(
-        catalog,
-        () => Promise.resolve({ status: "denied" }),
-        {
-          session,
-          audit,
-          facts,
-          id: randomUUID,
-          maxPending: 4,
-          open: createSftp({ profile, sshPath, session, controlledRoot: () => undefined }),
-          // The window cannot yet issue decisions for file operations.
-          approval: {
-            propose: () => Promise.resolve({ kind: "deny" }),
-            consume: () => false,
-          },
-          authorizeReplay: (scope, key) =>
-            scope.sessionId === key.sessionId && scope.chatId === key.chatId,
-        },
-        () => {},
-      ),
+    ssh,
+    files,
     audit,
   };
   // Trusted database destinations must be provisioned separately from the SSH aliases.

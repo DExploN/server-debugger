@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { constants, existsSync, readFileSync } from "node:fs";
+import { constants, existsSync, readFileSync, statSync } from "node:fs";
 import { access, chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { beforeAll, expect, onTestFinished, test } from "vitest";
+import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
+import { createSession } from "../../src/application/session";
 import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation.js";
 import { codexContext } from "../../src/host/codex/process.js";
-import type { CodexLaunch } from "../../src/host/codex/process.js";
+import type { AgentContext, CodexLaunch } from "../../src/host/codex/process.js";
 import type { ClientRequest } from "../../src/host/codex/protocol.js";
 import {
   BWRAP_BINARY,
@@ -21,8 +22,9 @@ const bwrap = BWRAP_BINARY;
 const output = process.env.SD_OUT;
 const inProbe = Boolean(
   output &&
-  process.getuid?.() === 1000 &&
-  process.getgid?.() === 1000 &&
+  process.getuid?.() !== 0 &&
+  process.getuid?.() === statSync(output).uid &&
+  process.getgid?.() === statSync(output).gid &&
   existsSync(binary) &&
   existsSync(bwrap) &&
   existsSync("/.dockerenv") &&
@@ -36,7 +38,7 @@ const inProbe = Boolean(
 beforeAll(() => {
   if (!inProbe)
     throw new Error(
-      "Run codex-isolation in the offline server-debugger-codex:qemu-t30 container with UID:GID 1000:1000 and the pinned binaries",
+      "Run codex-isolation in the offline Codex probe container with the runner UID:GID and pinned binaries",
     );
 });
 
@@ -183,7 +185,10 @@ test("a corrupt frame between RPCs closes the still-running App Server", async (
 
 test("adapter checks the real thread before the first synthetic provider payload", async () => {
   const directory = await scratch();
-  const provider = await fakeProvider();
+  const provider = await fakeProvider({ name: "search_tools", arguments: '{"query":"fixture"}' });
+  const desktop = createSession([], "synthetic");
+  const scope = desktop.scope(desktop.openChat("Fixture"));
+  const search = vi.fn(() => []);
   const routing = {
     name: "Fixture",
     base_url: provider.baseUrl,
@@ -217,7 +222,7 @@ test("adapter checks the real thread before the first synthetic provider payload
       return protocolLease(launch);
     },
   });
-  const port = await openAgent("diagnostic", {
+  const syntheticContext: AgentContext = {
     async prepare(mode) {
       const prepared = await context.prepare(mode);
       if (!prepared) return;
@@ -286,6 +291,15 @@ test("adapter checks the real thread before the first synthetic provider payload
         },
       };
     },
+  };
+  const port = await openAgent("diagnostic", syntheticContext, {
+    profileId: "fixture",
+    scope,
+    tools: {
+      search,
+      describe: () => undefined,
+      invokeTool: () => Promise.resolve({ status: "denied" }),
+    },
   });
   onTestFinished(() => port.close());
   await expect(port.resume("fixture")).rejects.toMatchObject({ code: "DENIED" });
@@ -315,8 +329,23 @@ test("adapter checks the real thread before the first synthetic provider payload
   await expect
     .poll(() => provider.requests[0])
     .toMatchObject({
-      tools: [expect.objectContaining({ type: "function", name: "describe_tool" })],
+      tools: ["search_tools", "describe_tool", "execute_tool"].map((name) =>
+        expect.objectContaining({ type: "function", name }),
+      ),
     });
+  await expect
+    .poll(() => provider.requests[1])
+    .toMatchObject({
+      input: expect.arrayContaining([
+        expect.objectContaining({
+          type: "function_call_output",
+          call_id: "fixture_call",
+          output: "[]",
+        }),
+      ]),
+    });
+  expect(search).toHaveBeenCalledExactlyOnceWith(scope, "fixture");
+  expect(calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
 });
 
 test("rejects unavailable launchers before starting App Server", async () => {

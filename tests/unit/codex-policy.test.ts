@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createSession } from "../../src/application/session";
 import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation.js";
 import type { AgentContext } from "../../src/host/codex/isolation.js";
 import { diagnosticSettings } from "../../src/host/codex/process.js";
-import type { ClientRequest } from "../../src/host/codex/protocol.js";
+import type { ClientRequest, IncomingFrame, RpcReply } from "../../src/host/codex/protocol.js";
 import { trackCodexPorts } from "../../src/host/codex/runtime.js";
+import { settleIO } from "../fixtures/codex/peer";
 
 const cwd = "/fixture/work";
 const signedIn = {
@@ -44,9 +46,29 @@ const effective = {
   ],
 };
 
+const turn = {
+  id: "turn",
+  clientTurnId: null,
+  rootTurnId: null,
+  items: [],
+  itemsView: "full",
+  status: "inProgress",
+  error: null,
+  startedAt: null,
+  completedAt: null,
+  durationMs: null,
+};
+
 function fixture(overrides: Record<string, unknown> = {}, attested = true, cleanupFails = false) {
   const calls: string[] = [];
   const transportClosed = Promise.withResolvers<void>();
+  const listeners = new Set<(epoch: string, frame: IncomingFrame) => void>();
+  const replies: RpcReply[] = [];
+  const waiting = new AbortController();
+  let beforeTurnReply: (() => void) | undefined;
+  const emit = (frame: IncomingFrame) => {
+    for (const listener of listeners) listener("fixture", frame);
+  };
   let spawns = 0;
   let closed = 0;
   const defaults: Record<string, unknown> = {
@@ -69,20 +91,7 @@ function fixture(overrides: Record<string, unknown> = {}, attested = true, clean
       instructionSources: [],
       runtimeWorkspaceRoots: [],
     },
-    "turn/start": {
-      turn: {
-        id: "turn",
-        clientTurnId: null,
-        rootTurnId: null,
-        items: [],
-        itemsView: "full",
-        status: "inProgress",
-        error: null,
-        startedAt: null,
-        completedAt: null,
-        durationMs: null,
-      },
-    },
+    "turn/start": { turn },
   };
   const context: AgentContext = {
     async prepare() {
@@ -97,16 +106,25 @@ function fixture(overrides: Record<string, unknown> = {}, attested = true, clean
               closed: transportClosed.promise,
               request(frame: ClientRequest) {
                 calls.push(frame.method);
+                if (frame.method === "turn/start") beforeTurnReply?.();
                 const result = Object.hasOwn(overrides, frame.method)
                   ? overrides[frame.method]
                   : defaults[frame.method];
                 if (result instanceof Error) return Promise.reject(result);
                 return Promise.resolve({ id: frame.id, result });
               },
-              respond() {},
+              respond(_id, reply) {
+                replies.push(reply);
+              },
+              requestSignal() {
+                return waiting.signal;
+              },
               close() {},
-              onFrame() {
-                return () => {};
+              onFrame(listener) {
+                listeners.add(listener);
+                return () => {
+                  listeners.delete(listener);
+                };
               },
             },
             close() {
@@ -125,6 +143,11 @@ function fixture(overrides: Record<string, unknown> = {}, attested = true, clean
   return {
     context,
     calls,
+    replies,
+    emit,
+    beforeTurnReply(callback: () => void) {
+      beforeTurnReply = callback;
+    },
     disconnect: transportClosed.resolve,
     get spawns() {
       return spawns;
@@ -201,6 +224,74 @@ describe("diagnostic policy", () => {
     expect(peer.calls.at(-1)).toBe("turn/start");
     expect(peer.calls.filter((call) => call === "config/read")).toHaveLength(2);
     await port.close();
+  });
+
+  it("does not reopen an interrupted turn when turn/start replies inProgress", async () => {
+    const peer = fixture();
+    peer.beforeTurnReply(() =>
+      peer.emit({
+        method: "turn/completed",
+        params: { threadId: "thread", turn: { ...turn, status: "interrupted" } },
+      }),
+    );
+    const desktop = createSession([], "fixture");
+    const scope = desktop.scope(desktop.openChat("A"));
+    const invokeTool = vi.fn(() => Promise.resolve({ status: "ok" } as const));
+    const port = await openAgent("diagnostic", peer.context, {
+      profileId: "fixture",
+      scope,
+      tools: {
+        search: () => [],
+        describe: () => ({
+          id: "sample",
+          name: "sample",
+          description: "Sample",
+          revision: "v1",
+          input: {},
+        }),
+        invokeTool,
+      },
+    });
+    try {
+      const session = await verifyDiagnostic(port);
+      await session.startTurn("interrupted");
+      const arguments_ = { toolId: "sample", revision: "v1", args: {} };
+      const params = { threadId: "thread", turnId: turn.id };
+      peer.emit({
+        method: "item/started",
+        params: {
+          ...params,
+          item: {
+            type: "dynamicToolCall",
+            id: "call",
+            status: "inProgress",
+            tool: "execute_tool",
+            namespace: null,
+            arguments: arguments_,
+          },
+        },
+      });
+      peer.emit({
+        id: 42,
+        method: "item/tool/call",
+        params: {
+          ...params,
+          callId: "call",
+          tool: "execute_tool",
+          namespace: null,
+          arguments: arguments_,
+        },
+      });
+      await settleIO();
+      expect(invokeTool).not.toHaveBeenCalled();
+      expect(peer.replies).toEqual([
+        { id: 42, result: expect.objectContaining({ success: false }) },
+      ]);
+      await session.startTurn("next");
+      expect(peer.calls.filter((method) => method === "turn/start")).toHaveLength(2);
+    } finally {
+      await port.close();
+    }
   });
 
   it("denies disallowed input without sending any RPC", async () => {
