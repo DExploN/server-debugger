@@ -100,7 +100,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         raw: unknown;
         bundle?: CompiledBundle;
       }>,
-      stillPresent: () => Promise<boolean>,
+      stillPresent: (current: () => boolean) => Promise<boolean>,
     ) {
       return tools.refresh(
         id,

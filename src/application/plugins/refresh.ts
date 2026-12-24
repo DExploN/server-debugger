@@ -64,23 +64,24 @@ export function createRefresh<T extends Revision>(
     async refresh(
       id: string,
       prepare: () => Promise<T>,
-      stillPresent: () => Promise<boolean>,
+      stillPresent: (current: () => boolean) => Promise<boolean>,
     ): Promise<RefreshResult> {
       const generation = {};
       generations.set(id, generation);
+      const current = () => generations.get(id) === generation;
       let candidate: T | undefined;
       try {
         candidate = await prepare();
-        if (generations.get(id) !== generation || !(await stillPresent())) return "superseded";
-        if (generations.get(id) !== generation) return "superseded";
+        if (!current() || !(await stillPresent(current))) return "superseded";
+        if (!current()) return "superseded";
         const value = candidate;
         candidate = undefined;
         return publish(id, value);
       } catch (error) {
-        if (generations.get(id) !== generation) return "superseded";
+        if (!current()) return "superseded";
         throw error;
       } finally {
-        if (generations.get(id) === generation) generations.delete(id);
+        if (current()) generations.delete(id);
         if (candidate) dispose(candidate);
       }
     },

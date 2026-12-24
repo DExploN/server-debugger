@@ -1,0 +1,14 @@
+[
+  {
+    "args": {
+      "connectionId": "db:1"
+    },
+    "accepted": true
+  },
+  {
+    "args": {
+      "connectionId": ""
+    },
+    "accepted": false
+  }
+]

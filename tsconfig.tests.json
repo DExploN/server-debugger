@@ -11,7 +11,6 @@
     "tests/**/*.ts",
     "tests/**/*.tsx",
     "tests/contracts/*.mjs",
-    "plugins/hostname/tests/hostname.test.ts",
     "scripts/*.mjs",
     "vite.config.ts",
     "vitest.config.ts",

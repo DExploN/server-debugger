@@ -7,6 +7,7 @@ if (process.platform === "linux" && process.arch === "x64") {
   const headers = resolve(dirname(process.execPath), "../include/node");
   mkdirSync(directory, { recursive: true });
   for (const build of [
+    ["src/host/plugins/native/install.c", "-o", join(directory, "plugin-install")],
     ["src/host/plugins/native/launcher.c", "-o", join(directory, "plugin-launcher")],
     [
       "-fPIC",

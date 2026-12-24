@@ -1,0 +1,19 @@
+[
+  {
+    "args": {
+      "from_server_id": "left",
+      "from_path": "/example/nginx.conf",
+      "to_server_id": "right",
+      "to_path": "/example/nginx.conf"
+    },
+    "accepted": true
+  },
+  {
+    "args": {
+      "from_server_id": "left",
+      "from_path": "/example/nginx.conf",
+      "to_server_id": "right"
+    },
+    "accepted": false
+  }
+]

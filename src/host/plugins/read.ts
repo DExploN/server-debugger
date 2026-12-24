@@ -5,14 +5,14 @@ import { isAbsolute } from "node:path";
 import { parseManifest, pluginExamples, pluginId } from "../../contracts/plugin";
 import type { SourceSet } from "./build";
 
-const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+export const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const maxBytes = 1024 * 1024;
 
-function child(directory: FileHandle, name: string) {
+export function child(directory: FileHandle, name: string) {
   return `/proc/self/fd/${directory.fd}/${name}`;
 }
 
-function openRoot(projectRoot: string) {
+export function openRoot(projectRoot: string) {
   if (process.platform !== "linux" || !isAbsolute(projectRoot)) {
     throw new Error("Plugin reading requires an absolute Linux project root");
   }
@@ -43,7 +43,11 @@ export async function listPluginBundles(projectRoot: string): Promise<string[]> 
   return (await readdir(`/proc/self/fd/${plugins.fd}`)).filter(pluginId).sort();
 }
 
-async function readBytes(directory: FileHandle, path: string, limit: number): Promise<Buffer> {
+export async function readBytes(
+  directory: FileHandle,
+  path: string,
+  limit: number,
+): Promise<Buffer> {
   const slash = path.indexOf("/");
   if (slash !== -1) {
     await using next = await open(child(directory, path.slice(0, slash)), directoryFlags);
@@ -82,31 +86,33 @@ export async function readPluginManifest(projectRoot: string, bundle: string): P
 }
 
 export async function readPluginSnapshot(projectRoot: string, id: string) {
-  return openBundle(projectRoot, id, async (directory) => {
-    const manifest = await readBytes(directory, "plugin.json", maxBytes);
-    const raw = parseJson(manifest);
-    const spec = parseManifest(raw);
-    if (spec.id !== id) throw new Error("ID_MISMATCH");
-    const fingerprint = createHash("sha256").update(manifest).digest("hex");
-    if (!spec.program) return { raw, spec, fingerprint };
-    const files: Record<string, Uint8Array> = Object.create(null) as Record<string, Uint8Array>;
-    let examples: unknown;
-    let remaining = 128 * 1024;
-    for (const [path, expected] of Object.entries(spec.program.files)) {
-      const bytes = await readBytes(
-        directory,
-        path,
-        path === pluginExamples ? 64 * 1024 : remaining,
-      );
-      if (createHash("sha256").update(bytes).digest("hex") !== expected)
-        throw new Error("INPUT_MISMATCH");
-      if (path === pluginExamples) examples = parseJson(bytes);
-      else {
-        files[path] = bytes;
-        remaining -= bytes.length;
-      }
+  return openBundle(projectRoot, id, (directory) => readBundleSnapshot(directory, id));
+}
+
+export async function readBundleSnapshot(
+  directory: FileHandle,
+  id: string,
+  read = (path: string, limit: number) => readBytes(directory, path, limit),
+) {
+  const manifest = await read("plugin.json", maxBytes);
+  const raw = parseJson(manifest);
+  const spec = parseManifest(raw);
+  if (spec.id !== id) throw new Error("ID_MISMATCH");
+  const fingerprint = createHash("sha256").update(manifest).digest("hex");
+  if (!spec.program) return { raw, spec, fingerprint };
+  const files: Record<string, Uint8Array> = Object.create(null) as Record<string, Uint8Array>;
+  let examples: unknown;
+  let remaining = 128 * 1024;
+  for (const [path, expected] of Object.entries(spec.program.files)) {
+    const bytes = await read(path, path === pluginExamples ? 64 * 1024 : remaining);
+    if (createHash("sha256").update(bytes).digest("hex") !== expected)
+      throw new Error("INPUT_MISMATCH");
+    if (path === pluginExamples) examples = parseJson(bytes);
+    else {
+      files[path] = bytes;
+      remaining -= bytes.length;
     }
-    const source: SourceSet = { entry: spec.program.entry, files };
-    return { raw, spec, fingerprint, source, examples };
-  });
+  }
+  const source: SourceSet = { entry: spec.program.entry, files };
+  return { raw, spec, fingerprint, source, examples };
 }

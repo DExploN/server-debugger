@@ -10,11 +10,7 @@ export default defineConfig({
         test: {
           name: "unit",
           exclude: [...configDefaults.exclude, "tests/contracts/codex-isolation.test.ts"],
-          include: [
-            "tests/unit/**/*.test.ts",
-            "tests/contracts/**/*.test.ts",
-            "plugins/hostname/tests/hostname.test.ts",
-          ],
+          include: ["tests/unit/**/*.test.ts", "tests/contracts/**/*.test.ts"],
         },
       },
       {

@@ -2,22 +2,22 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { createApproval } from "../../../src/application/approval";
-import { createExecution } from "../../../src/application/execute";
-import { createCatalog } from "../../../src/application/plugins/catalog";
-import { createToolInvoker, createToolPreparation } from "../../../src/application/plugins/invoke";
-import { createSession } from "../../../src/application/session";
-import type { ApprovalPrompt } from "../../../src/contracts/approval";
-import { parseManifest } from "../../../src/contracts/plugin";
-import { evaluate, type Facts } from "../../../src/domain/policy";
-import { openAudit } from "../../../src/host/audit/jsonl";
-import { openTemplateGrants } from "../../../src/host/storage/template-grants";
-import { controlledExecutor } from "../../../tests/fixtures/executor";
-import { prod } from "../../../tests/fixtures/session";
+import { createApproval } from "../../src/application/approval";
+import { createExecution } from "../../src/application/execute";
+import { createCatalog } from "../../src/application/plugins/catalog";
+import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
+import { createSession } from "../../src/application/session";
+import type { ApprovalPrompt } from "../../src/contracts/approval";
+import { parseManifest } from "../../src/contracts/plugin";
+import { evaluate, type Facts } from "../../src/domain/policy";
+import { openAudit } from "../../src/host/audit/jsonl";
+import { openTemplateGrants } from "../../src/host/storage/template-grants";
+import { controlledExecutor } from "../fixtures/executor";
+import { prod } from "../fixtures/session";
 
 test("hostname keeps its reviewed template grant after a description change", async () => {
   const manifest = JSON.parse(
-    await readFile(new URL("../plugin.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
   ) as Record<string, unknown>;
   const profile = await mkdtemp(join(tmpdir(), "server-debugger-hostname-"));
   const sessionId = "hostname";

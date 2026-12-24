@@ -17,6 +17,7 @@ import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
 import { pluginLimits, watchPlugins } from "../host/plugins/watch";
+import { createPluginWorkspace } from "../host/plugins/workspace";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
 import { createTargetResolver, loadSshProfile, type SshProfile } from "../host/ssh/target";
@@ -119,6 +120,16 @@ async function startDesktop() {
     codex: createCodexHost(app.getPath("userData")),
     catalog,
     plugins,
+    drafts:
+      watcher &&
+      createPluginWorkspace({
+        projectRoot,
+        stateRoot: app.getPath("userData"),
+        catalog,
+        installer: resolve(__dirname, "../workers/plugin-install"),
+        beginInstall: watcher.beginInstall,
+        ...(plugins && { runPlugin: plugins.runPlugin }),
+      }),
     runPlugin:
       plugins && createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
     ssh: profile && createSshCommands({ profile, sshPath, session, catalog, facts }),

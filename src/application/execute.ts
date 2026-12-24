@@ -232,11 +232,15 @@ export function createExecution(ports: ExecutionPorts) {
     const { prepared } = latest;
     if (prepared && "status" in prepared) return current() ? prepared : denied;
     if (
-      review.kind !== "approved" ||
+      review.kind === "deny" ||
       !prepared ||
       !ownsPlan(review.plan) ||
       !samePlan(prepared.plan, review.plan)
     ) {
+      return denied;
+    }
+    if (review.kind === "develop") {
+      if (current()) await ports.onDevelop?.(review).catch(() => {});
       return denied;
     }
     const { plan, ticket } = review;

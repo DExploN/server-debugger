@@ -2,7 +2,7 @@ import type { ResultId, ResultView } from "../contracts/results";
 import type { SdkComparison } from "../contracts/sdk";
 import type { Plan } from "../domain/action";
 import type { Facts } from "../domain/policy";
-import type { ActionGuard, createApproval } from "./approval";
+import type { ActionGuard, createApproval, Resolution } from "./approval";
 import type { Audit, Outcome } from "./audit-types";
 import type { createResults } from "./results";
 import type { Scope, Session } from "./session";
@@ -90,6 +90,7 @@ export interface ExecutionPorts {
   readonly executor: Executor;
   readonly approval: Pick<ReturnType<typeof createApproval>, "propose" | "consume">;
   readonly maxPending: number;
+  onDevelop?(resolution: Extract<Resolution, { kind: "develop" }>): Promise<void>;
   readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
   publishOperatorResult?(scope: Scope, resultId: ResultId): void;
   /** Authorizes the caller against the original key, including ownership across sessions. */

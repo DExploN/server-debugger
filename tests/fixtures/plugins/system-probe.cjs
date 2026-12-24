@@ -1,6 +1,13 @@
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
-const { closeSync, fstatSync, openSync, readFileSync, writeFileSync } = require("node:fs");
+const {
+  closeSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  writeFileSync,
+} = require("node:fs");
 const { connect } = require("node:net");
 
 const [policy, file, socket, port, key, ssh, memory, fdIdentity] = process.argv.slice(2);
@@ -61,9 +68,9 @@ async function run() {
     tcp: await connectTo({ host: "127.0.0.1", port: Number(port) }),
   };
   // The parent reads its child's kernel limits before allowing this probe to exit.
-  output.write(JSON.stringify(report) + "\n");
+  output.write(JSON.stringify(report) + "\n", () => {
+    // Wait on the inherited descriptor without initializing a new stream under seccomp.
+    assert.equal(readSync(0, Buffer.alloc(1)), 0);
+  });
 }
-const input = process.stdin;
-input.resume();
-input.once("data", () => process.exit(0));
 run().catch(() => process.exit(1));

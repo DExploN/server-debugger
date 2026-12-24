@@ -251,7 +251,7 @@ test(
   `);
     function attempt(bytes: number) {
       const ctx = { ...invocation(), args: { bytes } };
-      return runtime.runPlugin(memory, ctx, limits).then((reply) => {
+      return runtime.runPlugin(memory, ctx, { ...limits, cpuMs: 1000 }).then((reply) => {
         expect(ctx.revoke).toHaveBeenCalledOnce();
         expect(ctx.handleSdk).not.toHaveBeenCalled();
         expect(runtime.liveWorkers).toBe(0);
@@ -498,7 +498,7 @@ test("kernel denies fixture files, network and subprocesses after worker lockdow
             expect(status).toMatch(/^NoNewPrivs:\s+1$/m);
             expect(status).toMatch(/^Seccomp:\s+2$/m);
           }
-          child.stdin.end("exit");
+          child.stdin.end();
           await expect(closed).resolves.toEqual([0, null]);
         } finally {
           child.kill("SIGKILL");

@@ -4,3 +4,4 @@
 /node_modules/
 /dist/
 /.run/
+/plugins/.draft-*/

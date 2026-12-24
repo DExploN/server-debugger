@@ -1,0 +1,15 @@
+[
+  {
+    "args": {
+      "target": "example",
+      "container": "nginx"
+    },
+    "accepted": true
+  },
+  {
+    "args": {
+      "target": "example"
+    },
+    "accepted": false
+  }
+]
