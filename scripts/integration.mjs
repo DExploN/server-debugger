@@ -109,7 +109,7 @@ export function createRun({
         report.scenarios.push(receipt);
         if (report.completed.length) {
           report.stage = "restore";
-          await timing.measure("restore", () => controller.restore(scope), name);
+          await timing.measure("restore", () => controller.restore(scope, name), name);
           signal?.throwIfAborted();
         }
         scope.testCases = expectedCases ? receipt.testCases : undefined;

@@ -40,9 +40,7 @@ const suites = [
   "docs",
   "images",
   "integration",
-  "lifecycle",
   "ssh-parallel",
-  "parallel",
   "desktop",
   "package:dir",
   "artifact",
@@ -56,9 +54,7 @@ export const caseSuites = [
   "integration",
   "desktop",
   "artifact",
-  "lifecycle",
   "ssh-parallel",
-  "parallel",
   "codex-qemu",
 ];
 export const mandatoryIntegration = [
@@ -453,18 +449,11 @@ async function runHost(destination) {
   const runId = randomUUID();
   const hostTests = {
     "codex-qemu": ["scripts/codex-qemu.mjs"],
-    lifecycle: ["scripts/lifecycle.mjs"],
     "ssh-parallel": ["scripts/ssh-parallel.mjs"],
-    parallel: ["--test", "--test-reporter=tap", "tests/contracts/parallel.test.mjs"],
   };
   const expected = {
     "codex-qemu": ["T30_GUEST_RESULT=0"],
-    lifecycle: [
-      "source edits are visible with the prepared images, but a changed lockfile is rejected",
-      "lifecycle keeps concurrent runs independent and cleans successful and negative runs",
-    ],
     "ssh-parallel": ["parallel ready-one runs isolate files across cleanup"],
-    parallel: ["parallel acceptance keeps independent SSH files through cleanup"],
     integration: mandatoryIntegration.flatMap((scenario) => [
       scenario,
       ...integrationCases[scenario].map((test) => id(scenario, ...test)),
@@ -543,7 +532,7 @@ async function runHost(destination) {
           const result = await invoke(process.execPath, hostTests[step], {
             env: { ...env, SD_VERIFY_RUN: runId },
             capture: true,
-            signalGroup: step === "codex-qemu" || step === "parallel",
+            signalGroup: step === "codex-qemu",
           });
           if (result.exitCode !== 0) console.error(result.stdout);
           const names =

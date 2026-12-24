@@ -28,10 +28,20 @@ const runner = "test-runner";
 const markerPath = "/output/environment.ok";
 const timeout = 30_000;
 const label = "com.docker.compose.";
+const reusableSshScenarios = new Set([
+  "ready-one",
+  "ready-two",
+  "ssh-exec",
+  "paths",
+  "sftp",
+  "pipeline",
+  "plugin-stop",
+  "sessions",
+]);
 const fixtureProcesses = String.raw`
 use strict;
 use warnings;
-my ($uid, $mode, $base) = @ARGV;
+my ($uid, $mode, $base, $listener) = @ARGV;
 sub active {
   my %processes;
   for my $path (glob '/proc/[0-9]*/stat') {
@@ -57,11 +67,22 @@ if ($mode eq 'baseline') {
   print $children[0][1];
   exit;
 }
+if ($mode eq 'listener') {
+  open(my $file, '<', '/home/tester/.ssh/sshd.pid') or die 'Missing SSH listener';
+  my $pid = <$file> // '';
+  chomp $pid;
+  my %processes = active();
+  die 'Unexpected SSH listener' unless $pid =~ /\A[0-9]+\z/ && exists($processes{$pid}) &&
+    (readlink("/proc/$pid/exe") // '') eq '/usr/sbin/sshd';
+  print $processes{$pid}[1];
+  exit;
+}
+my %retained = map { $_ => 1 } grep { defined && length } ($base, $listener);
 for (1 .. 40) {
   my %processes = active();
-  die "Fixture init child changed" if length($base) &&
-    !grep { $_->[1] eq $base } values %processes;
-  my @others = grep { $processes{$_}[1] ne $base } keys %processes;
+  my %identities = map { $_->[1] => 1 } values %processes;
+  die 'Fixture process changed' if grep { !$identities{$_} } keys %retained;
+  my @others = grep { !$retained{$processes{$_}[1]} } keys %processes;
   exit unless @others;
   kill 'KILL', @others;
   select undef, undef, undef, 0.05;
@@ -421,23 +442,31 @@ export function createRuntime(root, engine, controller, signal) {
       );
     },
 
-    async restore(scope) {
+    async restore(scope, nextScenario) {
       await closeReaders(scope);
-      // PID 1 (and the init container's sleep child) belongs to the shared service.
-      // All other processes under the fixture UID belong to the completed scenario.
+      const fixture = scope.sshFixture;
+      const reuseSsh =
+        fixture &&
+        reusableSshScenarios.has(scope.scenario) &&
+        fixture.nodes === scenarios[nextScenario]?.nodes &&
+        (reusableSshScenarios.has(nextScenario) || nextScenario === "reopen");
+      // Keep only the init child and, when reused, the original SSH listener.
       const reset = await Promise.allSettled(
         Object.keys(scope.config.services).map((service) =>
           privileged(scope, service, [
             "sh",
             "-ec",
             `
-          /usr/bin/perl -e "$3" "$1" reset "$4"
+          /usr/bin/perl -e "$3" "$1" reset "$4" "$5"
           case "$2" in
             test-runner)
-              find /home/node /output /tmp -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              find /home/node -mindepth 1 -maxdepth 1 ! -name .ssh -exec rm -rf -- {} +
+              if test -z "$6"; then rm -rf -- /home/node/.ssh; fi
+              find /output /tmp -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
               if test -d /evidence; then find /evidence -mindepth 1 -delete; fi ;;
             *)
-              find /home/tester -mindepth 1 -maxdepth 1 ! -name root-only ! -name paths-alias -exec rm -rf -- {} +
+              find /home/tester -mindepth 1 -maxdepth 1 ! -name root-only ! -name paths-alias ! -name .ssh -exec rm -rf -- {} +
+              if test -z "$5"; then rm -rf -- /home/tester/.ssh; fi
               find /tmp -mindepth 1 -delete
               find /var/log/nginx/mutable -mindepth 1 ! -path /var/log/nginx/mutable/access.log -delete ;;
           esac
@@ -447,6 +476,8 @@ export function createRuntime(root, engine, controller, signal) {
             service,
             fixtureProcesses,
             scope.baseline.get(service) ?? "",
+            (reuseSsh && fixture.listeners.get(service)) || "",
+            reuseSsh ? "keep" : "",
           ]),
         ),
       );
@@ -455,6 +486,7 @@ export function createRuntime(root, engine, controller, signal) {
         "RESTORE",
       );
       await verifyTopology(scope);
+      if (!reuseSsh) delete scope.sshFixture;
       delete scope.ssh;
       delete scope.pathsRoot;
       delete scope.sessionMarker;
@@ -470,7 +502,6 @@ export function createRuntime(root, engine, controller, signal) {
       }
       if (nodes) {
         const servers = ["server-1", "server-2"].slice(0, nodes);
-        const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
         const run = {
           nodes,
           signal,
@@ -499,29 +530,78 @@ export function createRuntime(root, engine, controller, signal) {
             return observe(scope, service, "read", "/home/tester/root-only", "protected");
           },
         };
-        const { aliases, configPath } = await prepareSsh(run, nodes);
-        const config = await run.exec(runner, ["cat", configPath]);
-        const configuredAliases = [
-          ...new Set(
-            Array.from(config.matchAll(/^\s*Host[ \t]+([^\r\n#]+)/gim), ([, names]) =>
-              names.trim().split(/\s+/),
-            ).flat(),
-          ),
-        ];
-        expect(
-          isDeepStrictEqual(aliases, expectedAliases) &&
-            isDeepStrictEqual(configuredAliases, expectedAliases),
-          "ALIASES",
-        );
-        const keys = new Set();
-        for (const service of servers) {
-          const output = await run.exec(service, [
-            "cat",
-            "/home/tester/.ssh/ssh_host_ed25519_key.pub",
-          ]);
-          const key = /^ssh-ed25519 ([A-Za-z0-9+/]{68})(?=[ \t\r\n]|$)/.exec(output)?.[1];
-          expect(key && !keys.has(key), "HOST_KEYS");
-          keys.add(key);
+        if (!scope.sshFixture) {
+          scope.sshFixture = await scope.timing.measure(
+            "ssh-setup",
+            async () => {
+              const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
+              const { aliases, configPath } = await prepareSsh(run, nodes);
+              const config = await run.exec(runner, ["cat", configPath]);
+              const configuredAliases = [
+                ...new Set(
+                  Array.from(config.matchAll(/^\s*Host[ \t]+([^\r\n#]+)/gim), ([, names]) =>
+                    names.trim().split(/\s+/),
+                  ).flat(),
+                ),
+              ];
+              expect(
+                isDeepStrictEqual(aliases, expectedAliases) &&
+                  isDeepStrictEqual(configuredAliases, expectedAliases),
+                "ALIASES",
+              );
+              const keys = new Set();
+              for (const service of servers) {
+                const output = await run.exec(service, [
+                  "cat",
+                  "/home/tester/.ssh/ssh_host_ed25519_key.pub",
+                ]);
+                const key = /^ssh-ed25519 ([A-Za-z0-9+/]{68})(?=[ \t\r\n]|$)/.exec(output)?.[1];
+                expect(key && !keys.has(key), "HOST_KEYS");
+                keys.add(key);
+              }
+              await waitReady(
+                async (stop) => {
+                  const results = await Promise.allSettled(
+                    servers.map((host) => reachable(run, runner, host, 2222, stop)),
+                  );
+                  const failed = results.find(({ status }) => status === "rejected");
+                  if (failed) throw failed.reason;
+                  return results.every(({ value }) => value);
+                },
+                { timeout, signal, code: "READY" },
+              );
+              for (const alias of aliases) {
+                await run.exec(runner, [
+                  "/usr/bin/ssh",
+                  "-F",
+                  configPath,
+                  "-T",
+                  "-S",
+                  "none",
+                  "--",
+                  alias,
+                  "true",
+                ]);
+              }
+              const listeners = new Map(
+                await Promise.all(
+                  servers.map(async (service) => {
+                    const identity = await run.exec(service, [
+                      "/usr/bin/perl",
+                      "-e",
+                      fixtureProcesses,
+                      String(uid),
+                      "listener",
+                    ]);
+                    expect(/^\d+:\d+$/.test(identity), "READY");
+                    return [service, identity];
+                  }),
+                ),
+              );
+              return { nodes, listeners };
+            },
+            scenario,
+          );
         }
         const initialProtected = await seed(
           scenario === "paths" ? { exec: scope.exec } : run,
@@ -545,30 +625,6 @@ export function createRuntime(root, engine, controller, signal) {
           ]);
           expect(/^\d+:\d+:\d+\n$/.test(root), "MOUNT");
           scope.pathsRoot = root.trim();
-        }
-        await waitReady(
-          async (stop) => {
-            const results = await Promise.allSettled(
-              servers.map((host) => reachable(run, runner, host, 2222, stop)),
-            );
-            const failed = results.find(({ status }) => status === "rejected");
-            if (failed) throw failed.reason;
-            return results.every(({ value }) => value);
-          },
-          { timeout, signal, code: "READY" },
-        );
-        for (const alias of aliases) {
-          await run.exec(runner, [
-            "/usr/bin/ssh",
-            "-F",
-            configPath,
-            "-T",
-            "-S",
-            "none",
-            "--",
-            alias,
-            "true",
-          ]);
         }
         scope.ssh = { run, initialProtected };
         return;

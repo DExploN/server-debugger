@@ -12,7 +12,6 @@ const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
   target,
   volume: {},
 }));
-const initScenarios = ["ssh-exec", "plugin-stop", "sessions", "reopen"];
 const pathsVolume = "server-1-logs";
 const pathsMounts = ["/var/log/nginx", "/home/tester/paths-alias"].map((target) => ({
   type: "volume",
@@ -76,10 +75,8 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
   if (services.includes("server-2")) args.push("--profile", "two");
   args.push("config", "--no-env-resolution", "--format", "json");
   const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
-  if (selection.some((scenario) => initScenarios.includes(scenario)))
-    overrides["server-1"] = { init: true };
   const paths = selection.includes("paths");
-  if (paths) overrides["server-1"] = { ...overrides["server-1"], volumes: pathsMounts };
+  if (paths) overrides["server-1"] = { volumes: pathsMounts };
 
   return JSON.parse(
     execFileSync("docker", args, {
@@ -220,6 +217,7 @@ export function validateTopology(config, selection, root = process.cwd()) {
       isDeepStrictEqual(options, {
         command: ["sleep", "infinity"],
         entrypoint: null,
+        init: true,
         image:
           service === "test-runner"
             ? "server-debugger-integration:local"
@@ -230,9 +228,6 @@ export function validateTopology(config, selection, root = process.cwd()) {
           : {}),
         ...(service !== "test-runner"
           ? { profiles: [service === "server-1" ? "ssh" : "two"] }
-          : {}),
-        ...(service === "server-1" && selection.some((scenario) => initScenarios.includes(scenario))
-          ? { init: true }
           : {}),
       }),
       "CONFIG",

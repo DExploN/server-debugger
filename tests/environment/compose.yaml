@@ -2,6 +2,7 @@ services:
   test-runner:
     image: server-debugger-integration:local
     pull_policy: never
+    init: true
     command: ["sleep", "infinity"]
     environment:
       SD_OUT: /output
@@ -18,6 +19,7 @@ services:
       - ssh
     image: server-debugger-ssh:local
     pull_policy: never
+    init: true
     command: ["sleep", "infinity"]
     networks:
       - front
@@ -25,6 +27,7 @@ services:
   server-2:
     image: server-debugger-ssh:local
     pull_policy: never
+    init: true
     command: ["sleep", "infinity"]
     profiles:
       - two

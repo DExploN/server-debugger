@@ -22,6 +22,7 @@ function resolvedCompose(name, selection = ["environment"]) {
     networks,
     command: ["sleep", "infinity"],
     entrypoint: null,
+    init: true,
     pull_policy: "never",
   });
   const config = {
@@ -47,9 +48,6 @@ function resolvedCompose(name, selection = ["environment"]) {
       ...service(serverImage, { front: null }),
       profiles: [server === "server-1" ? "ssh" : "two"],
     };
-  }
-  if (selection.some((name) => ["ssh-exec", "plugin-stop", "sessions", "reopen"].includes(name))) {
-    config.services["server-1"].init = true;
   }
   if (selection.includes("paths")) {
     const source = "server-1-logs";

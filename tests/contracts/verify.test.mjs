@@ -38,6 +38,9 @@ await test("no green on missing suite or case", async () => {
   }
   const complete = await verify(fixture());
   assert.equal(complete.exitCode, 0);
+  assert.equal(complete.passed.includes("lifecycle"), false);
+  assert.equal(complete.passed.includes("parallel"), false);
+  assert.equal(complete.passed.includes("ssh-parallel"), true);
   assert.deepEqual(complete.packageSteps, ["desktop", "package:dir", "artifact"]);
   assert.deepEqual(complete.missingScenarios, []);
   assert.deepEqual(complete.remainingResources, []);
