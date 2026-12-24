@@ -1,3 +1,4 @@
+import { hasFields } from "./fields";
 import type { Action, Plan } from "../domain/action";
 import { truncateValue } from "../domain/disclosure";
 import { evaluate } from "../domain/policy";
@@ -217,6 +218,7 @@ export function createExecution(ports: ExecutionPorts) {
     const latest: { prepared: Awaited<ReturnType<typeof prepare>> } = { prepared: initial };
     const review = await ports.approval.propose(initial.plan, {
       ...(request.guard && { guard: request.guard }),
+      editable: request.editCommand !== undefined,
       evaluate(plan) {
         const { prepared } = latest;
         return prepared && "plan" in prepared && ownsPlan(plan) && samePlan(prepared.plan, plan)
@@ -224,7 +226,19 @@ export function createExecution(ports: ExecutionPorts) {
           : "deny";
       },
       async revise(original, input, reviewCurrent) {
-        const prepared = await prepare(snapshotInput(input), reviewCurrent, original);
+        const revised =
+          hasFields(input, "kind", "command", "serverId") &&
+          input.kind === "edit" &&
+          typeof input.command === "string" &&
+          typeof input.serverId === "string"
+            ? original.action.targetIds.includes(input.serverId)
+              ? request.editCommand?.(input.command, input.serverId, original)
+              : undefined
+            : input;
+        const prepared =
+          revised === undefined
+            ? undefined
+            : await prepare(snapshotInput(revised), reviewCurrent, original);
         latest.prepared = prepared;
         return prepared && "plan" in prepared ? prepared.plan : undefined;
       },
@@ -240,7 +254,8 @@ export function createExecution(ports: ExecutionPorts) {
       return denied;
     }
     if (review.kind === "develop") {
-      if (current()) await ports.onDevelop?.(review).catch(() => {});
+      const canDevelop = () => current() && (review.current?.() ?? true);
+      if (canDevelop()) await ports.onDevelop?.(review, canDevelop).catch(() => {});
       return denied;
     }
     const { plan, ticket } = review;
@@ -470,7 +485,7 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    const { utilityVersion, guard, pluginRecipient } = request;
+    const { utilityVersion, guard, pluginRecipient, editCommand } = request;
     const current = () => authorized(scope, key) && (guard?.current() ?? true);
     if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
@@ -500,6 +515,7 @@ export function createExecution(ports: ExecutionPorts) {
               utilityVersion,
               input,
               ...(guard && { guard }),
+              ...(editCommand && { editCommand }),
               ...(pluginRecipient && { pluginRecipient }),
             },
             { key: id, fingerprint },

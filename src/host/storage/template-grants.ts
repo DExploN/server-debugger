@@ -198,7 +198,7 @@ export async function openTemplateGrants(privateFile: string) {
   };
 
   return {
-    has(key: TemplateKey): boolean {
+    has(this: void, key: TemplateKey): boolean {
       try {
         return parseGrants(readSnapshot(file, uid))?.includes(key) ?? false;
       } catch {

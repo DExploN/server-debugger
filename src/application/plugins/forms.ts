@@ -10,7 +10,12 @@ declare function clearTimeout(timer: unknown): void;
 
 export interface FormPorts {
   binding(scope: Scope): object | undefined;
-  publish(scope: Scope, prompt: FormPrompt): void | Promise<void>;
+  publish(
+    scope: Scope,
+    prompt: FormPrompt,
+    reply: (values: unknown) => boolean,
+    cancel: () => void,
+  ): void | Promise<void>;
   dismiss(scope: Scope, id: string): void;
   readonly timeoutMs: number;
   readonly maxPending: number;
@@ -126,7 +131,12 @@ export function createForms(
       else if (current()) {
         published = true;
         Promise.resolve(
-          ports.publish(scope, Object.freeze({ id, callId, toolId, revision, kind, schema })),
+          ports.publish(
+            scope,
+            Object.freeze({ id, callId, toolId, revision, kind, schema }),
+            (values) => answerForm(id, binding, values),
+            () => finish(),
+          ),
         ).catch(() => finish());
       } else finish();
     } catch {
@@ -166,24 +176,26 @@ export function createForms(
     });
   }
 
+  function answerForm(id: string, binding: object, values: unknown): boolean {
+    const form = pending.get(id);
+    if (!form || form.binding !== binding) return false;
+    try {
+      if (form.current()) {
+        const checked = checkValues(form.schema, values);
+        if (!checked || !form.current()) return false;
+        form.finish(checked);
+        return true;
+      }
+    } catch {
+      // A malformed reply or lost operator binding must not escape to the caller.
+    }
+    form.finish();
+    return false;
+  }
+
   return {
     requestForm,
-    answer(this: void, id: string, binding: object, values: unknown): boolean {
-      const form = pending.get(id);
-      if (!form || form.binding !== binding) return false;
-      try {
-        if (form.current()) {
-          const checked = checkValues(form.schema, values);
-          if (!checked || !form.current()) return false;
-          form.finish(checked);
-          return true;
-        }
-      } catch {
-        // A malformed reply or lost operator binding must not escape to the caller.
-      }
-      form.finish();
-      return false;
-    },
+    answer: answerForm,
     cancel(this: void, id: string, binding: object): void {
       const form = pending.get(id);
       if (form?.binding === binding) form.finish();

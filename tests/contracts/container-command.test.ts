@@ -177,7 +177,7 @@ test("container commands stay pinned to one instance through access and action a
       expect((await bindStage("stage-b")).id).toBe(nginx.id);
       ref = await bindStage("fixture:stage");
       expect(ref.id).toBe(nginx.id);
-      await answer("allow");
+      await expect(answer("allow")).rejects.toThrow("Approval prompt is no longer active");
       expect((await staleForm).status).toBe("denied");
       expect(await local.start(prepared.plan)).toEqual({ status: "notSent" });
       expect(restarts).toEqual([]);

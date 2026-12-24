@@ -1,3 +1,4 @@
+import { desktopApproval } from "./desktop-approval";
 import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { createSession } from "../../src/application/session";
@@ -20,6 +21,8 @@ const releasedResources: string[] = [];
 let closing: Promise<void>;
 let entries: readonly AuditEntry[] | undefined;
 let history: AgentSessionView | undefined;
+let approvals: Awaited<ReturnType<typeof desktopApproval>>;
+let liveAudit = false;
 
 function snapshot(): SessionView {
   const current = session.snapshot();
@@ -38,6 +41,10 @@ function snapshot(): SessionView {
 }
 
 const controls = {
+  approval() {
+    liveAudit = true;
+    return approvals.controls;
+  },
   waitForFirstRead() {
     return firstRead.promise;
   },
@@ -95,10 +102,13 @@ globalThis.desktopTest = controls;
 app
   .whenReady()
   .then(async () => {
+    approvals = await desktopApproval(session, app.getPath("userData"));
     const win = openWindow();
     closing = attachSession(win, session, {
+      approval: approvals.prompts,
       readSession: async () => {
         firstRead.resolve();
+        if (liveAudit) entries = await approvals.entries();
         if (!holdNext) return snapshot();
         holdNext = false;
         entered.resolve();

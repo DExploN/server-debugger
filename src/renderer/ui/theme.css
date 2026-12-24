@@ -479,3 +479,34 @@ svg {
 #draft {
   field-sizing: content;
 }
+
+.approval-card {
+  border: 1px solid currentColor;
+  border-radius: 0.6rem;
+  padding: 0.8rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.approval-card fieldset {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.approval-card label {
+  display: grid;
+  gap: 0.25rem;
+  margin-block: 0.5rem;
+}
+
+.approval-card pre {
+  white-space: pre-wrap;
+}
+
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+}

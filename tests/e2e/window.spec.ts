@@ -32,11 +32,14 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "closeChat",
       "connectDb",
       "decideContainer",
+      "decideTemplate",
       "interrupt",
       "listChats",
       "onChange",
       "openChat",
       "publishDraft",
+      "replyFields",
+      "replyPrompt",
       "requestChange",
       "resume",
       "sendMessage",
@@ -106,7 +109,7 @@ test("delivers session changes and releases subscriptions and resources on windo
   });
 });
 
-test("updates chat access through the bridge and preserves it across view changes", async ({
+test("preserves access requests in one document and revokes them on reload", async ({
   desktop,
 }) => {
   const page = await desktop.firstWindow();
@@ -152,15 +155,26 @@ test("updates chat access through the bridge and preserves it across view change
         location.hash = "another-view";
       });
       await expect(page).toHaveURL("app://ide/index.html#another-view");
-      await page.reload();
       expect(await snapshot()).toEqual(pending);
-      await page.evaluate(
-        (requestId) => window.ide.decideContainer(requestId, true),
-        request.requestId,
-      );
+      await page.reload();
+      expect((await snapshot()).chats).toEqual([assigned]);
+      await expect(
+        page.evaluate(
+          (requestId) => window.ide.decideContainer(requestId, true),
+          request.requestId,
+        ),
+      ).rejects.toThrow("Unable to handle the session command");
     })(),
   ]);
-  expect(decision).toBe(true);
+  expect(decision).toBe(false);
+  const [next] = await Promise.all([
+    desktop.evaluate(
+      (_, { id, serverId, containerId }) => desktopTest.requestContainer(id, serverId, containerId),
+      { id, serverId: stage.id, containerId },
+    ),
+    page.getByRole("button", { name: "Разрешить доступ", exact: true }).click(),
+  ]);
+  expect(next).toBe(true);
   expect((await page.evaluate(() => window.ide.snapshot())).chats).toEqual([assigned]);
 
   await page.evaluate((chatId) => window.ide.closeChat(chatId), id);

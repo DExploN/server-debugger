@@ -117,7 +117,7 @@ export function createContainers({
           containerName: ref.name,
           reason: op
             ? containerTemplate(op).description
-            : "Diagnose the selected container instance",
+            : "Диагностировать выбранный экземпляр контейнера",
         },
         binding,
         guard,
@@ -261,7 +261,9 @@ export function createContainers({
         targetIds,
         grants: {
           serverIds: new Set([ref.serverId]),
-          containerDecisions: new Map([[ref.serverId, new Map([[ref.id, true]])]]),
+          get containerDecisions() {
+            return new Map([[ref.serverId, new Map([[ref.id, granted(scope, ref, binding)]])]]);
+          },
         },
         resourceAccess: () => "deny",
         isTemplateAllowed,

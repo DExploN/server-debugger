@@ -1,3 +1,4 @@
+import type { Plan } from "../../domain/action";
 import type {
   PluginInvocation,
   PluginLimits,
@@ -267,10 +268,21 @@ export function createToolInvoker(
       });
     }
     const { tool, args } = checked;
+    const input = { toolId: tool.id, revision: tool.revision, args };
     const reply = await execute(scope, {
       key: { ...call.key, actionId },
       utilityVersion: tool.version,
-      input: { toolId: tool.id, revision: tool.revision, args },
+      input,
+      ...(tool.id === sshCommandId && {
+        editCommand: (command: string, serverId: string, original: Plan) => ({
+          ...input,
+          args: {
+            ...args,
+            ...(original.action.targetIds.length > 1 && { target: serverId }),
+            command,
+          },
+        }),
+      }),
       ...(pluginRecipient && { pluginRecipient }),
       ...checkedGuard(guard),
     });

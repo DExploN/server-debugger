@@ -1,3 +1,4 @@
+import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import { isDbLogin } from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
 import { isDraftBase, isDraftId, isDevThread, isPublishResult } from "../contracts/development";
@@ -73,6 +74,9 @@ function currentBinding() {
 type MutationChannel = (typeof sessionChannels)[
   | "setServers"
   | "decideContainer"
+  | "decideTemplate"
+  | "replyPrompt"
+  | "replyFields"
   | "closeChat"
   | "interrupt"
   | "requestChange"];
@@ -105,12 +109,22 @@ async function invokeBound(
 }
 
 async function mutate(channel: MutationChannel, fields: Record<string, unknown>): Promise<void> {
+  let reply: unknown;
   try {
-    const reply = await invokeBound(channel, fields);
-    if (hasFields(reply, "ok") && reply.ok === true) return;
+    reply = await invokeBound(channel, fields);
   } catch {
     // Electron errors are private to preload.
   }
+  if (hasFields(reply, "ok") && reply.ok === true) return;
+  if (
+    hasFields(reply, "ok", "code") &&
+    reply.ok === false &&
+    reply.code === "DENIED" &&
+    (channel === sessionChannels.decideTemplate ||
+      channel === sessionChannels.replyPrompt ||
+      channel === sessionChannels.replyFields)
+  )
+    throw new Error("DENIED");
   throw new Error("Unable to handle the session command");
 }
 
@@ -233,6 +247,21 @@ const ide: Ide = {
       throw new TypeError("Invalid container decision");
     }
     await mutate(sessionChannels.decideContainer, { requestId, allow });
+  },
+  async replyPrompt(id, decision) {
+    if (!isSessionIdentifier(id) || !isPromptDecision(decision))
+      throw new TypeError("Invalid command decision");
+    await mutate(sessionChannels.replyPrompt, { id, decision });
+  },
+  async replyFields(id, values) {
+    if (!isSessionIdentifier(id) || !isFieldsReply(values))
+      throw new TypeError("Invalid form decision");
+    await mutate(sessionChannels.replyFields, { id, values });
+  },
+  async decideTemplate(id, allow) {
+    if (!isSessionIdentifier(id) || typeof allow !== "boolean")
+      throw new TypeError("Invalid template decision");
+    await mutate(sessionChannels.decideTemplate, { id, allow });
   },
   async closeChat(chatId) {
     if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat ID");

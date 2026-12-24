@@ -1,3 +1,5 @@
+import { isPublishedPrompt } from "./approval";
+import type { ApprovalActions, WorkbenchPrompt } from "./approval";
 import { hasFields, isArrayOf } from "./shape";
 export { hasFields } from "./shape";
 import type { ConnectionId, DbLogin } from "./database";
@@ -26,6 +28,9 @@ export const sessionChannels = {
   listChats: "session:listChats:v1",
   startDevelopment: "session:startDevelopment:v1",
   requestChange: "session:requestChange:v1",
+  replyPrompt: "session:replyPrompt:v1",
+  replyFields: "session:replyFields:v1",
+  decideTemplate: "session:decideTemplate:v1",
   publishDraft: "session:publishDraft:v1",
 } as const;
 
@@ -43,6 +48,7 @@ interface ChatView {
   readonly serverIds: readonly string[];
   readonly containerRequests: readonly ContainerRequestView[];
   readonly agent?: AgentSessionView;
+  readonly prompts?: readonly Exclude<WorkbenchPrompt, { kind: "container" }>[];
 }
 
 export type TargetRegistryReason = "missing-profile-files" | "invalid-profile" | "empty-list";
@@ -78,7 +84,7 @@ export interface SessionView {
   readonly targetRegistryReason?: TargetRegistryReason;
 }
 
-export interface Ide extends AgentActions, DevelopmentActions {
+export interface Ide extends AgentActions, DevelopmentActions, ApprovalActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   openChat(title: string): Promise<string>;
@@ -109,11 +115,14 @@ function isContainerRequest(value: unknown): value is ContainerRequestView {
 }
 
 function isChat(value: unknown): value is ChatView {
+  const keys = ["id", "title", "serverIds", "containerRequests"] as const;
   return (
-    (hasFields(value, "id", "title", "serverIds", "containerRequests") ||
-      (hasFields(value, "id", "title", "serverIds", "containerRequests", "agent") &&
-        isAgentSessionView(value.agent) &&
-        value.agent.chatId === value.id)) &&
+    (hasFields(value, ...keys) ||
+      hasFields(value, ...keys, "agent") ||
+      hasFields(value, ...keys, "prompts") ||
+      hasFields(value, ...keys, "agent", "prompts")) &&
+    (!("agent" in value) || (isAgentSessionView(value.agent) && value.agent.chatId === value.id)) &&
+    (!("prompts" in value) || isArrayOf(value.prompts, isPublishedPrompt, 64)) &&
     isSessionIdentifier(value.id) &&
     isSessionIdentifier(value.title) &&
     isServerSelection(value.serverIds) &&

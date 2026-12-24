@@ -7,6 +7,12 @@ export const nginxLogArgs = ["logs", "--since=2m", "--tail=50"] as const;
 
 export type ContainerOp = { readonly kind: "logs" } | { readonly kind: "restart" };
 
+export function containerCommandText(id: string, op: ContainerOp): string {
+  if (!isContainerId(id) || !isContainerOp(op)) throw new Error("Invalid container command");
+  const args = op.kind === "logs" ? nginxLogArgs.join(" ") : "restart";
+  return `${dockerExecutable} --host=unix:///var/run/docker.sock container ${args} -- ${id}`;
+}
+
 export interface ContainerInstance {
   readonly id: string;
   readonly name: string;
@@ -46,14 +52,15 @@ export function containerTemplate(op: ContainerOp): Template {
     ? {
         utilityId: nginxLogsId,
         executable: dockerExecutable,
-        description: "Read the last 50 log lines since 2 minutes ago from one shop/nginx container",
+        description:
+          "Прочитать до 50 строк журнала за последние две минуты у выбранного контейнера shop/nginx",
         args: nginxLogArgs,
         effect: "read",
       }
     : {
         utilityId: containerRestartId,
         executable: dockerExecutable,
-        description: "Restart the selected container instance",
+        description: "Перезапустить выбранный экземпляр контейнера",
         args: ["restart"],
         effect: "write",
       };

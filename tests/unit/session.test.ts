@@ -262,3 +262,29 @@ test("revoking a server clears its decisions and settles all pending callers", a
   expect(await closingRequest).toBe(false);
   await session.close();
 });
+
+test("a container request expires without retaining a decision", async () => {
+  vi.useFakeTimers();
+  const session = createSession(targets, "container-timeout");
+  try {
+    const chat = session.openChat("A");
+    session.setServers(chat, [stage.id]);
+    const scope = session.scope(chat);
+    const container = "1".repeat(64);
+    const first = session.requestContainer(scope, stage.id, container);
+    const expired = await pendingRequest(session, chat, stage.id, container);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(await first).toBe(false);
+    expect(() => session.decideContainer(expired, true)).toThrow();
+    expect(session.snapshot().chats[0]?.containerRequests).toEqual([]);
+
+    const next = session.requestContainer(scope, stage.id, container);
+    const request = await pendingRequest(session, chat, stage.id, container);
+    expect(request).not.toBe(expired);
+    session.decideContainer(request, true);
+    expect(await next).toBe(true);
+  } finally {
+    await session.close();
+    vi.useRealTimers();
+  }
+});

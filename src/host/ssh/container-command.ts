@@ -1,11 +1,10 @@
 import type { ContainerEngine, ContainerRef } from "../../application/containers";
 import type { Scope } from "../../application/session";
 import {
+  containerCommandText,
   dockerExecutable,
   isContainerId,
   isContainerName,
-  isContainerOp,
-  nginxLogArgs,
 } from "../../domain/container";
 import type { ContainerInstance, ContainerOp } from "../../domain/container";
 import { openSsh, prepareSshDiagnostics } from "./client";
@@ -21,14 +20,10 @@ const fields = [
 ];
 
 export function containerCommand(ref: ContainerRef, op: ContainerOp): string {
-  if (!isContainerId(ref.id) || !isContainerOp(op)) throw new Error("Invalid container command");
-  if (op.kind === "logs") {
-    if (ref.project !== "shop" || ref.service !== "nginx") {
-      throw new Error("Container is outside the requested Compose service");
-    }
-    return `${docker} ${nginxLogArgs.join(" ")} -- ${ref.id}`;
+  if (op.kind === "logs" && (ref.project !== "shop" || ref.service !== "nginx")) {
+    throw new Error("Container is outside the requested Compose service");
   }
-  return `${docker} restart -- ${ref.id}`;
+  return containerCommandText(ref.id, op);
 }
 
 function parseMetadata(result: SshResult, name: string): ContainerInstance {

@@ -1,0 +1,189 @@
+import { createApproval } from "../application/approval";
+import type { FormPorts } from "../application/plugins/forms";
+import type { Session } from "../application/session";
+import type {
+  ApprovalPrompt,
+  CommandPrompt,
+  PromptDecision,
+  WorkbenchPrompt,
+} from "../contracts/approval";
+import type { FormValues } from "../contracts/sdk";
+import type { SessionView } from "../contracts/session";
+import { containerCommandText, containerRestartId, nginxLogsId } from "../domain/container";
+import type { Template } from "../domain/action";
+
+function commandPrompt(prompt: ApprovalPrompt, canDevelop: boolean): CommandPrompt {
+  const { action, id, targetIds, warning, effect } = prompt;
+  if (action.kind !== "ssh" || action.redirect || action.command.kind === "pipeline") {
+    throw new Error("This operation has no approval card");
+  }
+  const { command, containerId } = action;
+  const template = command.kind === "template" ? command.template : undefined;
+  const restart = template?.utilityId === containerRestartId;
+  let text = prompt.text ?? "";
+  const args: string[] = [];
+  if (command.kind === "template") {
+    const words = command.template.args.map((arg) => {
+      if (typeof arg === "string") {
+        args.push(`Постоянный аргумент ${arg}`);
+        return arg;
+      }
+      const value = command.parameters[arg.parameter];
+      args.push(
+        arg.type === "integer"
+          ? `${arg.parameter} = ${value} (от ${arg.min} до ${arg.max})`
+          : `${arg.parameter} = ${value} (разрешённый путь)`,
+      );
+      return String(value);
+    });
+    text =
+      containerId && (restart || template?.utilityId === nginxLogsId)
+        ? containerCommandText(containerId, { kind: restart ? "restart" : "logs" })
+        : [command.template.executable, ...words].join(" ");
+    args.unshift(`Исполняемый файл ${command.template.executable}`);
+    for (const [name, field] of Object.entries(command.template.input ?? {})) {
+      const range =
+        field.type === "string"
+          ? `длина от ${field.minLength} до ${field.maxLength}`
+          : field.type === "number"
+            ? `от ${field.min} до ${field.max}`
+            : "да или нет";
+      args.push(
+        `Параметр ${name} (${field.required ? "обязательный" : "необязательный"}, ${range})`,
+      );
+    }
+  }
+  return {
+    kind: prompt.templateId ? "template" : "command",
+    id,
+    targetIds,
+    containerId: containerId ?? "",
+    text,
+    stdin: command.kind === "text" ? (command.stdin ?? null) : null,
+    purpose: restart
+      ? "В docker compose параметр -p shop выбирает проект shop, а restart nginx перезапускает контейнеры сервиса nginx. Проверенная команда перезапустит один указанный экземпляр и может прервать его работу."
+      : template?.executable === "/usr/bin/hostname"
+        ? "Прочитать имя выбранного сервера"
+        : (template?.description ?? "Выполнить предложенную SSH-команду"),
+    effect,
+    warning: warning ?? "",
+    edited: prompt.edited === true,
+    editable: prompt.editable === true,
+    develop: canDevelop && command.kind === "text",
+    templateId: prompt.templateId ?? "",
+    arguments: args,
+  };
+}
+
+export function createWorkbenchApproval(
+  session: Session,
+  options: {
+    allowTemplate?(this: void, template: Template): void;
+    canDevelop?: boolean;
+    timeoutMs?: number;
+  } = {},
+) {
+  type Published = Exclude<WorkbenchPrompt, { kind: "container" }>;
+  const prompts = new Map<
+    string,
+    { chatId: string; view: Published; cancel(): void; reply?: (values: unknown) => boolean }
+  >();
+  const templates = new Map<string, string>();
+  let nextDocument = 0;
+  let document: { documentId: number; routeRevision: number } | undefined;
+  const maxPending = 16;
+  const timeoutMs = options.timeoutMs ?? 120_000;
+
+  function publish(
+    chatId: string,
+    view: Published,
+    cancel: () => void,
+    reply?: (values: unknown) => boolean,
+  ) {
+    if (!document || prompts.size >= maxPending) throw new Error("Prompt unavailable");
+    prompts.set(view.id, { chatId, view, cancel, ...(reply && { reply }) });
+    if (view.kind === "template") templates.set(view.templateId, view.id);
+    session.invalidate();
+  }
+
+  function dismiss(id: string) {
+    const view = prompts.get(id)?.view;
+    if (!view) return;
+    if (view.kind === "template") templates.delete(view.templateId);
+    prompts.delete(id);
+    session.invalidate();
+  }
+
+  const approval = createApproval({
+    current: (scope) => session.current(scope),
+    binding: () => document,
+    evaluate: () => "auto",
+    revise: () => undefined,
+    publish: (prompt) =>
+      publish(prompt.chatId, commandPrompt(prompt, options.canDevelop === true), () =>
+        approval.cancel(prompt.id),
+      ),
+    dismiss,
+    onChange: (notify) => session.onChange(notify),
+    maxPending,
+    timeoutMs,
+    ...(options.allowTemplate && { allowTemplate: options.allowTemplate }),
+  });
+
+  const forms: FormPorts = {
+    binding: () => document,
+    publish: (scope, prompt, reply, cancel) =>
+      publish(
+        scope.chatId,
+        { kind: "fields", id: prompt.id, schema: prompt.schema },
+        cancel,
+        reply,
+      ),
+    dismiss: (_scope, id) => dismiss(id),
+    timeoutMs,
+    maxPending,
+    now: Date.now,
+  };
+
+  return {
+    approval,
+    forms,
+    bind(confirmed: boolean) {
+      document = confirmed ? { documentId: ++nextDocument, routeRevision: 0 } : undefined;
+      if (!confirmed) for (const prompt of prompts.values()) prompt.cancel();
+    },
+    snapshot(chats: SessionView["chats"]): SessionView["chats"] {
+      return chats.map((chat) => {
+        const views = Array.from(prompts.values(), ({ chatId, view }) =>
+          chatId === chat.id ? view : undefined,
+        ).filter((view) => view !== undefined);
+        return views.length ? { ...chat, prompts: views } : chat;
+      });
+    },
+    replyPrompt(id: string, decision: PromptDecision) {
+      const view = prompts.get(id)?.view;
+      if (
+        !document ||
+        !view ||
+        view.kind === "fields" ||
+        (decision.kind === "develop" && !view.develop) ||
+        (decision.kind === "allow" && view.targetIds.length !== 1) ||
+        (decision.kind === "edit" &&
+          (!view.editable || !view.targetIds.includes(decision.serverId)))
+      ) {
+        throw new Error("Command prompt unavailable");
+      }
+      approval.decide(id, decision.kind === "edit" ? { kind: "edit", input: decision } : decision);
+    },
+    replyFields(id: string, values: FormValues | null) {
+      const pending = prompts.get(id);
+      if (!document || !pending?.reply) throw new Error("Form unavailable");
+      if (values === null) pending.cancel();
+      else if (!pending.reply(values.values)) throw new Error("Invalid field values");
+    },
+    decideTemplate(id: string, allow: boolean) {
+      if (!document || !templates.has(id)) throw new Error("Template prompt unavailable");
+      approval.decideTemplate(id, allow);
+    },
+  };
+}

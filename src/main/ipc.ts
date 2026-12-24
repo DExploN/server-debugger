@@ -1,3 +1,5 @@
+import { isFieldsReply, isPromptDecision } from "../contracts/approval";
+import type { createWorkbenchApproval } from "./approval";
 import { randomUUID } from "node:crypto";
 import { ipcMain } from "electron";
 import type {
@@ -30,8 +32,10 @@ interface Services {
   onSessionChange(this: void, callback: () => void): () => void;
   connectDb?(this: void, input: DbLogin, authorized: () => boolean): Promise<ConnectionId>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot">;
+  approval?: ReturnType<typeof createWorkbenchApproval>;
   development?: ReturnType<typeof createDevelopment>;
-  actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat">;
+  actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat"> &
+    Partial<Pick<Session, "cancelContainerRequests">>;
 }
 
 interface Binding {
@@ -61,6 +65,7 @@ export function registerIpc({
   connectDb,
   agent,
   development,
+  approval,
 }: Services): () => void {
   let disposed = false;
   let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
@@ -91,7 +96,12 @@ export function registerIpc({
   }
 
   function revoke() {
+    const confirmed = binding?.confirmed;
     binding = undefined;
+    if (confirmed) {
+      approval?.bind(false);
+      actions.cancelContainerRequests?.();
+    }
     unsubscribe();
   }
 
@@ -250,11 +260,15 @@ export function registerIpc({
         return denied;
       }
       binding.confirmed = true;
+      approval?.bind(true);
       return accepted;
     },
     [sessionChannels.snapshot]: withBinding(async (frame, grant) => {
       try {
-        const value = await readSession();
+        const snapshot = await readSession();
+        const value = approval
+          ? { ...snapshot, chats: approval.snapshot(snapshot.chats) }
+          : snapshot;
         if (!authorize(grant, frame) || !isSessionView(value)) return denied;
         return { ok: true, value } as const;
       } catch {
@@ -308,6 +322,33 @@ export function registerIpc({
         return complete(actions.decideContainer(value.requestId, value.allow));
       },
       "requestId",
+      "allow",
+    ),
+    [sessionChannels.replyPrompt]: serviceAction(
+      approval,
+      async (service, { id, decision }) => {
+        if (!isSessionIdentifier(id) || !isPromptDecision(decision)) return denied;
+        return complete(service.replyPrompt(id, decision));
+      },
+      "id",
+      "decision",
+    ),
+    [sessionChannels.replyFields]: serviceAction(
+      approval,
+      async (service, { id, values }) => {
+        if (!isSessionIdentifier(id) || !isFieldsReply(values)) return denied;
+        return complete(service.replyFields(id, values));
+      },
+      "id",
+      "values",
+    ),
+    [sessionChannels.decideTemplate]: serviceAction(
+      approval,
+      async (service, { id, allow }) => {
+        if (!isSessionIdentifier(id) || typeof allow !== "boolean") return denied;
+        return complete(service.decideTemplate(id, allow));
+      },
+      "id",
       "allow",
     ),
     [sessionChannels.connectDb]: withBinding(async (frame, grant, { login }) => {
@@ -481,7 +522,10 @@ export function attachSession(
   win: BrowserWindow,
   session: Session,
   overrides?: Partial<
-    Pick<Services, "readSession" | "onSessionChange" | "connectDb" | "agent" | "development">
+    Pick<
+      Services,
+      "readSession" | "onSessionChange" | "connectDb" | "agent" | "development" | "approval"
+    >
   >,
 ): Promise<void> {
   const dispose = registerIpc({
@@ -492,6 +536,7 @@ export function attachSession(
     ...(overrides?.connectDb && { connectDb: overrides.connectDb }),
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.development && { development: overrides.development }),
+    ...(overrides?.approval && { approval: overrides.approval }),
   });
   const closed = Promise.withResolvers<void>();
   win.once("closed", () => {

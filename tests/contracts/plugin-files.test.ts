@@ -78,8 +78,8 @@ test("publishes and runs verified TypeScript in the original chat", async ({ onT
     run: createCompiledPluginInvoker(f.catalog.acquire, pluginLimits, runtime.runPlugin),
     forms: {
       ...f.ports.forms,
-      async publish(scope, prompt) {
-        await f.ports.forms.publish(scope, prompt);
+      async publish(...args) {
+        await f.ports.forms.publish(...args);
         formReady.resolve();
       },
       timeoutMs: 4000,

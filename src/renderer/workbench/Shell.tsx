@@ -180,7 +180,7 @@ function Workbench() {
       >
         <Icon name="chat" />
         <span className="clip">{chat.title}</span>
-        {((ready && chat.containerRequests.length > 0) ||
+        {((ready && (chat.containerRequests.length > 0 || Boolean(chat.prompts?.length))) ||
           (chat.agent?.availability === "connected" &&
             chat.agent.turns.some(({ status }) => status === "inProgress"))) && (
           <span className="chat-waiting" role="img" aria-label="Ожидание">

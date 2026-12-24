@@ -1,3 +1,4 @@
+import { Prompt } from "../approval/public";
 import { useChat, type ChatProps } from "./store";
 
 const statuses = {
@@ -9,7 +10,7 @@ const statuses = {
 };
 
 export function Chat({ chatId }: ChatProps) {
-  const { chat, actions } = useChat(chatId);
+  const { chat, actions, ready } = useChat(chatId);
   return (
     <>
       {chat?.agent?.partial && <p role="status">История чата неполная.</p>}
@@ -23,6 +24,16 @@ export function Chat({ chatId }: ChatProps) {
           {turn.status === "failed" && <p>Ход завершился с ошибкой.</p>}
           {turn.status === "interrupted" && <p>Ход остановлен.</p>}
         </section>
+      ))}
+      {chat?.containerRequests.map(({ requestId, ...request }) => (
+        <Prompt
+          key={requestId}
+          disabled={!ready}
+          prompt={{ ...request, id: requestId, kind: "container" }}
+        />
+      ))}
+      {chat?.prompts?.map((prompt) => (
+        <Prompt key={prompt.id} disabled={!ready} prompt={prompt} />
       ))}
       {actions.map(({ seq, serverId, kind, status, at, stdout, stderr, error, truncated }) => (
         <details key={seq} className="chat-action">

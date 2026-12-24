@@ -89,9 +89,12 @@ function invokesSqlClient(text: string): boolean {
 function hasKnownTextDenial(text: string, targetIds: readonly string[], facts: Facts): boolean {
   // Recognize explicit Docker stages, including quoted IDs and ID:path operands.
   for (const stage of text.split(/[|;&\n]+/)) {
-    const invocation = /^\s*(?:sudo[ \t]+)?(["']?)(?:[\w./-]*\/)?docker\1[ \t]+(.+)$/.exec(stage);
-    if (!invocation?.[2]) continue;
-    const words = new Set(invocation[2].split(/[\s'"`:()<>=]+/));
+    const invocation =
+      /^\s*(?:sudo[ \t]+)?(["']?)(?:[\w./-]*\/)?(docker(?:-compose)?)\1[ \t]+(.+)$/.exec(stage);
+    if (!invocation?.[3]) continue;
+    const words = new Set(invocation[3].split(/[\s'"`:()<>=]+/));
+    if (words.has("restart") && (invocation[2] === "docker-compose" || words.has("compose")))
+      return true;
     for (const targetId of targetIds) {
       for (const [id, decision] of facts.grants.containerDecisions.get(targetId) ?? []) {
         if (decision === false && words.has(id)) return true;

@@ -1,5 +1,5 @@
 import type { ApprovalAction, ApprovalPrompt, Decision } from "../contracts/approval";
-import type { Action, Plan, Resource } from "../domain/action";
+import type { Action, Plan, Resource, Template } from "../domain/action";
 import type { Verdict } from "../domain/policy";
 
 /** Additional lifetime check supplied by a trusted caller, outside serialized action input. */
@@ -27,7 +27,7 @@ export interface Ticket {
 
 export type Resolution =
   | { readonly kind: "deny" }
-  | { readonly kind: "develop"; readonly plan: Plan }
+  | { readonly kind: "develop"; readonly plan: Plan; readonly current?: () => boolean }
   | { readonly kind: "approved"; readonly plan: Plan; readonly ticket: Ticket };
 
 interface Binding {
@@ -49,6 +49,7 @@ const verdictOrder: readonly Verdict[] = ["deny", "clarify", "warnOnce", "confir
 interface ProposalChecks {
   readonly guard?: ActionGuard;
   readonly evaluate: (plan: Plan) => Verdict;
+  readonly editable?: boolean;
   revise(plan: Plan, input: unknown, current: () => boolean): Promise<Plan | undefined>;
 }
 
@@ -58,6 +59,9 @@ interface ApprovalPorts {
   evaluate(plan: Plan): Verdict;
   revise(plan: Plan, input: unknown): Plan | undefined;
   publish(prompt: ApprovalPrompt): void | Promise<void>;
+  dismiss?(id: string): void;
+  onChange?(notify: () => void): () => void;
+  allowTemplate?(template: Template): void;
   readonly maxPending: number;
   readonly timeoutMs: number;
 }
@@ -288,7 +292,14 @@ function describe(id: string, { scope, action, effect, delivery }: Plan, verdict
 }
 
 export function createApproval(ports: ApprovalPorts) {
-  const pending = new Map<string, { review: Review; finish: (decision: Decision) => void }>();
+  const pending = new Map<
+    string,
+    {
+      review: Review;
+      finish: (decision: Decision) => void;
+      templateId: string | undefined;
+    }
+  >();
   const tickets = new WeakMap<Ticket, { review: Review; verdict: ApprovedVerdict }>();
   const { maxPending, timeoutMs } = ports;
   if (!Number.isSafeInteger(maxPending) || maxPending < 1) {
@@ -330,26 +341,56 @@ export function createApproval(ports: ApprovalPorts) {
     }
   }
 
-  function wait(review: Review, verdict: Verdict): Promise<Decision> {
+  function wait(
+    review: Review,
+    verdict: Verdict,
+    edited: boolean,
+    editable: boolean,
+  ): Promise<Decision> {
     const id = `approval-${++nextPromptId}`;
-    const prompt = describe(id, review.plan, verdict);
+    const { plan } = review;
+    const templateId =
+      ports.allowTemplate &&
+      verdict === "confirm" &&
+      plan.effect === "read" &&
+      plan.action.kind === "ssh" &&
+      !plan.action.redirect &&
+      plan.action.command.kind === "template" &&
+      plan.action.command.template.effect === "read"
+        ? `template-${id}`
+        : undefined;
+    const prompt: ApprovalPrompt = {
+      ...describe(id, plan, verdict),
+      ...(edited && { edited: true }),
+      ...(editable && { editable: true }),
+      ...(templateId && { templateId }),
+    };
     const answer = Promise.withResolvers<Decision>();
     const cancel = () => finish(deny);
     const timer = setTimeout(cancel, review.deadline - Date.now());
     let unsubscribe: (() => void) | undefined;
+    let unsubscribeChanges: (() => void) | undefined;
 
     function finish(decision: Decision): void {
       if (!pending.delete(id)) return;
       clearTimeout(timer);
       unsubscribe?.();
+      unsubscribeChanges?.();
       answer.resolve(decision);
+      ports.dismiss?.(id);
     }
 
-    pending.set(id, { review, finish });
+    pending.set(id, { review, finish, templateId });
     try {
       unsubscribe = subscribe(review, cancel);
       if (!pending.has(id)) unsubscribe();
-      else Promise.resolve(ports.publish(prompt)).catch(cancel);
+      else {
+        unsubscribeChanges = ports.onChange?.(() => {
+          if (!canDecide(review, templateId)) cancel();
+        });
+        if (!pending.has(id)) unsubscribeChanges?.();
+        else Promise.resolve(ports.publish(prompt)).catch(cancel);
+      }
     } catch {
       cancel();
     }
@@ -407,12 +448,16 @@ export function createApproval(ports: ApprovalPorts) {
         if (verdict === "auto" && !edited) return approve(review, verdict);
         if (pending.size >= maxPending) return deny;
 
-        const decision = await wait(review, verdict);
+        const decision = await wait(review, verdict, edited, checks?.editable === true);
         if (decision.kind === "deny" || !isCurrent(review)) return deny;
         if (decision.kind === "allow") {
           return approve(review, verdict === "auto" ? "confirm" : verdict);
         }
-        if (decision.kind === "develop") return { kind: "develop", plan: review.plan };
+        if (decision.kind === "develop") {
+          const shown = review;
+          const current = () => isCurrent(shown) && evaluateReview(shown) === verdict;
+          return current() ? { kind: "develop", plan: shown.plan, current } : deny;
+        }
         if (decision.kind !== "edit") return deny;
 
         const revised = checks
@@ -444,9 +489,15 @@ export function createApproval(ports: ApprovalPorts) {
     return deny;
   }
 
+  function canDecide(review: Review, templateId: string | undefined): boolean {
+    if (!isCurrent(review)) return false;
+    const verdict = evaluateReview(review);
+    return templateId ? verdict === "confirm" : verdict !== "deny" && verdict !== "clarify";
+  }
+
   function decide(id: string, decision: Decision): void {
     const waiting = pending.get(id);
-    if (waiting && isCurrent(waiting.review)) {
+    if (waiting && canDecide(waiting.review, waiting.templateId)) {
       try {
         const answer =
           decision.kind === "edit"
@@ -459,6 +510,29 @@ export function createApproval(ports: ApprovalPorts) {
     }
     waiting?.finish(deny);
     throw new Error("Approval prompt is no longer active");
+  }
+
+  function decideTemplate(id: string, allow: boolean): void {
+    const commandId = id.startsWith("template-") ? id.slice("template-".length) : "";
+    const waiting = pending.get(commandId);
+    if (!waiting || !ports.allowTemplate || waiting.templateId !== id)
+      throw new Error("Expected a template request");
+    if (!canDecide(waiting.review, id)) {
+      waiting.finish(deny);
+      throw new Error("Template request expired");
+    }
+    const { action, effect } = waiting.review.plan;
+    if (
+      effect !== "read" ||
+      action.kind !== "ssh" ||
+      action.redirect ||
+      action.command.kind !== "template" ||
+      action.command.template.effect !== "read"
+    ) {
+      throw new Error("Expected a read template request");
+    }
+    if (allow) ports.allowTemplate(action.command.template);
+    waiting.finish(deny);
   }
 
   function consume(ticket: Ticket, plan: Plan): boolean {
@@ -483,6 +557,7 @@ export function createApproval(ports: ApprovalPorts) {
   return {
     propose,
     decide,
+    decideTemplate,
     consume,
     cancel: (id: string) => pending.get(id)?.finish(deny),
     pendingCount: () => pending.size,

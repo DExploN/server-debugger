@@ -49,7 +49,7 @@ test("container consent is chat local", async () => {
       serverId: "stage",
       containerId: nginx.id,
       containerName: "nginx",
-      reason: "Diagnose the selected container instance",
+      reason: "Диагностировать выбранный экземпляр контейнера",
     },
   ]);
   await decide(true);

@@ -1,3 +1,5 @@
+import { createWorkbenchApproval } from "./approval";
+import { openTemplateGrants } from "../host/storage/template-grants";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
@@ -59,6 +61,9 @@ async function startDesktop() {
   const targets = profile?.targets ?? [];
   const session = createSession(targets, sessionId);
   const catalog = createCatalog(parseManifest);
+  const templateGrants = await openTemplateGrants(
+    join(app.getPath("userData"), "template-grants.json"),
+  );
   const sshPath = "/usr/bin/ssh";
   const targetIds = new Set(targets.map(({ id }) => id));
   function facts(scope: Scope) {
@@ -67,7 +72,7 @@ async function startDesktop() {
       targetIds,
       grants: { serverIds: new Set(chat?.serverIds), containerDecisions: new Map() },
       resourceAccess: () => "deny" as const,
-      isTemplateAllowed: () => false,
+      isTemplateAllowed: templateGrants.has,
     };
   }
   const journal = await openAudit(app.getPath("userData"), {
@@ -90,7 +95,9 @@ async function startDesktop() {
           : details;
       }
       if (command.kind === "pipeline") return details;
-      const publicCommand = ["/usr/bin/hostname", "/usr/bin/whoami"].includes(command.text);
+      const publicCommand = ["hostname", "whoami", "/usr/bin/hostname", "/usr/bin/whoami"].includes(
+        command.text,
+      );
       return {
         ...details,
         text: { value: command.text, sources: [publicCommand ? "public" : "private"] },
@@ -141,12 +148,15 @@ async function startDesktop() {
       beginInstall: watcher.beginInstall,
       ...(plugins && { runPlugin: plugins.runPlugin }),
     });
+  const prompts = createWorkbenchApproval(session, {
+    allowTemplate(template) {
+      const review = templateGrants.review(template);
+      review.allowTemplate(review.key);
+    },
+    canDevelop: Boolean(drafts),
+  });
   const ssh = profile && createSshCommands({ profile, sshPath, session, catalog, facts });
-  const approval = {
-    // The window cannot yet issue decisions for diagnostic actions.
-    propose: () => Promise.resolve({ kind: "deny" } as const),
-    consume: () => false,
-  };
+  const { approval } = prompts;
   const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>
     scope.sessionId === key.sessionId && scope.chatId === key.chatId;
   const execute = ssh
@@ -158,12 +168,16 @@ async function startDesktop() {
         authorizeReplay,
         maxPending: 4,
         ...(drafts && {
-          async onDevelop(resolution) {
-            await drafts.openDraft({
-              id: `draft-${randomUUID()}`,
-              resolution,
-              includeSource: true,
-            });
+          async onDevelop(resolution, current) {
+            const draft = await drafts.openDraft(
+              {
+                id: `draft-${randomUUID()}`,
+                resolution,
+                includeSource: true,
+              },
+              current,
+            );
+            if (development) await development.startDevelopment(draft.id, current);
           },
         }),
       })
@@ -193,6 +207,7 @@ async function startDesktop() {
       createDiagnosticCatalog({
         session,
         catalog,
+        forms: prompts.forms,
         invokeTool: files ? files.invoke : createToolInvoker(catalog, execute),
         ...(plugins && {
           run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
@@ -205,6 +220,12 @@ async function startDesktop() {
     files,
     audit,
   };
+  const development =
+    drafts &&
+    createDevelopment(drafts, services.codex.openDevelopmentThread, (notify, ms) => {
+      const timer = setTimeout(notify, ms);
+      return () => clearTimeout(timer);
+    });
   // Trusted database destinations must be provisioned separately from the SSH aliases.
   const dbTargets: readonly DbTarget[] = [];
   const connectDb =
@@ -232,16 +253,8 @@ async function startDesktop() {
     closed = attachSession(win, services.session, {
       ...(connectDb && { connectDb }),
       agent,
-      ...(drafts && {
-        development: createDevelopment(
-          drafts,
-          services.codex.openDevelopmentThread,
-          (notify, ms) => {
-            const timer = setTimeout(notify, ms);
-            return () => clearTimeout(timer);
-          },
-        ),
-      }),
+      approval: prompts,
+      ...(development && { development }),
       readSession: async () => {
         const entries = servers.length ? await audit.entries({}) : [];
         const snapshot = session.snapshot();

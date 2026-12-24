@@ -11,15 +11,21 @@ export function createDiagnosticCatalog({
   catalog,
   invokeTool,
   run,
+  forms,
 }: {
   session: Session;
   catalog: ReturnType<typeof createCatalog>;
   invokeTool: SdkPorts["invokeTool"];
   run?: SdkPorts["run"];
+  forms?: SdkPorts["forms"];
 }): DiagnosticCatalog {
   const { search, describe } = catalog;
   const results = createResults(session);
-  const capabilities = ["ssh", "ssh-proposal"] as const satisfies readonly SdkCapability[];
+  const capabilities = [
+    "ssh",
+    "ssh-proposal",
+    ...(forms ? (["form", "editor"] as const) : []),
+  ] as const satisfies readonly SdkCapability[];
   const access = { revision: {}, capabilities };
   return {
     search,
@@ -46,7 +52,7 @@ export function createDiagnosticCatalog({
             return { status: "denied" };
           },
         },
-        forms: {
+        forms: forms ?? {
           binding: () => undefined,
           publish: () => {},
           dismiss: () => {},

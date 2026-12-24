@@ -3,6 +3,9 @@ import type { ActionGuard } from "./approval";
 
 export type ChatId = string;
 
+declare function setTimeout(callback: () => void, delay: number): unknown;
+declare function clearTimeout(timer: unknown): void;
+
 export interface Target {
   readonly id: string;
   readonly alias: string;
@@ -75,6 +78,7 @@ export interface Session {
     guard?: ActionGuard,
   ): Promise<boolean>;
   decideContainer(requestId: string, allow: boolean): void;
+  cancelContainerRequests(): void;
   snapshot(): SessionSnapshot;
   onChange(callback: Listener): () => void;
   invalidate(): void;
@@ -89,6 +93,7 @@ interface PendingRequest {
   readonly binding: ContainerRouteBinding | undefined;
   readonly decision: PromiseWithResolvers<boolean>;
   readonly consumers: Set<() => boolean>;
+  readonly expiresAt: number;
 }
 
 export function createContainerRequests(
@@ -112,14 +117,12 @@ export function createContainerRequests(
     bound.set(serverId, binding);
     routes.set(grants, bound);
     grants.containerDecisions.delete(serverId);
-    let cancelled = false;
     for (const [id, request] of pending) {
       if (request.grants !== grants || request.view.serverId !== serverId) continue;
       pending.delete(id);
       request.decision.resolve(false);
-      cancelled = true;
     }
-    if (cancelled) changed();
+    changed();
     if (currentGrants(scope) === grants && bindingFor(grants, serverId) === binding) return binding;
   }
 
@@ -135,6 +138,13 @@ export function createContainerRequests(
     return new Map(matches ? grants.containerDecisions.get(serverId) : undefined);
   }
   let nextRequestId = 0;
+  const requestLifetime = 120_000;
+
+  function expire(request: PendingRequest) {
+    if (!pending.delete(request.view.requestId)) return;
+    request.decision.resolve(false);
+    changed();
+  }
 
   async function requestContainer(
     scope: Scope,
@@ -165,6 +175,7 @@ export function createContainerRequests(
       ({ grants: owner, view }) =>
         owner === grants && view.serverId === serverId && view.containerId === containerId,
     );
+    if (!existing && pending.size >= 64) return false;
     const request = existing ?? {
       view: {
         requestId: `${sessionId}:container:${++nextRequestId}`,
@@ -177,20 +188,23 @@ export function createContainerRequests(
       binding,
       decision: Promise.withResolvers<boolean>(),
       consumers: new Set<() => boolean>(),
+      expiresAt: Date.now() + requestLifetime,
     };
     const { requestId } = request.view;
     const cancelled = Promise.withResolvers<boolean>();
     function remove() {
       request.consumers.delete(active);
       if (request.consumers.size === 0 && pending.get(requestId) === request) {
-        pending.delete(requestId);
-        request.decision.resolve(false);
-        changed();
+        expire(request);
       }
     }
 
     request.consumers.add(active);
-    if (!existing) pending.set(requestId, request);
+    if (!existing) {
+      pending.set(requestId, request);
+      const timer = setTimeout(() => expire(request), requestLifetime);
+      void request.decision.promise.then(() => clearTimeout(timer));
+    }
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = guard?.subscribe(() => {
@@ -215,6 +229,7 @@ export function createContainerRequests(
     const { grants, scope, view, binding, decision, consumers } = request;
     const { serverId, containerId } = view;
     const current =
+      Date.now() < request.expiresAt &&
       [...consumers].some((active) => active()) &&
       currentGrants(scope) === grants &&
       grants.serverIds.has(serverId) &&
@@ -258,6 +273,13 @@ export function createContainerRequests(
   return {
     requestContainer,
     decideContainer,
+    cancelContainerRequests(this: void) {
+      if (!pending.size) return;
+      const requests = [...pending.values()];
+      pending.clear();
+      for (const request of requests) request.decision.resolve(false);
+      changed();
+    },
     bindContainerRoute,
     containerDecisions,
     revoke,
@@ -461,6 +483,7 @@ export function createSession(
     containerDecisions: requests.containerDecisions,
     requestContainer: requests.requestContainer,
     decideContainer: requests.decideContainer,
+    cancelContainerRequests: requests.cancelContainerRequests,
     snapshot() {
       return {
         sessionId,

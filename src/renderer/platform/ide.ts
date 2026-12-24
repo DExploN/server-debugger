@@ -73,6 +73,18 @@ export const ide: Ide = {
       throw new Error("Invalid container decision response");
     }
   },
+  async replyPrompt(id, decision) {
+    if ((await window.ide.replyPrompt(id, decision)) !== undefined)
+      throw new Error("Invalid command decision response");
+  },
+  async replyFields(id, values) {
+    if ((await window.ide.replyFields(id, values)) !== undefined)
+      throw new Error("Invalid form decision response");
+  },
+  async decideTemplate(id, allow) {
+    if ((await window.ide.decideTemplate(id, allow)) !== undefined)
+      throw new Error("Invalid template decision response");
+  },
   async closeChat(chatId) {
     if ((await window.ide.closeChat(chatId)) !== undefined) {
       throw new Error("Invalid close chat response");

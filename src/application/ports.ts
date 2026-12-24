@@ -30,6 +30,7 @@ export interface ActionRequest extends ToolInvocationOptions {
   readonly key: ActionKey;
   readonly utilityVersion: string;
   readonly input: unknown;
+  editCommand?(this: void, command: string, serverId: string, original: Plan): unknown;
 }
 
 export type { ActionGuard } from "./approval";
@@ -90,7 +91,10 @@ export interface ExecutionPorts {
   readonly executor: Executor;
   readonly approval: Pick<ReturnType<typeof createApproval>, "propose" | "consume">;
   readonly maxPending: number;
-  onDevelop?(resolution: Extract<Resolution, { kind: "develop" }>): Promise<void>;
+  onDevelop?(
+    resolution: Extract<Resolution, { kind: "develop" }>,
+    current: () => boolean,
+  ): Promise<void>;
   readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
   publishOperatorResult?(scope: Scope, resultId: ResultId): void;
   /** Authorizes the caller against the original key, including ownership across sessions. */
