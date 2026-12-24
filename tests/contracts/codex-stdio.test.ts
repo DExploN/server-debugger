@@ -420,6 +420,50 @@ test("does not send a request that expired in the stdin queue before drain", asy
   expect(peer.frames().slice(2)).toEqual([accountRead, liveRequest]);
 });
 
+test("checks turn commands again before a blocked write drains", async () => {
+  const connection = setup();
+  const { peer, transport } = connection;
+  await ready(connection);
+  peer.holdWrites();
+  const first = transport.request(accountRead);
+  let authorized = true;
+  const current = () => authorized;
+  const send = expect(
+    transport.request(
+      {
+        id: 2,
+        method: "turn/start",
+        params: {
+          threadId: "thread",
+          input: [{ type: "text", text: "fixture", text_elements: [] }],
+        },
+      },
+      current,
+    ),
+  ).rejects.toMatchObject({ code: "DENIED" });
+  const stop = expect(
+    transport.request(
+      {
+        id: 3,
+        method: "turn/interrupt",
+        params: { threadId: "thread", turnId: "turn" },
+      },
+      current,
+    ),
+  ).rejects.toMatchObject({ code: "DENIED" });
+  peer.sendFrame({ id: 1, result: accountResult });
+  await first;
+  expect(peer.frames().slice(2)).toEqual([accountRead]);
+  authorized = false;
+  const liveRequest = { ...accountRead, id: 4 };
+  const live = transport.request(liveRequest);
+  peer.releaseWrites();
+  await Promise.all([send, stop]);
+  peer.sendFrame({ id: 4, result: accountResult });
+  await expect(live).resolves.toEqual({ id: 4, result: accountResult });
+  expect(peer.frames().slice(2)).toEqual([accountRead, liveRequest]);
+});
+
 test("bounds the outbound queue when stdin remains blocked", async () => {
   const connection = setup({ maxOutgoingFrames: 1 });
   const { peer, transport } = connection;

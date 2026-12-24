@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { Writable } from "node:stream";
 import { codexContext } from "./process.js";
 import type { ReserveCodexRuntime } from "./process.js";
-import { CodexError, openAgent } from "./isolation.js";
+import { CodexError, openAgent, verifyDiagnostic } from "./isolation.js";
 import type { AgentMode, AgentPort, DiagnosticContext } from "./isolation.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
 import type { Scope } from "../../application/session.js";
@@ -179,7 +179,7 @@ export function createCodexHost(
     binary: CODEX_BINARY,
     reserve,
   });
-  return trackCodexPorts((mode, scope) => {
+  const host = trackCodexPorts((mode, scope) => {
     const diagnostic: DiagnosticContext | undefined =
       tools && scope ? { profileId: "local-diagnostic", scope, tools } : undefined;
     if (tools && mode === "diagnostic" && (!scope || scope.signal.revoked)) {
@@ -199,6 +199,15 @@ export function createCodexHost(
       diagnostic,
     );
   });
+  return {
+    ...host,
+    async openDiagnosticThread(this: void, scope: Scope, savedThread?: string) {
+      // The private mount is per process, and resume cannot supply isolatedDynamicTools.
+      if (savedThread !== undefined) throw new CodexError("DENIED");
+      const port = await host.openAgent("diagnostic", scope);
+      return verifyDiagnostic(port);
+    },
+  };
 }
 
 export function trackCodexPorts(open: (mode: AgentMode, scope?: Scope) => Promise<AgentPort>) {

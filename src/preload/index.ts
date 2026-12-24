@@ -1,4 +1,5 @@
 import { isDbLogin } from "../contracts/database";
+import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
@@ -68,9 +69,19 @@ function currentBinding() {
   return binding;
 }
 
-type MutationChannel = (typeof sessionChannels)["setServers" | "decideContainer" | "closeChat"];
+type MutationChannel = (typeof sessionChannels)[
+  | "setServers"
+  | "decideContainer"
+  | "closeChat"
+  | "interrupt"];
 type BoundChannel =
-  | (typeof sessionChannels)["snapshot" | "openChat" | "connectDb"]
+  | (typeof sessionChannels)[
+      | "snapshot"
+      | "openChat"
+      | "connectDb"
+      | "sendMessage"
+      | "resume"
+      | "listChats"]
   | MutationChannel;
 
 async function invokeBound(
@@ -99,6 +110,21 @@ async function mutate(channel: MutationChannel, fields: Record<string, unknown>)
   throw new Error("Unable to handle the session command");
 }
 
+async function readAgent<T>(
+  channel: BoundChannel,
+  validate: (value: unknown) => value is T,
+  fields?: Record<string, unknown>,
+): Promise<T> {
+  try {
+    const reply = await invokeBound(channel, fields);
+    if (hasFields(reply, "ok", "value") && reply.ok === true && validate(reply.value))
+      return reply.value;
+  } catch {
+    // Electron errors are private to preload.
+  }
+  throw new Error("Unable to handle the agent command");
+}
+
 ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
   if (!hasFields(message, "version") || message.version !== sessionVersion) return;
   const ownGeneration = ++generation;
@@ -116,6 +142,25 @@ ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
 });
 
 const ide: Ide = {
+  async sendMessage(chatId, text) {
+    if (!isSessionIdentifier(chatId) || !isAgentInput(text))
+      throw new TypeError("Invalid agent message");
+    return readAgent(sessionChannels.sendMessage, isSessionIdentifier, { chatId, text });
+  },
+  async interrupt(chatId, turnId) {
+    if (!isSessionIdentifier(chatId) || !isSessionIdentifier(turnId))
+      throw new TypeError("Invalid turn");
+    await mutate(sessionChannels.interrupt, { chatId, turnId });
+  },
+  async resume(chatId) {
+    if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat ID");
+    const view = await readAgent(sessionChannels.resume, isAgentSessionView, { chatId });
+    if (view.chatId !== chatId) throw new Error("Invalid agent snapshot");
+    return view;
+  },
+  async listChats() {
+    return readAgent(sessionChannels.listChats, isChatList);
+  },
   async snapshot() {
     try {
       const reply = await invokeBound(sessionChannels.snapshot);

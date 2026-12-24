@@ -1,8 +1,10 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { AgentConnection } from "../../application/agent/session.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
 import type { Scope } from "../../application/session.js";
 import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
+import { projectEvent, projectTurn } from "./history.js";
 import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, AgentMode, PreparedCodex } from "./process.js";
 import { decodeResult } from "./protocol.js";
@@ -42,9 +44,11 @@ export type AgentPort = Readonly<{
   close(): Promise<void>;
 }>;
 
-export type VerifiedSession = Readonly<{
-  startTurn(text: string): Promise<void>;
-}>;
+export type VerifiedSession = Readonly<
+  Omit<AgentConnection, "startTurn" | "restore"> & {
+    startTurn(text: string, authorized?: () => boolean): ReturnType<AgentConnection["startTurn"]>;
+  }
+>;
 
 const states = new WeakMap<
   AgentPort,
@@ -249,11 +253,15 @@ export async function openAgent(
     void port.close().catch(() => {});
   });
 
-  async function rpc(request: OmitId<ClientRequest>, errorCode: ErrorCode) {
+  async function rpc(
+    request: OmitId<ClientRequest>,
+    errorCode: ErrorCode,
+    current?: () => boolean,
+  ) {
     if (closed) throw new CodexError("DENIED");
     try {
       const frame = { ...request, id: nextId++ } as ClientRequest;
-      const response: RpcReply = await transport.request(frame);
+      const response: RpcReply = await transport.request(frame, current);
       if (response.id !== frame.id || !("result" in response)) throw new CodexError(errorCode);
       return record(decodeResult(frame.method, response.result));
     } catch {
@@ -413,7 +421,27 @@ export async function openAgent(
     }
     let starting = false;
     return Object.freeze({
-      async startTurn(text: string) {
+      threadId,
+      ephemeral: true,
+      closed: port.closed,
+      close: port.close,
+      onEvent(listener: Parameters<AgentConnection["onEvent"]>[0]) {
+        return transport.onFrame((_epoch, frame) => {
+          if (!("method" in frame) || "id" in frame) return;
+          const event = projectEvent(frame);
+          if (event?.threadId === threadId) listener(event);
+        });
+      },
+      async interrupt(requestedThread: string, turnId: string, authorized: () => boolean) {
+        const current = () =>
+          authorized() &&
+          active?.id === turnId &&
+          !active.completed &&
+          !binding?.scope.signal.revoked;
+        if (requestedThread !== threadId || !current()) throw new CodexError("DENIED");
+        await rpc({ method: "turn/interrupt", params: { threadId, turnId } }, "DENIED", current);
+      },
+      async startTurn(text: string, authorized = () => true) {
         if (
           starting ||
           closed ||
@@ -425,7 +453,7 @@ export async function openAgent(
         starting = true;
         try {
           await checkPolicy();
-          if (binding?.scope.signal.revoked) throw new CodexError("DENIED");
+          if (!authorized() || binding?.scope.signal.revoked) throw new CodexError("DENIED");
           if (tools) {
             active = {
               confirmation: Promise.withResolvers(),
@@ -445,14 +473,13 @@ export async function openAgent(
               },
             },
             "TURN_FAILED",
+            () => authorized() && !binding?.scope.signal.revoked,
           );
+          const projected = projectTurn(reply.turn);
+          if (!projected) throw new CodexError("TURN_FAILED");
           if (active) {
-            const turn = record(reply.turn);
-            if (
-              typeof turn.id !== "string" ||
-              !turn.id ||
-              (active.id !== undefined && active.id !== turn.id)
-            ) {
+            const { turn } = projected;
+            if (active.id !== undefined && active.id !== turn.id) {
               throw new CodexError("TURN_FAILED");
             }
             active.completed ||=
@@ -465,6 +492,7 @@ export async function openAgent(
             if (active.completed) tools?.end();
             active.confirmation.resolve(!active.completed);
           }
+          return { ...projected.turn, partial: projected.partial };
         } catch (error) {
           active?.confirmation.resolve(false);
           await port.close().catch(() => {});

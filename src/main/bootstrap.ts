@@ -8,6 +8,7 @@ import {
   createToolInvoker,
 } from "../application/plugins/invoke";
 import { createExecution } from "../application/execute";
+import { createAgentSessions } from "../application/agent/session";
 import { createConnections, type DbTarget } from "../application/db/connections";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
@@ -191,14 +192,23 @@ async function startDesktop() {
       ),
     });
   const win = openWindow();
+  const agent = createAgentSessions(session, services.codex.openDiagnosticThread);
   let closed: Promise<void> | undefined;
   try {
     closed = attachSession(win, services.session, {
       ...(connectDb && { connectDb }),
-      readSession: () => ({
-        ...services.session.snapshot(),
-        ...(reason && { targetRegistryReason: reason }),
-      }),
+      agent,
+      readSession: () => {
+        const snapshot = session.snapshot();
+        return {
+          ...snapshot,
+          chats: snapshot.chats.map((chat) => {
+            const current = agent.snapshot(chat.id);
+            return current ? { ...chat, agent: current } : chat;
+          }),
+          ...(reason && { targetRegistryReason: reason }),
+        };
+      },
     });
     await win.loadURL("app://ide/index.html");
   } catch (error) {

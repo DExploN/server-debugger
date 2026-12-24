@@ -1,6 +1,8 @@
-import { hasFields } from "./shape";
+import { hasFields, isArrayOf } from "./shape";
 export { hasFields } from "./shape";
 import type { ConnectionId, DbLogin } from "./database";
+import { isAgentSessionView } from "./agent";
+import type { AgentActions, AgentSessionView } from "./agent";
 
 export const sessionVersion = 1;
 
@@ -17,6 +19,10 @@ export const sessionChannels = {
   decideContainer: "session:decideContainer:v1",
   closeChat: "session:closeChat:v1",
   connectDb: "session:connectDb:v1",
+  sendMessage: "session:sendMessage:v1",
+  interrupt: "session:interrupt:v1",
+  resume: "session:resume:v1",
+  listChats: "session:listChats:v1",
 } as const;
 
 interface ContainerRequestView {
@@ -32,6 +38,7 @@ interface ChatView {
   readonly title: string;
   readonly serverIds: readonly string[];
   readonly containerRequests: readonly ContainerRequestView[];
+  readonly agent?: AgentSessionView;
 }
 
 export type TargetRegistryReason = "missing-profile-files" | "invalid-profile" | "empty-list";
@@ -43,7 +50,7 @@ export interface SessionView {
   readonly targetRegistryReason?: TargetRegistryReason;
 }
 
-export interface Ide {
+export interface Ide extends AgentActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   openChat(title: string): Promise<string>;
@@ -55,20 +62,6 @@ export interface Ide {
 
 export function isSessionIdentifier(value: unknown): value is string {
   return typeof value === "string" && value.length <= 256 && value.trim().length > 0;
-}
-
-function isArrayOf<T>(
-  value: unknown,
-  isItem: (item: unknown) => item is T,
-  limit = Infinity,
-): value is readonly T[] {
-  if (!Array.isArray(value) || value.length > limit) return false;
-  if (Reflect.ownKeys(value).length !== value.length + 1) return false;
-  for (let index = 0; index < value.length; index++) {
-    const item = Object.getOwnPropertyDescriptor(value, index);
-    if (!item || !Object.hasOwn(item, "value") || !isItem(item.value)) return false;
-  }
-  return true;
 }
 
 export function isServerSelection(value: unknown): value is readonly string[] {
@@ -89,7 +82,10 @@ function isContainerRequest(value: unknown): value is ContainerRequestView {
 
 function isChat(value: unknown): value is ChatView {
   return (
-    hasFields(value, "id", "title", "serverIds", "containerRequests") &&
+    (hasFields(value, "id", "title", "serverIds", "containerRequests") ||
+      (hasFields(value, "id", "title", "serverIds", "containerRequests", "agent") &&
+        isAgentSessionView(value.agent) &&
+        value.agent.chatId === value.id)) &&
     isSessionIdentifier(value.id) &&
     isSessionIdentifier(value.title) &&
     isServerSelection(value.serverIds) &&

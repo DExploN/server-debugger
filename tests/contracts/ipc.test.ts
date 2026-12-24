@@ -39,7 +39,7 @@ function frame(routingId: number, parent: object | null = null) {
   };
 }
 
-function setup() {
+function setup(agent?: Parameters<typeof registerIpc>[0]["agent"]) {
   let destroyed = false;
   const contents = Object.assign(new EventEmitter(), {
     id: 1,
@@ -57,6 +57,7 @@ function setup() {
   const services = {
     webContents: contents as unknown as WebContents,
     actions,
+    ...(agent && { agent }),
     readSession: vi.fn(async () => view),
     onSessionChange(callback: () => void) {
       changes.on("change", callback);
@@ -169,6 +170,72 @@ function setup() {
     destroy,
   };
 }
+
+test("agent commands validate the bound document and keep late replies private", async () => {
+  const reply = Promise.withResolvers<string>();
+  const sendMessage = vi.fn(
+    (_chatId: string, _text: string, _current?: () => boolean) => reply.promise,
+  );
+  const listChats = vi.fn(async () => [{ id: "A", title: "Fixture" }]);
+  const { bind, invoke } = setup({
+    sendMessage,
+    listChats,
+    interrupt: async () => {},
+    resume: async (chatId) => ({ chatId, availability: "unavailable", partial: true, turns: [] }),
+  });
+  const first = await bind("first");
+  expect(await invoke("sendMessage", { ...first, chatId: "A", text: " " })).toEqual(denied);
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(await invoke("listChats", first)).toEqual({
+    ok: true,
+    value: [{ id: "A", title: "Fixture" }],
+  });
+  const pending = invoke("sendMessage", { ...first, chatId: "A", text: "fixture" });
+  const current = sendMessage.mock.calls[0]?.[2];
+  expect(current?.()).toBe(true);
+  const second = await bind("second");
+  expect(current?.()).toBe(false);
+  reply.resolve("turn");
+  expect(await pending).toEqual(denied);
+  expect(await invoke("resume", { ...second, chatId: "B" })).toEqual({
+    ok: true,
+    value: { chatId: "B", availability: "unavailable", partial: true, turns: [] },
+  });
+});
+
+test("rejects sparse, extended and oversized arrays in agent replies", async () => {
+  const listChats = vi.fn(async () => [{ id: "A", title: "Fixture" }]);
+  const view = { chatId: "A", availability: "connected", partial: false, turns: [] } as const;
+  const resume = vi
+    .fn<NonNullable<Parameters<typeof registerIpc>[0]["agent"]>["resume"]>()
+    .mockResolvedValue(view);
+  const { bind, invoke } = setup({
+    listChats,
+    resume,
+    sendMessage: async () => "turn",
+    interrupt: async () => {},
+  });
+  const token = await bind("fixture");
+  for (const chats of [
+    new Array<{ id: string; title: string }>(3),
+    Object.assign([{ id: "A", title: "A" }], { extra: true }),
+  ]) {
+    listChats.mockResolvedValueOnce(chats);
+    expect(await invoke("listChats", token)).toEqual(denied);
+  }
+  const turn = { id: "turn", status: "completed", messages: [] } as const;
+  const message = { id: "item", role: "assistant", text: "fixture", complete: true } as const;
+  for (const turns of [
+    new Array<typeof turn>(3),
+    Object.assign([turn], { extra: true }),
+    Array.from({ length: 33 }, () => turn),
+    [{ ...turn, messages: new Array<typeof message>(3) }],
+    [{ ...turn, messages: Array.from({ length: 33 }, () => message) }],
+  ]) {
+    resume.mockResolvedValueOnce({ ...view, turns });
+    expect(await invoke("resume", { ...token, chatId: "A" })).toEqual(denied);
+  }
+});
 
 test("reject stale document", async () => {
   const { bind, invoke, contents, startNavigation, cancelNavigation, readSession } = setup();

@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAgentSessions } from "../../src/application/agent/session";
 import { createSession } from "../../src/application/session";
 import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation.js";
 import type { AgentContext } from "../../src/host/codex/isolation.js";
 import { diagnosticSettings } from "../../src/host/codex/process.js";
 import type { ClientRequest, IncomingFrame, RpcReply } from "../../src/host/codex/protocol.js";
-import { trackCodexPorts } from "../../src/host/codex/runtime.js";
+import { createCodexHost, trackCodexPorts } from "../../src/host/codex/runtime.js";
 import { settleIO } from "../fixtures/codex/peer";
 
 const cwd = "/fixture/work";
@@ -61,6 +62,7 @@ const turn = {
 
 function fixture(overrides: Record<string, unknown> = {}, attested = true, cleanupFails = false) {
   const calls: string[] = [];
+  const requests: ClientRequest[] = [];
   const transportClosed = Promise.withResolvers<void>();
   const listeners = new Set<(epoch: string, frame: IncomingFrame) => void>();
   const replies: RpcReply[] = [];
@@ -106,6 +108,7 @@ function fixture(overrides: Record<string, unknown> = {}, attested = true, clean
               closed: transportClosed.promise,
               request(frame: ClientRequest) {
                 calls.push(frame.method);
+                requests.push(frame);
                 if (frame.method === "turn/start") beforeTurnReply?.();
                 const result = Object.hasOwn(overrides, frame.method)
                   ? overrides[frame.method]
@@ -143,6 +146,7 @@ function fixture(overrides: Record<string, unknown> = {}, attested = true, clean
   return {
     context,
     calls,
+    requests,
     replies,
     emit,
     beforeTurnReply(callback: () => void) {
@@ -157,6 +161,66 @@ function fixture(overrides: Record<string, unknown> = {}, attested = true, clean
     },
   };
 }
+
+it("projects scoped wire notifications and interrupts the original active turn", async () => {
+  const desktop = createSession([], "fixture");
+  const chat = desktop.openChat("A");
+  const peer = fixture({ "turn/interrupt": {} });
+  const sessions = createAgentSessions(desktop, async (scope) =>
+    verifyDiagnostic(
+      await openAgent("diagnostic", peer.context, {
+        profileId: "fixture",
+        scope,
+        tools: {
+          search: () => [],
+          describe: () => undefined,
+          invokeTool: () => Promise.resolve({ status: "ok" }),
+        },
+      }),
+    ),
+  );
+  const id = await sessions.sendMessage(chat, "fixture");
+  expect(id).toBe(turn.id);
+  const params = { threadId: "thread", turnId: id, itemId: "item", delta: "text" };
+  peer.emit({ method: "item/agentMessage/delta", params: { ...params, threadId: "foreign" } });
+  peer.emit({ method: "item/agentMessage/delta", params: { ...params, turnId: "foreign" } });
+  peer.emit({ method: "item/agentMessage/delta", params });
+  await sessions.interrupt(chat, id);
+  expect(peer.requests.at(-1)).toMatchObject({
+    method: "turn/interrupt",
+    params: { threadId: "thread", turnId: id },
+  });
+  expect(sessions.snapshot(chat)?.turns).toMatchObject([
+    { status: "inProgress", messages: [{ text: "text" }] },
+  ]);
+  peer.emit({
+    method: "item/completed",
+    params: { ...params, item: { type: "agentMessage", id: "item", text: "final" } },
+  });
+  peer.emit({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { ...turn, status: "interrupted" } },
+  });
+  expect(sessions.snapshot(chat)?.turns).toEqual([
+    {
+      id,
+      status: "interrupted",
+      messages: [{ id: "item", role: "assistant", text: "final", complete: true }],
+    },
+  ]);
+  await expect(sessions.interrupt(chat, id)).rejects.toThrow("Turn unavailable");
+  await desktop.closeChat(chat);
+});
+
+it("refuses a saved thread in the production host before reserving a process", async () => {
+  const desktop = createSession([], "fixture");
+  const scope = desktop.scope(desktop.openChat("A"));
+  const reserve = vi.fn(async () => undefined);
+  const host = createCodexHost("/fixture", reserve);
+  await expect(host.openDiagnosticThread(scope, "saved")).rejects.toMatchObject({ code: "DENIED" });
+  expect(reserve).not.toHaveBeenCalled();
+  await host.close();
+});
 
 describe("diagnostic policy", () => {
   it("forgets ports whose close signal already settled", async () => {

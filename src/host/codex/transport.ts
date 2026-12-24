@@ -27,6 +27,7 @@ type FailureCode =
   | "INVALID_ID"
   | "QUEUE_FULL"
   | "CLOSED"
+  | "DENIED"
   | "IO"
   | "TIMEOUT";
 
@@ -43,7 +44,7 @@ type FrameHandlers = {
 type QueuedFrame = {
   line: string;
   fallback?: { line: string; current: () => boolean };
-  beforeWrite?: () => void;
+  beforeWrite?: () => boolean | void;
   afterWrite?: () => void;
 };
 
@@ -158,7 +159,10 @@ export function createFrameTransport(
       blocked = true;
       try {
         const line = frame.fallback && !frame.fallback.current() ? frame.fallback.line : frame.line;
-        frame.beforeWrite?.();
+        if (frame.beforeWrite?.() === false) {
+          blocked = false;
+          continue;
+        }
         blocked = !stdin.write(line);
         if (!closed) frame.afterWrite?.();
       } catch {
@@ -237,7 +241,7 @@ type IncomingCall = {
 
 export type Transport = {
   readonly closed: Promise<void>;
-  request(frame: ClientRequest): Promise<RpcReply>;
+  request(frame: ClientRequest, current?: () => boolean): Promise<RpcReply>;
   respond(id: RpcId, reply: RpcReply, current?: () => boolean): void;
   requestSignal(id: RpcId): AbortSignal | undefined;
   onFrame(listener: FrameListener): () => void;
@@ -406,7 +410,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
 
   return {
     closed: completion.promise,
-    async request(input) {
+    async request(input, current) {
       if (closed) throw closed;
       const frame = decodeRequest(input);
       const { id, method } = frame;
@@ -471,6 +475,11 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
         try {
           cancelRequest = frames.write(frame, {
             beforeWrite() {
+              if (current && !current()) {
+                pending.fail(failure("DENIED", "Codex request was revoked before write"));
+                if (method === "initialize") handshake = "new";
+                return false;
+              }
               sent = true;
             },
           });

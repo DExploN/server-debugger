@@ -1,4 +1,5 @@
 import { isSessionIdentifier, isSessionView } from "../../contracts/session";
+import { isAgentSessionView, isChatList } from "../../contracts/agent";
 import type { Ide } from "../../contracts/session";
 
 declare global {
@@ -8,6 +9,26 @@ declare global {
 }
 
 export const ide: Ide = {
+  async sendMessage(chatId, text) {
+    const id = await window.ide.sendMessage(chatId, text);
+    if (!isSessionIdentifier(id)) throw new Error("Invalid turn ID");
+    return id;
+  },
+  async interrupt(chatId, turnId) {
+    if ((await window.ide.interrupt(chatId, turnId)) !== undefined)
+      throw new Error("Invalid interrupt response");
+  },
+  async resume(chatId) {
+    const view = await window.ide.resume(chatId);
+    if (!isAgentSessionView(view) || view.chatId !== chatId)
+      throw new Error("Invalid agent snapshot");
+    return view;
+  },
+  async listChats() {
+    const chats = await window.ide.listChats();
+    if (!isChatList(chats)) throw new Error("Invalid chat list");
+    return chats;
+  },
   async snapshot() {
     const value: unknown = await window.ide.snapshot();
     if (!isSessionView(value)) throw new Error("Invalid session snapshot");

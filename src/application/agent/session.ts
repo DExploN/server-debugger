@@ -1,0 +1,323 @@
+import type { AgentMessage, AgentSessionView, AgentTurn, TurnId } from "../../contracts/agent.js";
+import type { ChatId, Scope, Session } from "../session.js";
+
+export type AgentEvent = { threadId: string } & (
+  | { kind: "turn"; turn: AgentTurn; partial?: boolean }
+  | { kind: "item"; turnId: TurnId; item: AgentMessage; partial?: boolean }
+  | { kind: "delta"; turnId: TurnId; itemId: string; text: string }
+);
+
+export interface AgentConnection {
+  readonly threadId: string;
+  readonly ephemeral: boolean;
+  readonly closed: Promise<void>;
+  close(): Promise<void>;
+  onEvent(listener: (event: AgentEvent) => void): () => void;
+  startTurn(text: string, authorized: () => boolean): Promise<AgentTurn & { partial?: boolean }>;
+  interrupt(threadId: string, turnId: TurnId, authorized: () => boolean): Promise<void>;
+  // The host must verify profile, isolation and catalog compatibility before restoring.
+  restore?(authorized: () => boolean): Promise<{ turns: readonly AgentTurn[]; partial: boolean }>;
+}
+
+type Open = (scope: Scope, savedThread?: string) => Promise<AgentConnection>;
+type Turn = {
+  status: AgentTurn["status"];
+  items: Map<string, AgentMessage>;
+  gaps: Set<string>;
+  recovered: boolean;
+};
+
+const maxMessageLength: typeof import("../../contracts/agent.js").maxMessageLength = 32_768;
+const maxTurns: typeof import("../../contracts/agent.js").maxAgentTurns = 32;
+const maxItems: typeof import("../../contracts/agent.js").maxTurnMessages = 32;
+const maxEvents = 128;
+const maxBufferedText = 1_048_576;
+
+type Link = { port: AgentConnection; lose(): void };
+
+type Chat = {
+  thread?: { id: string; ephemeral: boolean };
+  link?: Link | undefined;
+  busy: boolean;
+  partial: boolean;
+  availability: AgentSessionView["availability"];
+  turns: Map<TurnId, Turn>;
+  buffered?: { events: AgentEvent[]; textLength: number } | undefined;
+};
+
+function replace(chat: Chat, turn: Turn, message: AgentMessage) {
+  const previous = turn.items.get(message.id);
+  if (previous?.complete) return;
+  if (!previous && turn.items.size >= maxItems) {
+    chat.partial = true;
+    return;
+  }
+  turn.items.set(message.id, message);
+  if (message.complete) turn.gaps.delete(message.id);
+}
+
+function mergeTurn(chat: Chat, value: AgentTurn, recovered = false) {
+  let turn = chat.turns.get(value.id);
+  if (!turn) {
+    if (chat.turns.size >= maxTurns) {
+      const oldest = chat.turns.keys().next().value;
+      if (oldest !== undefined) chat.turns.delete(oldest);
+      chat.partial = true;
+    }
+    turn = { status: value.status, items: new Map(), gaps: new Set(), recovered };
+    chat.turns.set(value.id, turn);
+  } else if (turn.status !== "inProgress") {
+    if (value.status !== "inProgress" && turn.status !== value.status) chat.partial = true;
+    return;
+  }
+  turn.status = value.status;
+  for (const item of value.messages) replace(chat, turn, item);
+}
+
+function apply(chat: Chat, event: AgentEvent, turnId?: TurnId) {
+  const id = event.kind === "turn" ? event.turn.id : event.turnId;
+  if (turnId !== undefined && turnId !== id) return;
+  const turn = chat.turns.get(id);
+  if (!turn) return;
+  if ("partial" in event && event.partial) chat.partial = true;
+  if (event.kind === "turn") {
+    if (event.turn.status === "inProgress") {
+      if (turn.status === "inProgress") {
+        for (const item of event.turn.messages)
+          if (!turn.items.has(item.id)) replace(chat, turn, item);
+      }
+      return;
+    }
+    mergeTurn(chat, event.turn);
+    return;
+  }
+  if (event.kind === "item") {
+    const previous = turn.items.get(event.item.id);
+    if (
+      turn.status === "inProgress" ||
+      (event.item.complete && (!turn.recovered || previous || turn.gaps.has(event.item.id)))
+    ) {
+      if (event.item.complete || !previous) replace(chat, turn, event.item);
+    }
+    return;
+  }
+  const item = turn.items.get(event.itemId);
+  if (turn.status !== "inProgress" || item?.complete) return;
+  if (turn.recovered) {
+    if (!turn.gaps.has(event.itemId) && turn.gaps.size >= maxItems) chat.partial = true;
+    else turn.gaps.add(event.itemId);
+    return;
+  }
+  const text = (item?.text ?? "") + event.text;
+  if (text.length > maxMessageLength) chat.partial = true;
+  replace(chat, turn, {
+    id: event.itemId,
+    role: "assistant",
+    text: text.slice(0, maxMessageLength),
+    complete: false,
+  });
+}
+
+export function createAgentSessions(desktop: Session, open: Open) {
+  const chats = new Map<ChatId, Chat>();
+  desktop.onChange(() => {
+    const ids = new Set(desktop.snapshot().chats.map(({ id }) => id));
+    for (const id of chats.keys()) if (!ids.has(id)) chats.delete(id);
+  });
+
+  function snapshot(chatId: ChatId): AgentSessionView | undefined {
+    const chat = chats.get(chatId);
+    if (!chat) return;
+    return {
+      chatId,
+      availability: chat.availability,
+      partial:
+        chat.partial ||
+        [...chat.turns.values()].some(
+          (turn) =>
+            turn.gaps.size > 0 ||
+            (turn.status !== "inProgress" &&
+              [...turn.items.values()].some(({ complete }) => !complete)),
+        ),
+      turns: [...chat.turns].map(([id, { status, items }]) => ({
+        id,
+        status,
+        messages: [...items.values()],
+      })),
+    };
+  }
+
+  function get(chatId: ChatId) {
+    let chat = chats.get(chatId);
+    if (!chat) {
+      chat = { busy: false, partial: false, availability: "disconnected", turns: new Map() };
+      chats.set(chatId, chat);
+    }
+    return chat;
+  }
+
+  async function connect(chat: Chat, scope: Scope, authorized: () => boolean, saved?: string) {
+    const opening = open(scope, saved);
+    const release = desktop.own(scope, async () => {
+      const connection = await opening.catch(() => undefined);
+      await connection?.close();
+    });
+    const connection = await opening.catch((error: unknown) => {
+      release();
+      throw error;
+    });
+    if (
+      !authorized() ||
+      scope.signal.revoked ||
+      (saved !== undefined &&
+        (connection.threadId !== saved || connection.ephemeral || !connection.restore))
+    ) {
+      await connection.close().finally(release);
+      throw new Error("Agent connection unavailable");
+    }
+    let detach = () => {};
+    const link = { port: connection, lose };
+    chat.link = link;
+    if (saved === undefined) chat.availability = "connected";
+    chat.thread = { id: connection.threadId, ephemeral: connection.ephemeral };
+    detach = connection.onEvent((event) => {
+      if (chat.link !== link || scope.signal.revoked || event.threadId !== connection.threadId)
+        return;
+      if (chat.buffered) {
+        const length =
+          event.kind === "turn"
+            ? event.turn.messages.reduce((size, item) => size + item.text.length, 0)
+            : event.kind === "item"
+              ? event.item.text.length
+              : event.text.length;
+        if (
+          chat.buffered.events.length >= maxEvents ||
+          chat.buffered.textLength + length > maxBufferedText
+        ) {
+          lose();
+          void connection.close().catch(() => {});
+          return;
+        }
+        chat.buffered.events.push(event);
+        chat.buffered.textLength += length;
+      } else {
+        apply(chat, event);
+        desktop.invalidate();
+      }
+    });
+    if (chat.link !== link) detach();
+    function lose() {
+      if (chat.link !== link) return;
+      chat.link = undefined;
+      detach();
+      if (chat.buffered || [...chat.turns.values()].some(({ status }) => status === "inProgress")) {
+        chat.partial = true;
+      }
+      chat.buffered = undefined;
+      chat.availability = connection.ephemeral ? "unavailable" : "disconnected";
+      desktop.invalidate();
+    }
+    const unsubscribe = scope.signal.subscribe(lose);
+    const settled = () => {
+      lose();
+      unsubscribe();
+      release();
+    };
+    void connection.closed.then(settled, settled);
+    return link;
+  }
+
+  return {
+    snapshot,
+    async listChats() {
+      return desktop.snapshot().chats.map(({ id, title }) => ({ id, title }));
+    },
+    async sendMessage(chatId: ChatId, text: string, authorized = () => true) {
+      const scope = desktop.scope(chatId);
+      if (
+        !authorized() ||
+        typeof text !== "string" ||
+        text.length > maxMessageLength ||
+        !text.trim()
+      )
+        throw new Error("Message denied");
+      const chat = get(chatId);
+      if (
+        chat.busy ||
+        (chat.thread && chat.availability !== "connected") ||
+        [...chat.turns.values()].some(({ status }) => status === "inProgress")
+      )
+        throw new Error("Chat unavailable");
+      chat.busy = true;
+      try {
+        chat.buffered = { events: [], textLength: 0 };
+        const link = chat.link ?? (await connect(chat, scope, authorized));
+        const live = () => !scope.signal.revoked && chat.link === link;
+        if (!authorized() || !live()) throw new Error("Chat unavailable");
+        const turn = await link.port.startTurn(text, () => authorized() && live());
+        if (!live() || !chat.buffered || chat.turns.has(turn.id))
+          throw new Error("Turn unavailable");
+        chat.partial ||= turn.partial === true;
+        // Early messages must reconcile before applying a terminal RPC result.
+        mergeTurn(chat, { ...turn, status: "inProgress" });
+        for (const event of chat.buffered.events) apply(chat, event, turn.id);
+        mergeTurn(chat, turn);
+        return turn.id;
+      } finally {
+        chat.buffered = undefined;
+        chat.busy = false;
+        desktop.invalidate();
+      }
+    },
+    async interrupt(chatId: ChatId, turnId: TurnId, authorized = () => true) {
+      const scope = desktop.scope(chatId);
+      const chat = chats.get(chatId);
+      const link = chat?.link;
+      if (
+        !authorized() ||
+        scope.signal.revoked ||
+        !link ||
+        chat.availability !== "connected" ||
+        chat.turns.get(turnId)?.status !== "inProgress"
+      )
+        throw new Error("Turn unavailable");
+      const current = () =>
+        authorized() &&
+        !scope.signal.revoked &&
+        chat.link === link &&
+        chat.turns.get(turnId)?.status === "inProgress";
+      await link.port.interrupt(link.port.threadId, turnId, current);
+    },
+    async resume(chatId: ChatId, authorized = () => true) {
+      const scope = desktop.scope(chatId);
+      if (!authorized()) throw new Error("Chat unavailable");
+      const chat = get(chatId);
+      if (chat.busy) throw new Error("Chat busy");
+      if (!chat.link && chat.thread && !chat.thread.ephemeral) {
+        chat.busy = true;
+        chat.buffered = { events: [], textLength: 0 };
+        let link: Link | undefined;
+        try {
+          link = await connect(chat, scope, authorized, chat.thread.id);
+          const current = () => authorized() && !scope.signal.revoked && chat.link === link;
+          const saved = await link.port.restore?.(current);
+          if (!saved || !current() || !chat.buffered) throw new Error("History unavailable");
+          chat.turns.clear();
+          chat.partial = saved.partial;
+          for (const turn of saved.turns) mergeTurn(chat, turn, true);
+          for (const event of chat.buffered.events) apply(chat, event);
+          chat.availability = "connected";
+        } catch {
+          link?.lose();
+          chat.availability = "unavailable";
+          await link?.port.close();
+        } finally {
+          chat.buffered = undefined;
+          chat.busy = false;
+          desktop.invalidate();
+        }
+      }
+      return snapshot(chatId)!;
+    },
+  };
+}

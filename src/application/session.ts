@@ -77,6 +77,7 @@ export interface Session {
   decideContainer(requestId: string, allow: boolean): void;
   snapshot(): SessionSnapshot;
   onChange(callback: Listener): () => void;
+  invalidate(): void;
   closeChat(id: ChatId): Promise<void>;
   close(): Promise<void>;
 }
@@ -476,6 +477,7 @@ export function createSession(
       if (closingSession) return () => {};
       return subscribe(listeners, callback);
     },
+    invalidate: changed,
     closeChat(id) {
       const chat = chats.get(id);
       if (!chat) return closingChats.get(id) ?? Promise.resolve();

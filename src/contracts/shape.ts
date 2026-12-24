@@ -13,3 +13,17 @@ export function hasFields<K extends string>(
     })
   );
 }
+
+export function isArrayOf<T>(
+  value: unknown,
+  isItem: (item: unknown) => item is T,
+  limit = Infinity,
+): value is readonly T[] {
+  if (!Array.isArray(value) || value.length > limit) return false;
+  if (Reflect.ownKeys(value).length !== value.length + 1) return false;
+  for (let index = 0; index < value.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(value, index);
+    if (!item || !Object.hasOwn(item, "value") || !isItem(item.value)) return false;
+  }
+  return true;
+}
