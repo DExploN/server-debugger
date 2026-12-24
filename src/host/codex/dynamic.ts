@@ -77,11 +77,11 @@ function parseInput(tool: unknown, input: unknown): DiagnosticInput | undefined 
 
 type ThreadBinding = Omit<Binding, "turnId"> & { readonly tools: DiagnosticCatalog };
 type Response = ReturnType<typeof toolResponse>;
-type Work = {
-  input: DiagnosticInput;
+type Work<Input> = {
+  input: Input;
   recipients: Map<RpcId, AbortSignal>;
   cancel: AbortController;
-  element: PromiseWithResolvers<DiagnosticInput | undefined>;
+  element: PromiseWithResolvers<Input | undefined>;
   running: boolean;
   replay?: Response;
 };
@@ -91,12 +91,47 @@ const maxCallsPerTurn = 256;
 const itemTimeoutMs = 2_000;
 
 export function attachDynamicTools(transport: Transport, thread: ThreadBinding) {
+  const tools = attachThreadTools<DiagnosticInput>(transport, thread.threadId, {
+    parse: parseInput,
+    execute(turnId, callId, input, guard) {
+      return handleToolCall(thread.tools, { ...thread, turnId }, callId, input, guard);
+    },
+  });
+  const unsubscribe = thread.scope.signal.subscribe(tools.end);
+  const close = () => {
+    unsubscribe();
+    tools.close();
+  };
+  void transport.closed.then(close, close);
+  return {
+    ...tools,
+    start(id: string, confirmed = Promise.resolve(true), current = () => true) {
+      tools.start(id, confirmed, () => !thread.scope.signal.revoked && current());
+    },
+    close,
+  };
+}
+
+export function attachThreadTools<Input>(
+  transport: Transport,
+  threadId: string,
+  handlers: {
+    parse(tool: unknown, args: unknown): Input | undefined;
+    execute(
+      turnId: string,
+      callId: string,
+      input: Input,
+      guard: ActionGuard,
+    ): Promise<Response | { response: Response; replay: Response }>;
+  },
+) {
   let turn:
     | {
         id: string;
         confirmed: Promise<boolean>;
-        items: Map<string, DiagnosticInput | undefined>;
-        calls: Map<string, Work>;
+        items: Map<string, Input | undefined>;
+        calls: Map<string, Work<Input>>;
+        current: () => boolean;
       }
     | undefined;
   let closed = false;
@@ -125,10 +160,10 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
     const current = turn;
     if (
       closed ||
-      thread.scope.signal.revoked ||
       !current ||
+      !current.current() ||
       !record(params) ||
-      params.threadId !== thread.threadId ||
+      params.threadId !== threadId ||
       params.turnId !== current.id ||
       params.namespace !== null ||
       !isIdentifier(params.callId)
@@ -136,18 +171,13 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
       respond(id, refused);
       return;
     }
-    const input = parseInput(params.tool, params.arguments);
+    const input = handlers.parse(params.tool, params.arguments);
     if (!input) {
       respond(id, refused);
       return;
     }
     const callId = params.callId;
-    const binding = {
-      profileId: thread.profileId,
-      scope: thread.scope,
-      threadId: thread.threadId,
-      turnId: current.id,
-    };
+    const turnId = current.id;
     const confirmed = current.confirmed;
     let work = current.calls.get(callId);
     if (!work) {
@@ -174,7 +204,7 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
       respond(id, refused);
       return;
     }
-    const live = () => !cancel.signal.aborted && turn === current && !thread.scope.signal.revoked;
+    const live = () => !cancel.signal.aborted && turn === current && current.current();
     if (work.replay) {
       respond(id, work.replay, live);
       return;
@@ -208,7 +238,7 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
       if (!item || !isDeepStrictEqual(item, expected) || !(await confirmed) || !active()) {
         return refused;
       }
-      return handleToolCall(thread.tools, binding, callId, expected, guard);
+      return handlers.execute(turnId, callId, expected, guard);
     }
     void execute()
       .catch(() => refused)
@@ -244,7 +274,7 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
     )
       return;
     const { params } = frame;
-    if (!record(params) || params.threadId !== thread.threadId || params.turnId !== turn.id) return;
+    if (!record(params) || params.threadId !== threadId || params.turnId !== turn.id) return;
     const { item } = params;
     if (
       !record(item) ||
@@ -266,25 +296,23 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
       return;
     }
     if (item.status !== "inProgress") return;
-    const input = parseInput(item.tool, item.arguments);
+    const input = handlers.parse(item.tool, item.arguments);
     if (!input || turn.items.has(item.id) || turn.items.size >= maxCallsPerTurn) return;
     turn.items.set(item.id, input);
     work?.element.resolve(input);
   });
-  const unsubscribe = thread.scope.signal.subscribe(end);
   function close() {
     if (closed) return;
     closed = true;
     detach();
-    unsubscribe();
     end();
   }
   void transport.closed.then(close, close);
   return {
-    start(id: string, confirmed = Promise.resolve(true)) {
+    start(id: string, confirmed = Promise.resolve(true), current = () => true) {
       end();
-      if (!closed && !thread.scope.signal.revoked)
-        turn = { id, confirmed, items: new Map(), calls: new Map() };
+      if (!closed && current())
+        turn = { id, confirmed, items: new Map(), calls: new Map(), current };
     },
     end,
     close,

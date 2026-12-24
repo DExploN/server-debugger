@@ -9,6 +9,8 @@ import {
 } from "../application/plugins/invoke";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
+import { createDevelopment } from "../application/agent/development";
+import { createDiagnosticCatalog } from "../application/agent/diagnostic-catalog";
 import { createConnections, type DbTarget } from "../application/db/connections";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
@@ -129,6 +131,16 @@ async function startDesktop() {
     });
   if (watcher) await watcher.ready;
   else console.warn("Plugin catalog unavailable: expected the application project root");
+  const drafts =
+    watcher &&
+    createPluginWorkspace({
+      projectRoot,
+      stateRoot: app.getPath("userData"),
+      catalog,
+      installer: resolve(__dirname, "../workers/plugin-install"),
+      beginInstall: watcher.beginInstall,
+      ...(plugins && { runPlugin: plugins.runPlugin }),
+    });
   const ssh = profile && createSshCommands({ profile, sshPath, session, catalog, facts });
   const approval = {
     // The window cannot yet issue decisions for diagnostic actions.
@@ -138,7 +150,23 @@ async function startDesktop() {
   const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>
     scope.sessionId === key.sessionId && scope.chatId === key.chatId;
   const execute = ssh
-    ? createExecution({ ...ssh, session, audit, approval, authorizeReplay, maxPending: 4 })
+    ? createExecution({
+        ...ssh,
+        session,
+        audit,
+        approval,
+        authorizeReplay,
+        maxPending: 4,
+        ...(drafts && {
+          async onDevelop(resolution) {
+            await drafts.openDraft({
+              id: `draft-${randomUUID()}`,
+              resolution,
+              includeSource: true,
+            });
+          },
+        }),
+      })
     : () => Promise.resolve({ status: "denied", code: "UNAVAILABLE" } as const);
   const files =
     profile &&
@@ -159,25 +187,20 @@ async function startDesktop() {
     );
   const services = {
     session,
-    codex: createCodexHost(app.getPath("userData"), undefined, {
-      search: catalog.search,
-      describe: catalog.describe,
-      invokeTool: files ? files.invoke : createToolInvoker(catalog, execute),
-    }),
+    codex: createCodexHost(
+      app.getPath("userData"),
+      undefined,
+      createDiagnosticCatalog({
+        session,
+        catalog,
+        invokeTool: files ? files.invoke : createToolInvoker(catalog, execute),
+        ...(plugins && {
+          run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
+        }),
+      }),
+    ),
     catalog,
     plugins,
-    drafts:
-      watcher &&
-      createPluginWorkspace({
-        projectRoot,
-        stateRoot: app.getPath("userData"),
-        catalog,
-        installer: resolve(__dirname, "../workers/plugin-install"),
-        beginInstall: watcher.beginInstall,
-        ...(plugins && { runPlugin: plugins.runPlugin }),
-      }),
-    runPlugin:
-      plugins && createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
     ssh,
     files,
     audit,
@@ -209,6 +232,16 @@ async function startDesktop() {
     closed = attachSession(win, services.session, {
       ...(connectDb && { connectDb }),
       agent,
+      ...(drafts && {
+        development: createDevelopment(
+          drafts,
+          services.codex.openDevelopmentThread,
+          (notify, ms) => {
+            const timer = setTimeout(notify, ms);
+            return () => clearTimeout(timer);
+          },
+        ),
+      }),
       readSession: async () => {
         const entries = servers.length ? await audit.entries({}) : [];
         const snapshot = session.snapshot();

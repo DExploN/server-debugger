@@ -1,4 +1,5 @@
 import { hasFields } from "./shape";
+import { isPluginSourcePath, pluginExamples } from "./draft-path";
 import type { SdkCapability } from "./sdk";
 
 export interface ToolSummary {
@@ -41,7 +42,7 @@ export interface PluginProgram {
   readonly files: Readonly<Record<string, string>>;
 }
 
-export const pluginExamples = "tests/contract.json";
+export { pluginExamples } from "./draft-path";
 const sdkCapabilities: readonly SdkCapability[] = [
   "ssh",
   "ssh-proposal",
@@ -185,7 +186,7 @@ function parseInputField(raw: unknown): InputField {
   invalid("input");
 }
 
-function parseInput(raw: unknown, toolId: string): ToolSpec["input"] {
+export function parsePluginInput(raw: unknown, toolId: string): ToolSpec["input"] {
   if (raw === null || typeof raw !== "object") invalid("input");
   const keys = Reflect.ownKeys(raw);
   if (
@@ -262,7 +263,7 @@ export function parseManifest(raw: unknown): ToolSpec {
     throw new ManifestError("UNSUPPORTED", "Unsupported plugin SDK version");
   }
 
-  const input = parseInput(raw.input, id);
+  const input = parsePluginInput(raw.input, id);
   const capabilities = list<ToolSpec["capabilities"][number]>(
     raw.capabilities,
     hasEntry ? sdkCapabilities.length : 1,
@@ -304,8 +305,7 @@ export function parseManifest(raw: unknown): ToolSpec {
   let program: PluginProgram | undefined;
   if (hasEntry) {
     const { entry, files } = raw;
-    const source = /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.ts$/;
-    if (typeof entry !== "string" || !source.test(entry)) invalid("entry");
+    if (!isPluginSourcePath(entry)) invalid("entry");
     if (files === null || typeof files !== "object") invalid("files");
     const paths = Reflect.ownKeys(files);
     if (
@@ -314,7 +314,7 @@ export function parseManifest(raw: unknown): ToolSpec {
         (path): path is string =>
           typeof path === "string" &&
           path.length <= 256 &&
-          (path === pluginExamples || source.test(path)),
+          (path === pluginExamples || isPluginSourcePath(path)),
       ) ||
       !hasFields(files, ...paths) ||
       !Object.hasOwn(files, entry) ||

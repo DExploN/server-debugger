@@ -34,7 +34,10 @@ export type CodexLaunch = Readonly<{
 // Implemented by the trusted host deployment. Reserve must check the policy for
 // this exact launch before returning a lease and hold it until close completes.
 // The runtime owns containment and termination of the entire process tree.
-export type ReserveCodexRuntime = (launch: CodexLaunch) => Promise<
+export type ReserveCodexRuntime = (
+  launch: CodexLaunch,
+  current?: () => boolean,
+) => Promise<
   | {
       start(): ChildProcessWithoutNullStreams;
       close(): Promise<void>;
@@ -50,7 +53,7 @@ export type PreparedCodex = {
 };
 
 export type AgentContext = {
-  prepare(mode: AgentMode): Promise<PreparedCodex | undefined>;
+  prepare(mode: AgentMode, current?: () => boolean): Promise<PreparedCodex | undefined>;
 };
 
 export class CodexPreparationCleanupError extends Error {
@@ -62,12 +65,11 @@ export class CodexPreparationCleanupError extends Error {
 export function codexContext(options: {
   directory: string;
   binary: string;
-  developmentCwd?: string;
   reserve: ReserveCodexRuntime;
 }): AgentContext {
-  const { directory, binary, developmentCwd, reserve } = options;
+  const { directory, binary, reserve } = options;
   return {
-    async prepare(mode) {
+    async prepare(mode, current = () => true) {
       if (process.platform !== "linux" || !isAbsolute(directory) || !isAbsolute(binary)) return;
       const root = await lstat(directory);
       const executable = await lstat(binary);
@@ -84,15 +86,7 @@ export function codexContext(options: {
       )
         return;
 
-      if (
-        mode === "development" &&
-        (!developmentCwd ||
-          !isAbsolute(developmentCwd) ||
-          (await realpath(developmentCwd)) !== developmentCwd ||
-          !(await lstat(developmentCwd)).isDirectory())
-      )
-        return;
-
+      if (!current()) return;
       const sessionDirectory = await mkdtemp(join(directory, mode + "-"));
       let runtime: Awaited<ReturnType<ReserveCodexRuntime>>;
       let transport: Transport | undefined;
@@ -109,32 +103,26 @@ export function codexContext(options: {
       async function prepareSession(): Promise<PreparedCodex | undefined> {
         const home = join(sessionDirectory, "home");
         const codexHome = join(sessionDirectory, "codex");
-        const cwd =
-          mode === "development" && developmentCwd
-            ? developmentCwd
-            : join(sessionDirectory, "work");
+        const cwd = join(sessionDirectory, "work");
         const temp = join(sessionDirectory, "tmp");
-        for (const dir of [home, codexHome, temp, ...(mode === "diagnostic" ? [cwd] : [])]) {
+        for (const dir of [home, codexHome, temp, cwd]) {
           await mkdir(dir, { mode: 0o700 });
         }
-        let profile: string | undefined;
-        if (mode === "diagnostic") {
-          const { features, ...top } = diagnosticSettings;
-          profile =
-            [
-              ...Object.entries(top).map(([key, value]) => key + " = " + JSON.stringify(value)),
-              "[features]",
-              ...Object.entries(features).map(([key, value]) => key + " = " + String(value)),
-            ].join("\n") + "\n";
-          await writeFile(join(codexHome, "config.toml"), profile, { flag: "wx", mode: 0o400 });
-        }
+        const { features, ...top } = diagnosticSettings;
+        const profile =
+          [
+            ...Object.entries(top).map(([key, value]) => key + " = " + JSON.stringify(value)),
+            "[features]",
+            ...Object.entries(features).map(([key, value]) => key + " = " + String(value)),
+          ].join("\n") + "\n";
+        await writeFile(join(codexHome, "config.toml"), profile, { flag: "wx", mode: 0o400 });
 
         const launch: CodexLaunch = Object.freeze({
           mode,
           binary,
           cwd,
           sessionDirectory,
-          ...(profile !== undefined && { profile }),
+          profile,
           args: Object.freeze(["app-server"] as const),
           stdio: Object.freeze(["pipe", "pipe", "pipe"] as const),
           env: Object.freeze({
@@ -147,14 +135,16 @@ export function codexContext(options: {
             XDG_CACHE_HOME: join(home, ".cache"),
           }),
         });
-        const lease = await reserve(launch);
+        if (!current()) return;
+        const lease = await reserve(launch, current);
         runtime = lease;
-        if (!lease) return;
+        if (!lease || !current()) return;
         return {
           cwd,
           codexHome,
           start() {
-            if (cleanup || transport) throw new Error("Codex launch lease already used");
+            if (cleanup || transport || !current())
+              throw new Error("Codex launch lease unavailable");
             const child = lease.start();
             function closeAfterExit() {
               close().catch(() => {});

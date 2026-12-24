@@ -63,7 +63,7 @@ function isMessage(value: unknown): value is AgentMessage {
   );
 }
 
-function isTurn(value: unknown): value is AgentTurn {
+export function isAgentTurn(value: unknown): value is AgentTurn {
   return (
     hasFields(value, "id", "status", "messages") &&
     isAgentId(value.id) &&
@@ -81,7 +81,7 @@ export function isAgentSessionView(value: unknown): value is AgentSessionView {
       value.availability === "unavailable" ||
       value.availability === "reset") &&
     typeof value.partial === "boolean" &&
-    isArrayOf(value.turns, isTurn, maxAgentTurns)
+    isArrayOf(value.turns, isAgentTurn, maxAgentTurns)
   );
 }
 

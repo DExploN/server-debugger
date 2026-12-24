@@ -205,11 +205,13 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
 
 export function matchesToolInput(
   input: ToolSpec["input"],
-  args: Readonly<Record<string, Scalar>>,
-): boolean {
+  args: unknown,
+): args is Readonly<Record<string, Scalar>> {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  const values = args as Record<string, unknown>;
   return (
     Object.entries(input).every(([key, field]) => {
-      const value = args[key];
+      const value = values[key];
       if (!Object.hasOwn(args, key)) return !field.required;
       switch (field.type) {
         case "string":

@@ -1,5 +1,6 @@
 import { isDbLogin } from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
+import { isDraftBase, isDraftId, isDevThread, isPublishResult } from "../contracts/development";
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
@@ -73,7 +74,8 @@ type MutationChannel = (typeof sessionChannels)[
   | "setServers"
   | "decideContainer"
   | "closeChat"
-  | "interrupt"];
+  | "interrupt"
+  | "requestChange"];
 type BoundChannel =
   | (typeof sessionChannels)[
       | "snapshot"
@@ -81,7 +83,9 @@ type BoundChannel =
       | "connectDb"
       | "sendMessage"
       | "resume"
-      | "listChats"]
+      | "listChats"
+      | "startDevelopment"
+      | "publishDraft"]
   | MutationChannel;
 
 async function invokeBound(
@@ -142,6 +146,20 @@ ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
 });
 
 const ide: Ide = {
+  async startDevelopment(draftId) {
+    if (!isDraftId(draftId)) throw new TypeError("Invalid draft ID");
+    const thread = await readAgent(sessionChannels.startDevelopment, isDevThread, { draftId });
+    if (thread.draftId !== draftId) throw new Error("Invalid development thread");
+    return thread;
+  },
+  async requestChange(draftId, text) {
+    if (!isDraftId(draftId) || !isAgentInput(text)) throw new TypeError("Invalid change request");
+    await mutate(sessionChannels.requestChange, { draftId, text });
+  },
+  async publishDraft(draftId, base) {
+    if (!isDraftId(draftId) || !isDraftBase(base)) throw new TypeError("Invalid draft revision");
+    return readAgent(sessionChannels.publishDraft, isPublishResult, { draftId, base });
+  },
   async sendMessage(chatId, text) {
     if (!isSessionIdentifier(chatId) || !isAgentInput(text))
       throw new TypeError("Invalid agent message");

@@ -1,5 +1,6 @@
 import { isSessionIdentifier, isSessionView } from "../../contracts/session";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
+import { isDevThread, isPublishResult } from "../../contracts/development";
 import type { Ide } from "../../contracts/session";
 
 declare global {
@@ -9,6 +10,21 @@ declare global {
 }
 
 export const ide: Ide = {
+  async startDevelopment(draftId) {
+    const thread = await window.ide.startDevelopment(draftId);
+    if (!isDevThread(thread) || thread.draftId !== draftId)
+      throw new Error("Invalid development thread");
+    return thread;
+  },
+  async requestChange(draftId, text) {
+    if ((await window.ide.requestChange(draftId, text)) !== undefined)
+      throw new Error("Invalid change response");
+  },
+  async publishDraft(draftId, base) {
+    const result = await window.ide.publishDraft(draftId, base);
+    if (!isPublishResult(result)) throw new Error("Invalid publication response");
+    return result;
+  },
   async sendMessage(chatId, text) {
     const id = await window.ide.sendMessage(chatId, text);
     if (!isSessionIdentifier(id)) throw new Error("Invalid turn ID");

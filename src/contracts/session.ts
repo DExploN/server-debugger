@@ -3,6 +3,7 @@ export { hasFields } from "./shape";
 import type { ConnectionId, DbLogin } from "./database";
 import { isAgentSessionView } from "./agent";
 import type { AgentActions, AgentSessionView } from "./agent";
+import type { DevelopmentActions } from "./development";
 
 export const sessionVersion = 1;
 
@@ -23,6 +24,9 @@ export const sessionChannels = {
   interrupt: "session:interrupt:v1",
   resume: "session:resume:v1",
   listChats: "session:listChats:v1",
+  startDevelopment: "session:startDevelopment:v1",
+  requestChange: "session:requestChange:v1",
+  publishDraft: "session:publishDraft:v1",
 } as const;
 
 interface ContainerRequestView {
@@ -74,7 +78,7 @@ export interface SessionView {
   readonly targetRegistryReason?: TargetRegistryReason;
 }
 
-export interface Ide extends AgentActions {
+export interface Ide extends AgentActions, DevelopmentActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   openChat(title: string): Promise<string>;

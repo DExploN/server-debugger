@@ -14,10 +14,16 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import type { createCatalog } from "../../application/plugins/catalog";
-import { createDrafts, type Draft, type DraftSource } from "../../application/plugins/drafts";
-import type { RefreshResult } from "../../application/plugins/refresh";
+import {
+  createDrafts,
+  isPublicDraftSource,
+  type Draft,
+  type DraftSource,
+} from "../../application/plugins/drafts";
+import { isDraftBase, isDraftId, type PublishResult } from "../../contracts/development";
+import { isDraftPath, isWritableDraftPath } from "../../contracts/draft-path";
+import { parsePluginInput } from "../../contracts/plugin";
 import { matchesToolInput } from "../../application/plugins/sdk-input";
-import { pluginId } from "../../contracts/plugin";
 import { hasFields } from "../../contracts/shape";
 import type { Scalar } from "../../contracts/sdk";
 import { child, directoryFlags, openRoot, readBundleSnapshot, readBytes } from "./read";
@@ -31,33 +37,30 @@ interface WorkingCopy {
   readonly generation: string;
   readonly files: Files;
 }
-type SaveResult = RefreshResult | { readonly code: "CONFLICT" | "INVALID" | "UNAVAILABLE" };
 
 const manifest = "plugin.json";
 const cases = "tests/cases.json";
 const busy = new Set<string>();
 const maxBytes = 1024 * 1024;
-const filePath = /^(?:plugin\.json|tests\/(?:contract|cases)\.json|(?:[\w-]+\/)*[\w.-]+\.ts)$/;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const absent = (error: unknown) =>
   error instanceof Error && "code" in error && error.code === "ENOENT";
 
 function draftId(id: string) {
-  if (!pluginId(id) || id === "pipeline" || id === "container-restart") throw new Error("INVALID");
+  if (!isDraftId(id)) throw new Error("INVALID");
 }
 
-function checkFiles(files: Files) {
+function checkFiles(files: unknown): Files {
   if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("INVALID");
   const entries = Object.entries(files);
   let bytes = 0;
   if (entries.length > 67) throw new Error("INVALID");
   for (const [path, text] of entries) {
-    if (path.length > 256 || !filePath.test(path) || typeof text !== "string")
-      throw new Error("INVALID");
+    if (!isDraftPath(path) || typeof text !== "string") throw new Error("INVALID");
     bytes += Buffer.byteLength(text);
     if (bytes > maxBytes) throw new Error("INVALID");
   }
-  return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : a === b ? 0 : 1)));
+  return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : a === b ? 0 : 1))) as Files;
 }
 
 function openBundle(parent: FileHandle, id: string) {
@@ -97,7 +100,7 @@ async function readTree(bundle: FileHandle) {
         await collect(sub, path + "/");
         if (Object.keys(files).length === before) throw new Error("INVALID");
       } else {
-        if (!filePath.test(path)) throw new Error("INVALID");
+        if (!isDraftPath(path)) throw new Error("INVALID");
         const bytes = await readBytes(directory, entry.name, remaining);
         remaining -= bytes.length;
         files[path] = decoder.decode(bytes);
@@ -210,9 +213,49 @@ export function createPluginWorkspace({
       return undefined;
     });
     if (!bytes) return;
-    const copy = JSON.parse(decoder.decode(bytes)) as WorkingCopy;
-    if (copy?.draft?.id !== id) throw new Error("INVALID");
-    return copy;
+    const copy: unknown = JSON.parse(decoder.decode(bytes));
+    if (
+      !hasFields(copy, "draft", "base", "generation", "files") ||
+      !isDraftBase(copy.base) ||
+      typeof copy.generation !== "string" ||
+      !/^[a-f0-9-]{36}$/.test(copy.generation)
+    )
+      throw new Error("INVALID");
+    const { draft } = copy;
+    const fields = ["id", "name", "description", "parameters", "output"] as const;
+    if (
+      (!hasFields(draft, ...fields) && !hasFields(draft, ...fields, "source")) ||
+      draft.id !== id ||
+      typeof draft.name !== "string" ||
+      !draft.name.trim() ||
+      draft.name.length > 128 ||
+      typeof draft.description !== "string" ||
+      !draft.description.trim() ||
+      draft.description.length > 4096 ||
+      (draft.output !== "text" && draft.output !== "json")
+    )
+      throw new Error("INVALID");
+    const source = "source" in draft ? draft.source : undefined;
+    if (
+      source !== undefined &&
+      (copy.base !== null ||
+        !isPublicDraftSource(source) ||
+        (draft.output === "json") !== source.startsWith("SELECT "))
+    )
+      throw new Error("INVALID");
+    return {
+      base: copy.base,
+      generation: copy.generation,
+      files: checkFiles(copy.files),
+      draft: {
+        id,
+        name: draft.name,
+        description: draft.description,
+        output: draft.output,
+        parameters: parsePluginInput(draft.parameters, id),
+        ...(typeof source === "string" && { source }),
+      },
+    };
   }
 
   async function persist(
@@ -289,9 +332,9 @@ export function createPluginWorkspace({
   }
 
   return {
-    async openDraft(source: DraftSource) {
+    async openDraft(this: void, source: DraftSource, current = () => true) {
       draftId(source.id);
-      return await drafts.openDraft(source).catch(safe);
+      return await drafts.openDraft(source, current).catch(safe);
     },
     async readDraft(id: string) {
       draftId(id);
@@ -311,9 +354,35 @@ export function createPluginWorkspace({
         await persist(directory, { ...copy, files: edited });
       }).catch(safe);
     },
-    async saveDraft(id: string, base: string | null): Promise<SaveResult> {
+    editDevelopmentFile(
+      id: string,
+      base: string | null,
+      path: string,
+      text: string | null,
+      current: () => boolean,
+    ) {
+      if (text === null ? !isDraftPath(path) : !isWritableDraftPath(path))
+        throw new Error("INVALID");
+      return exclusive(id, async () => {
+        if (!current()) throw new Error("DENIED");
+        await using directory = await privateDirectory();
+        const copy = await read(directory, id);
+        if (!copy || copy.base !== base) throw new Error("CONFLICT");
+        const files = { ...copy.files };
+        if (text === null) delete files[path];
+        else files[path] = text;
+        await persist(directory, { ...copy, files: checkFiles(files) }, current);
+        return text === null ? null : createHash("sha256").update(text).digest("hex");
+      }).catch(safe);
+    },
+    async saveDraft(
+      id: string,
+      base: string | null,
+      authorized = () => true,
+    ): Promise<PublishResult> {
       try {
         return await exclusive(id, async () => {
+          if (!authorized()) return { code: "UNAVAILABLE" };
           await using directory = await privateDirectory();
           const copy = await read(directory, id);
           if (!copy || copy.base !== base) return { code: "CONFLICT" };
@@ -388,7 +457,20 @@ export function createPluginWorkspace({
               env: {},
             }).status;
 
-          const prepared = await preparePlugin(candidate, runPlugin);
+          if (!authorized()) return { code: "UNAVAILABLE" };
+          const prepared = await preparePlugin(
+            candidate,
+            runPlugin &&
+              ((bundle, invocation, limits) => {
+                if (!authorized()) throw new Error("UNAVAILABLE");
+                return runPlugin(
+                  bundle,
+                  { ...invocation, current: () => authorized() && invocation.current() },
+                  limits,
+                );
+              }),
+          );
+          if (!authorized()) return { code: "UNAVAILABLE" };
           const finish = beginInstall(id);
           let observed: string | undefined;
           try {
@@ -400,7 +482,7 @@ export function createPluginWorkspace({
                 await checkRoot();
                 await checkTree(stage, id, bundle, expected);
                 if (previous && base !== null) await checkTree(plugins, id, previous, base);
-                if (!current()) return false;
+                if (!current() || !authorized()) return false;
                 const status = install(stage, plugins, bundle, previous);
                 if (status !== 2) observed = candidate.fingerprint;
                 try {
@@ -408,7 +490,7 @@ export function createPluginWorkspace({
                   await checkTree(plugins, id, bundle, expected);
                   if (previous && base !== null) await checkTree(stage, id, previous, base);
                   await checkGeneration();
-                  if (status !== 0 || !current()) throw new Error("UNAVAILABLE");
+                  if (status !== 0 || !current() || !authorized()) throw new Error("UNAVAILABLE");
                 } catch (error) {
                   // Reversal is conditional on the same pinned directories, including after a lost exit status.
                   if (await sameDirectory(child(plugins, id), bundle).catch(() => false))

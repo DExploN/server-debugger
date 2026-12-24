@@ -1,175 +1,6 @@
-import { EventEmitter } from "node:events";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
-import { expect, onTestFinished, test, vi } from "vitest";
-import { sessionChannels } from "../../src/contracts/session";
-import { registerIpc } from "../../src/main/ipc";
-
-type Handler = (event: IpcMainInvokeEvent, payload: unknown, ...extra: unknown[]) => unknown;
-
-const handlers = vi.hoisted(() => new Map<string, Handler>());
-
-vi.mock("electron", () => ({
-  ipcMain: {
-    handle(channel: string, handler: Handler) {
-      if (handlers.has(channel)) throw new Error(`Duplicate IPC handler for ${channel}`);
-      handlers.set(channel, handler);
-    },
-    removeHandler(channel: string) {
-      handlers.delete(channel);
-    },
-  },
-}));
-
-const url = "app://ide/index.html";
-const version = 1;
-const view = { sessionId: "test-session", revision: 0, chats: [] };
-const denied = { ok: false, code: "DENIED" };
-const accepted = { ok: true };
-const snapshot = { ok: true, value: view };
-
-function frame(routingId: number, parent: object | null = null) {
-  return {
-    url,
-    routingId,
-    parent,
-    processId: 10,
-    detached: false,
-    isDestroyed: () => false,
-    send: vi.fn(),
-  };
-}
-
-function setup(agent?: Parameters<typeof registerIpc>[0]["agent"]) {
-  let destroyed = false;
-  const contents = Object.assign(new EventEmitter(), {
-    id: 1,
-    mainFrame: frame(20),
-    getURL: () => url,
-    isDestroyed: () => destroyed,
-  });
-  const changes = new EventEmitter();
-  const actions = {
-    openChat: vi.fn(() => "chat-id"),
-    setServers: vi.fn(),
-    decideContainer: vi.fn(),
-    closeChat: vi.fn(() => Promise.resolve()),
-  };
-  const services = {
-    webContents: contents as unknown as WebContents,
-    actions,
-    ...(agent && { agent }),
-    readSession: vi.fn(async () => view),
-    onSessionChange(callback: () => void) {
-      changes.on("change", callback);
-      return () => {
-        changes.off("change", callback);
-      };
-    },
-  };
-  const dispose = registerIpc(services);
-  onTestFinished(() => {
-    dispose();
-    expect(handlers.size).toBe(0);
-    expect(contents.eventNames()).toEqual([]);
-    expect(changes.listenerCount("change")).toBe(0);
-  });
-
-  function invoke(
-    port: keyof typeof sessionChannels,
-    payload: object,
-    senderFrame = contents.mainFrame,
-    ...extra: unknown[]
-  ) {
-    const channel = sessionChannels[port];
-    const handler = handlers.get(channel);
-    if (!handler) throw new Error(`No IPC handler registered for ${channel}`);
-    // Capture the sender frame at dispatch, even if the main frame changes before the reply.
-    const event = { sender: contents, senderFrame } as unknown as IpcMainInvokeEvent;
-    return Promise.resolve(handler(event, { version, ...payload }, ...extra));
-  }
-
-  async function offer(attemptId: string) {
-    const reply = (await invoke("bind", { attemptId })) as { pageToken: string };
-    expect(reply).toMatchObject({ ok: true, pageToken: expect.any(String) });
-    return { attemptId, pageToken: reply.pageToken };
-  }
-
-  async function bind(attemptId: string) {
-    const pending = await offer(attemptId);
-    expect(await invoke("confirm", pending)).toEqual(accepted);
-    return { pageToken: pending.pageToken };
-  }
-
-  function startNavigation() {
-    const { processId, routingId } = contents.mainFrame;
-    contents.emit(
-      "did-start-navigation",
-      {
-        url,
-        isMainFrame: true,
-        isSameDocument: false,
-        frameProcessId: processId,
-        frameRoutingId: routingId,
-        frame: contents.mainFrame,
-      },
-      url,
-      false,
-      true,
-      processId,
-      routingId,
-    );
-  }
-
-  function cancelNavigation() {
-    const { processId, routingId } = contents.mainFrame;
-    contents.emit(
-      "did-fail-provisional-load",
-      {},
-      -3,
-      "ERR_ABORTED",
-      url,
-      true,
-      processId,
-      routingId,
-    );
-  }
-
-  function commitNavigation() {
-    const nextFrame = frame(contents.mainFrame.routingId + 1);
-    contents.mainFrame = nextFrame;
-    contents.emit(
-      "did-frame-navigate",
-      {},
-      url,
-      -1,
-      "",
-      true,
-      nextFrame.processId,
-      nextFrame.routingId,
-    );
-    contents.emit("did-navigate", {}, url, -1, "");
-    contents.emit("dom-ready");
-  }
-
-  function destroy() {
-    destroyed = true;
-    contents.emit("destroyed");
-  }
-
-  return {
-    actions,
-    invoke,
-    offer,
-    bind,
-    contents,
-    changes,
-    readSession: services.readSession,
-    startNavigation,
-    cancelNavigation,
-    commitNavigation,
-    destroy,
-  };
-}
+import { expect, test, vi } from "vitest";
+import type { registerIpc } from "../../src/main/ipc";
+import { accepted, denied, frame, setup, snapshot, view } from "../fixtures/desktop-ipc";
 
 test("agent commands validate the bound document and keep late replies private", async () => {
   const reply = Promise.withResolvers<string>();
@@ -390,4 +221,51 @@ test("unsubscribe explicitly and revoke subscriptions on navigation and destruct
   destroy();
   expect(changes.listenerCount("change")).toBe(0);
   expect(contents.eventNames()).toEqual([]);
+});
+
+test("development requests use the confirmed document and drop late replies", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const thread = { draftId: "draft", threadId: "dev-thread", base: null, turns: [] };
+  const startDevelopment = vi.fn(async () => thread);
+  const requestChange = vi.fn(async (_id: string, _text: string, current = () => true) => {
+    entered.resolve();
+    await release.promise;
+    expect(current()).toBe(false);
+  });
+  const publishDraft = vi.fn(async () => "published" as const);
+  const { bind, invoke, startNavigation, commitNavigation, contents } = setup(undefined, {
+    startDevelopment,
+    requestChange,
+    publishDraft,
+  });
+  const old = await bind("draft-document");
+  expect(await invoke("startDevelopment", { ...old, draftId: "../outside" })).toEqual(denied);
+  expect(await invoke("startDevelopment", { ...old, draftId: "draft", chatId: "other" })).toEqual(
+    denied,
+  );
+  expect(
+    await invoke("startDevelopment", { ...old, draftId: "draft" }, frame(3, contents.mainFrame)),
+  ).toEqual(denied);
+  expect(startDevelopment).not.toHaveBeenCalled();
+  expect(await invoke("startDevelopment", { ...old, draftId: "draft" })).toEqual({
+    ok: true,
+    value: thread,
+  });
+  const pending = invoke("requestChange", { ...old, draftId: "draft", text: "change" });
+  await entered.promise;
+  startNavigation();
+  commitNavigation();
+  const fresh = await bind("fresh-document");
+  release.resolve();
+  expect(await pending).toEqual(denied);
+  expect(await invoke("publishDraft", { ...old, draftId: "draft", base: null })).toEqual(denied);
+  expect(await invoke("publishDraft", { ...fresh, draftId: "draft", base: "invalid" })).toEqual(
+    denied,
+  );
+  expect(publishDraft).not.toHaveBeenCalled();
+  expect(await invoke("publishDraft", { ...fresh, draftId: "draft", base: null })).toEqual({
+    ok: true,
+    value: "published",
+  });
 });

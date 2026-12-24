@@ -2,165 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import { createAgentSessions } from "../../src/application/agent/session";
 import { createSession } from "../../src/application/session";
 import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation.js";
-import type { AgentContext } from "../../src/host/codex/isolation.js";
-import { diagnosticSettings } from "../../src/host/codex/process.js";
-import type { ClientRequest, IncomingFrame, RpcReply } from "../../src/host/codex/protocol.js";
 import { createCodexHost, trackCodexPorts } from "../../src/host/codex/runtime.js";
 import { settleIO } from "../fixtures/codex/peer";
 
-const cwd = "/fixture/work";
-const signedIn = {
-  account: { type: "chatgpt", email: "user@example.test", planType: "plus", workspaceName: null },
-  userId: null,
-  requiresOpenaiAuth: true,
-  workspaceRouting: null,
-};
-const sandbox = { type: "readOnly", networkAccess: false };
-const userLayer = {
-  name: { type: "user", file: "/fixture/profile/config.toml", profile: null },
-  version: "fixture",
-  config: diagnosticSettings,
-};
-const { config: _config, ...origin } = userLayer;
-const effective = {
-  config: { ...diagnosticSettings, mcp_servers: {}, plugins: {} },
-  origins: Object.fromEntries(
-    [
-      "approval_policy",
-      "sandbox_mode",
-      "web_search",
-      "allow_login_shell",
-      "features.shell_tool",
-      "features.unified_exec",
-      "features.codex_hooks",
-      "features.remote_plugin",
-      "features.apps",
-    ].map((key) => [key, origin]),
-  ),
-  layers: [
-    userLayer,
-    {
-      name: { type: "system", file: "/etc/codex/config.toml" },
-      version: "empty",
-      config: {},
-    },
-  ],
-};
-
-const turn = {
-  id: "turn",
-  clientTurnId: null,
-  rootTurnId: null,
-  items: [],
-  itemsView: "full",
-  status: "inProgress",
-  error: null,
-  startedAt: null,
-  completedAt: null,
-  durationMs: null,
-};
-
-function fixture(overrides: Record<string, unknown> = {}, attested = true, cleanupFails = false) {
-  const calls: string[] = [];
-  const requests: ClientRequest[] = [];
-  const transportClosed = Promise.withResolvers<void>();
-  const listeners = new Set<(epoch: string, frame: IncomingFrame) => void>();
-  const replies: RpcReply[] = [];
-  const waiting = new AbortController();
-  let beforeTurnReply: (() => void) | undefined;
-  const emit = (frame: IncomingFrame) => {
-    for (const listener of listeners) listener("fixture", frame);
-  };
-  let spawns = 0;
-  let closed = 0;
-  const defaults: Record<string, unknown> = {
-    initialize: {
-      userAgent: "server_debugger/0.179.0 fixture",
-      codexHome: "/fixture/profile",
-      platformFamily: "unix",
-      platformOs: "linux",
-    },
-    "account/read": signedIn,
-    "config/read": effective,
-    "configRequirements/read": { requirements: null, supportsIndependentSpeedModes: true },
-    "thread/start": {
-      cwd,
-      thread: { cwd, id: "thread", ephemeral: true },
-      sandbox,
-      approvalPolicy: "never",
-      approvalsReviewer: "user",
-      isolatedDynamicTools: true,
-      instructionSources: [],
-      runtimeWorkspaceRoots: [],
-    },
-    "turn/start": { turn },
-  };
-  const context: AgentContext = {
-    async prepare() {
-      if (!attested) return undefined;
-      return {
-        cwd,
-        codexHome: "/fixture/profile",
-        start() {
-          spawns++;
-          return {
-            transport: {
-              closed: transportClosed.promise,
-              request(frame: ClientRequest) {
-                calls.push(frame.method);
-                requests.push(frame);
-                if (frame.method === "turn/start") beforeTurnReply?.();
-                const result = Object.hasOwn(overrides, frame.method)
-                  ? overrides[frame.method]
-                  : defaults[frame.method];
-                if (result instanceof Error) return Promise.reject(result);
-                return Promise.resolve({ id: frame.id, result });
-              },
-              respond(_id, reply) {
-                replies.push(reply);
-              },
-              requestSignal() {
-                return waiting.signal;
-              },
-              close() {},
-              onFrame(listener) {
-                listeners.add(listener);
-                return () => {
-                  listeners.delete(listener);
-                };
-              },
-            },
-            close() {
-              closed++;
-              if (cleanupFails) return Promise.reject(new Error("/sensitive/cleanup"));
-              return Promise.resolve();
-            },
-          };
-        },
-        close() {
-          return Promise.resolve();
-        },
-      };
-    },
-  };
-  return {
-    context,
-    calls,
-    requests,
-    replies,
-    emit,
-    beforeTurnReply(callback: () => void) {
-      beforeTurnReply = callback;
-    },
-    disconnect: transportClosed.resolve,
-    get spawns() {
-      return spawns;
-    },
-    get closed() {
-      return closed;
-    },
-  };
-}
+import {
+  cwd,
+  effective,
+  policyPeer as fixture,
+  sandbox,
+  signedIn,
+  turn,
+} from "../fixtures/codex/policy-peer";
 
 it("projects scoped wire notifications and interrupts the original active turn", async () => {
   const desktop = createSession([], "fixture");

@@ -16,34 +16,52 @@ export type DraftSource = {
   readonly includeSource?: boolean;
 };
 
+export function isPublicDraftSource(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    [
+      "hostname",
+      "whoami",
+      "/usr/bin/hostname",
+      "/usr/bin/whoami",
+      "SELECT 42",
+      "SELECT 42;",
+    ].includes(value)
+  );
+}
+
 export function createDrafts(ports: {
   read(id: string): Promise<Draft | undefined>;
   create(draft: Draft, fromProposal: boolean, current: () => boolean): Promise<Draft>;
 }) {
   return {
-    async openDraft({ id, resolution, includeSource }: DraftSource): Promise<Draft> {
+    async openDraft(
+      this: void,
+      { id, resolution, includeSource }: DraftSource,
+      authorized = () => true,
+    ): Promise<Draft> {
+      const current = () => authorized() && !resolution?.plan.scope.signal.revoked;
       if (resolution && (resolution.kind !== "develop" || resolution.plan.scope.signal.revoked))
         throw new Error("DENIED");
       const existing = await ports.read(id);
-      if (resolution?.plan.scope.signal.revoked) throw new Error("DENIED");
+      if (!current()) throw new Error("DENIED");
       if (existing) {
         if (resolution) throw new Error("CONFLICT");
         return existing;
       }
       const action = resolution?.plan.action;
-      let source: string | undefined;
-      // Only known public probes cross the development boundary.
-      if (includeSource && action?.kind === "ssh" && action.command.kind === "text") {
-        const text = action.command.text;
-        if (["hostname", "whoami", "/usr/bin/hostname", "/usr/bin/whoami"].includes(text))
-          source = text;
-      }
-      if (
+      const proposed =
+        action?.kind === "ssh" && action.command.kind === "text"
+          ? action.command.text
+          : action?.kind === "sql"
+            ? action.text
+            : undefined;
+      const source =
         includeSource &&
-        action?.kind === "sql" &&
-        ["SELECT 42", "SELECT 42;"].includes(action.text)
-      )
-        source = action.text;
+        isPublicDraftSource(proposed) &&
+        proposed.startsWith("SELECT ") === (action?.kind === "sql")
+          ? proposed
+          : undefined;
       return await ports.create(
         {
           id,
@@ -55,7 +73,7 @@ export function createDrafts(ports: {
           ...(source !== undefined && { source }),
         },
         resolution !== undefined,
-        () => !resolution?.plan.scope.signal.revoked,
+        current,
       );
     },
   };

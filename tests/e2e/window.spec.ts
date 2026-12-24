@@ -36,10 +36,13 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "listChats",
       "onChange",
       "openChat",
+      "publishDraft",
+      "requestChange",
       "resume",
       "sendMessage",
       "setServers",
       "snapshot",
+      "startDevelopment",
     ],
     require: "undefined",
   });
@@ -212,6 +215,10 @@ test("starts the built product with an isolated profile", async ({ profile }) =>
     await expect(status).toHaveText("В профиле SSH отсутствуют необходимые файлы.");
     firstSessionId = snapshot.sessionId;
     expect(firstSessionId).not.toBe("");
+    expect(await page.evaluate(() => window.ide.publishDraft("unopened-draft", null))).toEqual({
+      code: "CONFLICT",
+    });
+    expect(await page.evaluate(() => window.ide.snapshot())).toEqual(snapshot);
     expect(await desktop.evaluate(({ app }) => app.getPath("userData"))).toBe(profile);
     const cache = await desktop.evaluate(({ app }) => {
       // Electron supports this path at runtime, but its app.getPath types omit it.

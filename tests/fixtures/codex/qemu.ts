@@ -319,6 +319,41 @@ try {
   assert.equal(provider.connections, providerConnections);
   await close();
   console.log("App Server and its descendant passed the guest boundary checks");
+
+  const sibling = join(directory, "sibling-plugin.ts");
+  const draft = join(directory, "selected-plugin.ts");
+  await Promise.all([writeFile(sibling, "outside draft"), writeFile(draft, "brokered file")]);
+  let startDevelopment: (() => ChildProcessWithoutNullStreams) | undefined;
+  const development = await codexContext({
+    directory,
+    binary: CODEX_BINARY,
+    async reserve(launch) {
+      const lease = await reserve(launch);
+      if (lease) startDevelopment = () => lease.start();
+      return lease;
+    },
+  }).prepare("development");
+  assert(development && startDevelopment);
+  close = () => development.close();
+  assert.notEqual(development.codexHome, prepared.codexHome);
+  assert.notEqual(development.cwd, prepared.cwd);
+  const devServer = startDevelopment();
+  devServer.stderr.resume();
+  const devPeer = rpcPeer((line) => devServer.stdin.write(line));
+  createInterface({ input: devServer.stdout }).on("line", (line) =>
+    devPeer.accept(JSON.parse(line) as Frame),
+  );
+  await initialize(devPeer);
+  await checkBoundary(
+    devPeer,
+    join(development.codexHome, "config.toml"),
+    [...forbidden, privateConfig, sibling, draft],
+    hooks,
+    development.cwd,
+    address.port,
+  );
+  await close();
+  console.log("Development App Server cannot access sibling files or personal profiles");
 } finally {
   await close?.();
   await host.close();

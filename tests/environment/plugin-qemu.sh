@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run in the offline T26 image derived from the T30 QEMU probe.
 set -eu
-test "$(id -u):$(id -g)" = 1000:1000
+test "$(id -u)" -ne 0
+test "$(id -u):$(id -g)" = "$(stat -c '%u:%g' "$SD_OUT")"
 work=$(mktemp -d "$SD_OUT/plugin-qemu-XXXXXX")
 guest="$work/root"
 mkdir -p "$guest/bin" "$guest/dev" "$guest/proc" "$guest/etc" "$guest/tmp" "$guest/workspace"

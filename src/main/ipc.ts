@@ -10,7 +10,9 @@ import type {
 } from "electron";
 import { isDbLogin, type ConnectionId, type DbLogin } from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
+import { isDraftBase, isDraftId, isDevThread, isPublishResult } from "../contracts/development";
 import type { createAgentSessions } from "../application/agent/session";
+import type { createDevelopment } from "../application/agent/development";
 import type { Session } from "../application/session";
 import {
   hasFields,
@@ -28,6 +30,7 @@ interface Services {
   onSessionChange(this: void, callback: () => void): () => void;
   connectDb?(this: void, input: DbLogin, authorized: () => boolean): Promise<ConnectionId>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot">;
+  development?: ReturnType<typeof createDevelopment>;
   actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat">;
 }
 
@@ -57,6 +60,7 @@ export function registerIpc({
   actions,
   connectDb,
   agent,
+  development,
 }: Services): () => void {
   let disposed = false;
   let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
@@ -198,20 +202,17 @@ export function registerIpc({
     );
   }
 
-  function agentAction<K extends string, T>(
-    run: (
-      service: NonNullable<Services["agent"]>,
-      value: Record<K, unknown>,
-      current: () => boolean,
-    ) => Promise<T>,
+  function serviceAction<S, K extends string, T>(
+    service: S | undefined,
+    run: (service: S, value: Record<K, unknown>, current: () => boolean) => Promise<T>,
     ...fields: K[]
   ) {
     return withBinding(
       async (frame, grant, value) => {
-        if (!agent) return denied;
+        if (!service) return denied;
         const current = () => authorize(grant, frame);
         try {
-          const result = await run(agent, value, current);
+          const result = await run(service, value, current);
           return current() ? result : denied;
         } catch {
           return denied;
@@ -323,7 +324,8 @@ export function registerIpc({
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
     }, "chatId"),
-    [sessionChannels.sendMessage]: agentAction(
+    [sessionChannels.sendMessage]: serviceAction(
+      agent,
       async (service, { chatId, text }, current) => {
         if (!isSessionIdentifier(chatId) || !isAgentInput(text)) return denied;
         const id = await service.sendMessage(chatId, text, current);
@@ -332,7 +334,8 @@ export function registerIpc({
       "chatId",
       "text",
     ),
-    [sessionChannels.interrupt]: agentAction(
+    [sessionChannels.interrupt]: serviceAction(
+      agent,
       async (service, { chatId, turnId }, current) => {
         if (!isSessionIdentifier(chatId) || !isSessionIdentifier(turnId)) return denied;
         await service.interrupt(chatId, turnId, current);
@@ -341,15 +344,48 @@ export function registerIpc({
       "chatId",
       "turnId",
     ),
-    [sessionChannels.resume]: agentAction(async (service, { chatId }, current) => {
-      if (!isSessionIdentifier(chatId)) return denied;
-      const value = await service.resume(chatId, current);
-      return isAgentSessionView(value) && value.chatId === chatId ? { ok: true, value } : denied;
-    }, "chatId"),
-    [sessionChannels.listChats]: agentAction(async (service) => {
+    [sessionChannels.resume]: serviceAction(
+      agent,
+      async (service, { chatId }, current) => {
+        if (!isSessionIdentifier(chatId)) return denied;
+        const value = await service.resume(chatId, current);
+        return isAgentSessionView(value) && value.chatId === chatId ? { ok: true, value } : denied;
+      },
+      "chatId",
+    ),
+    [sessionChannels.listChats]: serviceAction(agent, async (service) => {
       const value = await service.listChats();
       return isChatList(value) ? { ok: true, value } : denied;
     }),
+    [sessionChannels.startDevelopment]: serviceAction(
+      development,
+      async (service, { draftId }, current) => {
+        if (!isDraftId(draftId)) return denied;
+        const value = await service.startDevelopment(draftId, current);
+        return isDevThread(value) && value.draftId === draftId ? { ok: true, value } : denied;
+      },
+      "draftId",
+    ),
+    [sessionChannels.requestChange]: serviceAction(
+      development,
+      async (service, { draftId, text }, current) => {
+        if (!isDraftId(draftId) || !isAgentInput(text)) return denied;
+        await service.requestChange(draftId, text, current);
+        return accepted;
+      },
+      "draftId",
+      "text",
+    ),
+    [sessionChannels.publishDraft]: serviceAction(
+      development,
+      async (service, { draftId, base }, current) => {
+        if (!isDraftId(draftId) || !isDraftBase(base)) return denied;
+        const value = await service.publishDraft(draftId, base, current);
+        return isPublishResult(value) ? { ok: true, value } : denied;
+      },
+      "draftId",
+      "base",
+    ),
   };
 
   async function complete(result: unknown) {
@@ -444,7 +480,9 @@ export function registerIpc({
 export function attachSession(
   win: BrowserWindow,
   session: Session,
-  overrides?: Partial<Pick<Services, "readSession" | "onSessionChange" | "connectDb" | "agent">>,
+  overrides?: Partial<
+    Pick<Services, "readSession" | "onSessionChange" | "connectDb" | "agent" | "development">
+  >,
 ): Promise<void> {
   const dispose = registerIpc({
     webContents: win.webContents,
@@ -453,6 +491,7 @@ export function attachSession(
     actions: session,
     ...(overrides?.connectDb && { connectDb: overrides.connectDb }),
     ...(overrides?.agent && { agent: overrides.agent }),
+    ...(overrides?.development && { development: overrides.development }),
   });
   const closed = Promise.withResolvers<void>();
   win.once("closed", () => {

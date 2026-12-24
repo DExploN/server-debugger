@@ -21,7 +21,7 @@ set -eu
 export HOME=/home/node SD_OUT=/home/node/out TMPDIR=/tmp
 cd /workspace
 result=0
-/bin/busybox timeout 30 /usr/local/bin/node -e '
+/bin/busybox timeout 65 /usr/local/bin/node -e '
   process.setgroups([1000]);
   process.setgid(1000);
   process.setuid(1000);

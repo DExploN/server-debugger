@@ -5,9 +5,10 @@ import { dirname, isAbsolute, join } from "node:path";
 import { Writable } from "node:stream";
 import { codexContext } from "./process.js";
 import type { ReserveCodexRuntime } from "./process.js";
-import { CodexError, openAgent, verifyDiagnostic } from "./isolation.js";
+import { CodexError, openAgent, verifyDevelopment, verifyDiagnostic } from "./isolation.js";
 import type { AgentMode, AgentPort, DiagnosticContext } from "./isolation.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
+import type { DevelopmentFiles } from "../../application/agent/development.js";
 import type { Scope } from "../../application/session.js";
 
 async function trustedExecutable(file: string) {
@@ -37,9 +38,8 @@ export function reserveDiagnosticRuntime(
   launcher = BWRAP_BINARY,
   onProbe?: (status: ProbeStatus, args: readonly string[], diagnostic: string) => void,
 ): ReserveCodexRuntime {
-  return async (launch) => {
+  return async (launch, current = () => true) => {
     if (
-      launch.mode !== "diagnostic" ||
       !launch.profile ||
       process.getuid?.() === 0 ||
       !(await trustedExecutable(launcher)) ||
@@ -118,6 +118,7 @@ export function reserveDiagnosticRuntime(
 
     // Run the same namespace setup before starting any App Server.
     const args = command(["--version"]);
+    if (!current()) return;
     const probe = start(args);
     let stdout = "";
     let stderr = "";
@@ -145,13 +146,13 @@ export function reserveDiagnosticRuntime(
       clearTimeout(timer);
     }
     onProbe?.(status, args, stderr);
-    if (status !== "available") return;
+    if (status !== "available" || !current()) return;
 
     let stop: (() => Promise<void>) | undefined;
     let closed = false;
     return {
       start() {
-        if (closed || stop) throw new Error("Codex lease is no longer available");
+        if (closed || stop || !current()) throw new Error("Codex lease is no longer available");
         const child = start(command(launch.args));
         const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
         stop = async () => {
@@ -179,24 +180,28 @@ export function createCodexHost(
     binary: CODEX_BINARY,
     reserve,
   });
-  const host = trackCodexPorts((mode, scope) => {
+  const host = trackCodexPorts((mode, scope, development, current) => {
     const diagnostic: DiagnosticContext | undefined =
-      tools && scope ? { profileId: "local-diagnostic", scope, tools } : undefined;
+      mode === "diagnostic" && tools && scope
+        ? { profileId: "local-diagnostic", scope, tools }
+        : undefined;
     if (tools && mode === "diagnostic" && (!scope || scope.signal.revoked)) {
       return Promise.reject(new CodexError("DENIED"));
     }
     return openAgent(
       mode,
       {
-        async prepare(mode) {
+        async prepare(mode, authorized) {
           await mkdir(directory, { mode: 0o700 }).catch((error: unknown) => {
             if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST")
               throw error;
           });
-          return context.prepare(mode);
+          return context.prepare(mode, authorized);
         },
       },
       diagnostic,
+      development,
+      current,
     );
   });
   return {
@@ -207,19 +212,34 @@ export function createCodexHost(
       const port = await host.openAgent("diagnostic", scope);
       return verifyDiagnostic(port);
     },
+    async openDevelopmentThread(this: void, files: DevelopmentFiles, current: () => boolean) {
+      return verifyDevelopment(await host.openAgent("development", undefined, files, current));
+    },
   };
 }
 
-export function trackCodexPorts(open: (mode: AgentMode, scope?: Scope) => Promise<AgentPort>) {
+export function trackCodexPorts(
+  open: (
+    mode: AgentMode,
+    scope?: Scope,
+    development?: DevelopmentFiles,
+    current?: () => boolean,
+  ) => Promise<AgentPort>,
+) {
   const ports = new Set<AgentPort>();
   const opening = new Set<Promise<AgentPort>>();
   let shuttingDown = false;
   let shutdown: Promise<void> | undefined;
   let cleanupFailed = false;
   return {
-    openAgent(mode: AgentMode, scope?: Scope) {
+    openAgent(
+      mode: AgentMode,
+      scope?: Scope,
+      development?: DevelopmentFiles,
+      current?: () => boolean,
+    ) {
       if (shuttingDown) return Promise.reject(new Error("Codex host is closed"));
-      const pending = open(mode, scope).then((port) => {
+      const pending = open(mode, scope, development, current).then((port) => {
         ports.add(port);
         port.closed.then(
           () => ports.delete(port),
