@@ -1,6 +1,6 @@
 # server-debugger
 
-[Документация](docs/README.md) · [Спецификации](docs/specs/README.md) · [Каталог утилит](plugins/README.md) · [План реализации](docs/superpowers/plans/2026-12-23-server-debugger.md) · [Инструкции для агентов](AGENTS.md) · [Проблемы диагностики и воспроизведение](problems.md)
+[Документация](docs/README.md) · [Спецификации](docs/specs/README.md) · [Каталог утилит](plugins/README.md) · [План реализации](docs/plans/2026-12-23-1457-server-debugger/README.md) · [Инструкции для агентов](AGENTS.md) · [Проблемы диагностики и воспроизведение](problems.md)
 
 ## Сборка и проверки
 
