@@ -10,11 +10,15 @@ import {
   createFileTools,
   createToolInvoker,
 } from "../application/plugins/invoke";
+import { classifiedSqlText } from "../application/audit-fields";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
 import { createDevelopment } from "../application/agent/development";
 import { createDiagnosticCatalog } from "../application/agent/diagnostic-catalog";
-import { createConnections, type DbTarget } from "../application/db/connections";
+import { createSqlQueries } from "../application/db/query";
+import { isSqlTool } from "../application/plugins/catalog";
+import { createSqlSubmission } from "./sql";
+import { createConnections } from "../application/db/connections";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
@@ -31,7 +35,12 @@ import { pluginLimits, watchPlugins } from "../host/plugins/watch";
 import { createPluginWorkspace } from "../host/plugins/workspace";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
-import { createTargetResolver, loadSshProfile, type SshProfile } from "../host/ssh/target";
+import {
+  createTargetResolver,
+  loadDbTargets,
+  loadSshProfile,
+  type SshProfile,
+} from "../host/ssh/target";
 import { createTunnelAdapter } from "../host/ssh/tunnel";
 import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
@@ -88,6 +97,10 @@ async function startDesktop() {
             ? (action.destination ?? action.source).targetId
             : (action.targetIds[0] ?? ""),
       };
+      if (action.kind === "sql") {
+        const text = classifiedSqlText(action.text);
+        return { ...details, ...(text && { text }) };
+      }
       if (action.kind !== "ssh") return details;
       const { command } = action;
       if (command.kind === "template") {
@@ -160,28 +173,27 @@ async function startDesktop() {
   const { approval } = prompts;
   const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>
     scope.sessionId === key.sessionId && scope.chatId === key.chatId;
+  const execution = {
+    session,
+    audit,
+    approval,
+    authorizeReplay,
+    maxPending: 4,
+    ...(drafts && {
+      async onDevelop(
+        resolution: Parameters<typeof drafts.openDraft>[0]["resolution"] & object,
+        current: () => boolean,
+      ) {
+        const draft = await drafts.openDraft(
+          { id: `draft-${randomUUID()}`, resolution, includeSource: true },
+          current,
+        );
+        if (development) await development.startDevelopment(draft.id, current);
+      },
+    }),
+  };
   const execute = ssh
-    ? createExecution({
-        ...ssh,
-        session,
-        audit,
-        approval,
-        authorizeReplay,
-        maxPending: 4,
-        ...(drafts && {
-          async onDevelop(resolution, current) {
-            const draft = await drafts.openDraft(
-              {
-                id: `draft-${randomUUID()}`,
-                resolution,
-                includeSource: true,
-              },
-              current,
-            );
-            if (development) await development.startDevelopment(draft.id, current);
-          },
-        }),
-      })
+    ? createExecution({ ...ssh, ...execution })
     : () => Promise.resolve({ status: "denied", code: "UNAVAILABLE" } as const);
   let comparisons: ReturnType<typeof createComparisons> | undefined;
   const controlledRoots = new Map<string, string>();
@@ -212,6 +224,41 @@ async function startDesktop() {
       randomUUID,
       (from, to) => !!controlledRoot(from.serverId) && !!controlledRoot(to.serverId),
     );
+  const dbTargets = profile
+    ? await loadDbTargets(profile).catch((error: unknown) => {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
+          console.warn("Database destinations unavailable");
+        return [];
+      })
+    : [];
+  const connections =
+    profile &&
+    createConnections(
+      session,
+      createTunnelAdapter({
+        session,
+        targets: dbTargets,
+        resolveTarget: createTargetResolver({ profile, session, sshPath }),
+      }),
+    );
+  const connectDb =
+    connections &&
+    createDbLogin({
+      session,
+      targets: dbTargets,
+      drivers: { postgres, clickhouse, mysql, mariadb: mysql },
+      connections,
+    });
+  const sql =
+    connections &&
+    createSqlQueries({
+      ...execution,
+      catalog,
+      connections,
+      settled: prompts.settleSql,
+    });
+  const submitSql = connections && sql && createSqlSubmission(session, connections, sql);
+  const invokeTool = files ? files.invoke : createToolInvoker(catalog, execute);
   const services = {
     session,
     codex: createCodexHost(
@@ -221,7 +268,10 @@ async function startDesktop() {
         session,
         catalog,
         forms: prompts.forms,
-        invokeTool: files ? files.invoke : createToolInvoker(catalog, execute),
+        invokeTool: (scope, call, options) =>
+          sql && isSqlTool(call.toolId)
+            ? sql.query(scope, call, options)
+            : invokeTool(scope, call, options),
         ...(plugins && {
           run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
         }),
@@ -239,23 +289,6 @@ async function startDesktop() {
       const timer = setTimeout(notify, ms);
       return () => clearTimeout(timer);
     });
-  // Trusted database destinations must be provisioned separately from the SSH aliases.
-  const dbTargets: readonly DbTarget[] = [];
-  const connectDb =
-    profile &&
-    createDbLogin({
-      session,
-      targets: dbTargets,
-      drivers: { postgres, clickhouse, mysql, mariadb: mysql },
-      connections: createConnections(
-        session,
-        createTunnelAdapter({
-          session,
-          targets: dbTargets,
-          resolveTarget: createTargetResolver({ profile, session, sshPath: "/usr/bin/ssh" }),
-        }),
-      ),
-    });
   const win = openWindow();
   const canSend = (chatId: string) =>
     session.snapshot().chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0);
@@ -265,6 +298,7 @@ async function startDesktop() {
   try {
     closed = attachSession(win, services.session, {
       ...(connectDb && { connectDb }),
+      ...(submitSql && { submitSql }),
       agent,
       approval: prompts,
       ...(comparisons && { comparisons }),
@@ -276,7 +310,12 @@ async function startDesktop() {
           ...snapshot,
           chats: snapshot.chats.map((chat) => {
             const current = agent.snapshot(chat.id);
-            return current ? { ...chat, agent: current } : chat;
+            const databases = connections?.views(chat.id);
+            return {
+              ...chat,
+              ...(current && { agent: current }),
+              ...(databases?.length && { databases }),
+            };
           }),
           ...(reason
             ? { targetRegistryReason: reason }

@@ -1,6 +1,10 @@
+import { useRef, useState } from "react";
+import { isSql, sqlMaxLength } from "../../../contracts/database";
+import { ide } from "../../platform/ide";
+import { Login, QueryCard, engineName } from "../sql/public";
 import { Prompt } from "../approval/public";
 import { Compare } from "../files/public";
-import { useChat, type ChatProps } from "./store";
+import { useChat, useChatStore, type ChatProps } from "./store";
 
 const statuses = {
   ok: "Выполнено",
@@ -11,7 +15,36 @@ const statuses = {
 };
 
 export function Chat({ chatId }: ChatProps) {
-  const { chat, actions, ready, servers } = useChat(chatId);
+  const {
+    chat,
+    actions,
+    ready,
+    servers,
+    sqlDraft: { open: manual, connectionId, sql },
+  } = useChat(chatId);
+  const store = useChatStore();
+  const [login, setLogin] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+  const busy = useRef(false);
+  const serverIds = chat?.serverIds ?? [];
+  const available = chat?.databases ?? [];
+  const canSubmit = ready && isSql(sql) && available.some(({ id }) => id === connectionId);
+  async function propose() {
+    if (!canSubmit || busy.current) return;
+    setPending(true);
+    setError(false);
+    busy.current = true;
+    try {
+      await ide.submitSql(chatId, { connectionId, sql });
+      store.setSqlDraft(chatId, { open: false });
+    } catch {
+      setError(true);
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
   const selected = servers.filter(({ id }) => chat?.serverIds.includes(id));
   return (
     <>
@@ -34,9 +67,19 @@ export function Chat({ chatId }: ChatProps) {
           prompt={{ ...request, id: requestId, kind: "container" }}
         />
       ))}
-      {chat?.prompts?.map((prompt) => (
-        <Prompt key={prompt.id} disabled={!ready} prompt={prompt} servers={selected} />
-      ))}
+      {chat?.prompts?.map((prompt) =>
+        prompt.kind === "sql" || prompt.kind === "sql-result" ? (
+          <QueryCard
+            key={prompt.kind === "sql" ? prompt.key : prompt.id}
+            item={prompt}
+            disabled={!ready}
+            chatId={chatId}
+            connections={available}
+          />
+        ) : (
+          <Prompt key={prompt.id} disabled={!ready} prompt={prompt} servers={selected} />
+        ),
+      )}
       {chat?.comparisons?.map((proposal) => (
         <Compare
           key={`${proposal.id}:${proposal.revision}`}
@@ -45,6 +88,85 @@ export function Chat({ chatId }: ChatProps) {
           disabled={!ready}
         />
       ))}
+      {chat && (
+        <>
+          <div className="approval-actions">
+            <button
+              type="button"
+              disabled={!ready || !serverIds.length}
+              onClick={() => setLogin(true)}
+            >
+              Подключить БД
+            </button>
+            <button
+              type="button"
+              disabled={!ready}
+              aria-expanded={manual}
+              onClick={() => store.setSqlDraft(chatId, { open: !manual })}
+            >
+              SQL-запрос
+            </button>
+          </div>
+          {manual && (
+            <form
+              className="approval-card sql-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void propose().catch(() => setError(true));
+              }}
+            >
+              <label>
+                Подключение
+                <select
+                  value={available.some(({ id }) => id === connectionId) ? connectionId : ""}
+                  onChange={(event) =>
+                    store.setSqlDraft(chatId, { connectionId: event.target.value })
+                  }
+                >
+                  <option value="">Выберите подключение</option>
+                  {available.map(({ id, serverId, engine, database }) => (
+                    <option key={id} value={id}>
+                      {serverId} · {engineName(engine)} · {database} · {id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                SQL-запрос
+                <textarea
+                  aria-label="SQL-запрос"
+                  rows={4}
+                  spellCheck={false}
+                  maxLength={sqlMaxLength}
+                  value={sql}
+                  onChange={(event) => store.setSqlDraft(chatId, { sql: event.target.value })}
+                />
+              </label>
+              {error && (
+                <p role="alert">
+                  Предложение отклонено. Проверьте подключение и ожидающие запросы.
+                </p>
+              )}
+              <button type="submit" disabled={!canSubmit || pending}>
+                Предложить запрос
+              </button>
+            </form>
+          )}
+          {login && (
+            <Login
+              request={{
+                chatId,
+                serverIds,
+                onClose: () => setLogin(false),
+                onConnect(id) {
+                  store.setSqlDraft(chatId, { connectionId: id });
+                  setLogin(false);
+                },
+              }}
+            />
+          )}
+        </>
+      )}
       {actions.map(({ seq, serverId, kind, status, at, stdout, stderr, error, truncated }) => (
         <details key={seq} className="chat-action">
           <summary>

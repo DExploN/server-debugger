@@ -130,6 +130,10 @@ export type Action = {
       readonly connectionId: string;
       readonly text: string;
       readonly destination?: DbDestination;
+      readonly reviewKey?: string;
+      readonly locks?: true;
+      readonly retarget?: true;
+      readonly note?: string;
     }
   | { readonly kind: "chain"; readonly steps: readonly Action[] }
   | {

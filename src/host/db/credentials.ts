@@ -12,7 +12,7 @@ export function createDbLogin({
   connections,
   drivers,
 }: {
-  session: Pick<Session, "snapshot" | "scope">;
+  session: Pick<Session, "snapshot" | "scope"> & Partial<Pick<Session, "invalidate">>;
   targets: readonly DbTarget[];
   connections: Pick<ReturnType<typeof createConnections>, "connect">;
   drivers: Readonly<Partial<Record<DbEngine, DriverFactory>>>;
@@ -33,7 +33,7 @@ export function createDbLogin({
     }
 
     try {
-      return await connections.connect(
+      const id = await connections.connect(
         session.scope(chatId),
         target,
         (connection) => {
@@ -67,6 +67,8 @@ export function createDbLogin({
         },
         authorized,
       );
+      session.invalidate?.();
+      return id;
     } catch (error) {
       throw new Error(dbError(error, "TUNNEL"));
     }

@@ -82,6 +82,10 @@ export const ide: Ide = {
     if (!isSessionIdentifier(id)) throw new Error("Invalid database connection ID");
     return id;
   },
+  async submitSql(chatId, input) {
+    if ((await window.ide.submitSql(chatId, input)) !== undefined)
+      throw new Error("Invalid SQL proposal response");
+  },
   async setServers(chatId, serverIds) {
     if ((await window.ide.setServers(chatId, serverIds)) !== undefined) {
       throw new Error("Invalid server selection response");

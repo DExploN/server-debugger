@@ -321,7 +321,7 @@ function Workbench() {
             )}
             {opening && !active && !failed && <p role="status">Открывается новый чат…</p>}
             {error && <p role="alert">{error}</p>}
-            {active && <Chat chatId={active.id} />}
+            {active && <Chat key={active.id} chatId={active.id} />}
           </div>
         </div>
         <footer className="thread-footer thread-width">

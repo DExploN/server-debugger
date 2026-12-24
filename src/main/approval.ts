@@ -1,10 +1,14 @@
 import { createApproval } from "../application/approval";
 import type { FormPorts } from "../application/plugins/forms";
-import type { Session } from "../application/session";
+import type { ActionReply } from "../application/ports";
+import { isDbError } from "../contracts/database";
+import type { Scope, Session } from "../application/session";
 import type {
   ApprovalPrompt,
   CommandPrompt,
   PromptDecision,
+  SqlPrompt,
+  SqlResultCard,
   WorkbenchPrompt,
 } from "../contracts/approval";
 import type { FormValues } from "../contracts/sdk";
@@ -88,6 +92,7 @@ export function createWorkbenchApproval(
     string,
     { chatId: string; view: Published; cancel(): void; reply?: (values: unknown) => boolean }
   >();
+  const sqlCards = new Map<string, { scope: Scope; view: SqlPrompt | SqlResultCard }>();
   const templates = new Map<string, string>();
   let nextDocument = 0;
   let document: { documentId: number; routeRevision: number } | undefined;
@@ -119,22 +124,47 @@ export function createWorkbenchApproval(
     binding: () => document,
     evaluate: () => "auto",
     revise: () => undefined,
-    publish(prompt) {
-      const { action, id, chatId } = prompt;
+    publish: (prompt) => {
+      const { action, id, chatId, delivery } = prompt;
+      const develop = options.canDevelop === true;
       const cancel = () => approval.cancel(id);
-      if (action.kind !== "sftp") {
-        publish(chatId, commandPrompt(prompt, options.canDevelop === true), cancel);
+      if (action.kind === "sftp") {
+        const from = { serverId: action.source.targetId, path: action.source.path };
+        if (!action.destination) {
+          publish(chatId, { kind: "file-read", id, file: from }, cancel);
+        } else if (prompt.filePreview) {
+          const to = { serverId: action.destination.targetId, path: action.destination.path };
+          publish(chatId, { kind: "file-copy", id, from, to, ...prompt.filePreview }, cancel);
+        } else {
+          throw new Error("File copy requires a preview");
+        }
         return;
       }
-      const from = { serverId: action.source.targetId, path: action.source.path };
-      if (!action.destination) {
-        publish(chatId, { kind: "file-read", id, file: from }, cancel);
-      } else if (prompt.filePreview) {
-        const to = { serverId: action.destination.targetId, path: action.destination.path };
-        publish(chatId, { kind: "file-copy", id, from, to, ...prompt.filePreview }, cancel);
-      } else {
-        throw new Error("File copy requires a preview");
+      if (action.kind !== "sql") {
+        publish(chatId, commandPrompt(prompt, develop), cancel);
+        return;
       }
+      const serverId = action.targetIds[0];
+      if (!action.destination || !serverId || !action.reviewKey)
+        throw new Error("Invalid SQL proposal");
+      const view: SqlPrompt = {
+        kind: "sql",
+        id,
+        key: action.reviewKey,
+        serverId,
+        connectionId: action.connectionId,
+        destination: action.destination,
+        sql: action.text,
+        delivery,
+        note: action.note ?? "",
+        locks: action.locks === true,
+        develop,
+        retarget: action.retarget === true,
+        editing: false,
+      };
+      if (!document || prompts.size >= maxPending) throw new Error("Prompt unavailable");
+      sqlCards.set(view.key, { scope: session.scope(chatId), view });
+      publish(chatId, view, cancel);
     },
     dismiss,
     onChange: (notify) => session.onChange(notify),
@@ -162,28 +192,105 @@ export function createWorkbenchApproval(
     approval,
     forms,
     bind(confirmed: boolean) {
+      if (!confirmed) sqlCards.clear();
       document = confirmed ? { documentId: ++nextDocument, routeRevision: 0 } : undefined;
       if (!confirmed) for (const prompt of prompts.values()) prompt.cancel();
     },
     snapshot(chats: SessionView["chats"]): SessionView["chats"] {
+      for (const [key, { scope }] of sqlCards) {
+        if (!session.current(scope)) sqlCards.delete(key);
+      }
       return chats.map((chat) => {
         const views = Array.from(prompts.values(), ({ chatId, view }) =>
           chatId === chat.id ? view : undefined,
         ).filter((view) => view !== undefined);
+        for (const { scope, view } of sqlCards.values()) {
+          if (scope.chatId === chat.id && view.kind === "sql-result") views.push(view);
+        }
         return views.length ? { ...chat, prompts: views } : chat;
       });
     },
+    settleSql(this: void, scope: Scope, key: string, reply: ActionReply) {
+      const card = sqlCards.get(key);
+      if (card?.scope !== scope || card.view.kind !== "sql" || !session.current(scope)) return;
+      const {
+        note: _note,
+        develop: _develop,
+        retarget: _retarget,
+        editing: _editing,
+        ...view
+      } = card.view;
+      const reason = reply.status !== "denied" && isDbError(reply.reason) ? reply.reason : "";
+      const resultId = reply.status === "ok" ? (reply.operatorResultId ?? null) : null;
+      const status =
+        reply.status === "denied" || reply.status === "unknown"
+          ? reply.status
+          : reply.status === "ok" || reply.status === "notSent"
+            ? reply.status
+            : "error";
+      const issue =
+        reply.code === "AUDIT_IO" || reply.code === "RESULT_LIMIT"
+          ? reply.code
+          : status === "ok" && !resultId
+            ? "DELIVERY"
+            : null;
+      sqlCards.set(key, {
+        scope,
+        view: { ...view, kind: "sql-result", status, reason, resultId, issue },
+      });
+      const finished = [...sqlCards].filter(([, entry]) => entry.view.kind === "sql-result");
+      if (finished.length > 32 && finished[0]) sqlCards.delete(finished[0][0]);
+      session.invalidate();
+    },
     replyPrompt(id: string, decision: PromptDecision) {
-      const view = prompts.get(id)?.view;
-      if (!document || !view) throw new Error("Prompt unavailable");
+      const pending = prompts.get(id);
+      const view = pending?.view;
+      if (!document || !pending || !view || view.kind === "fields" || view.kind === "sql-result") {
+        throw new Error("Prompt unavailable");
+      }
       if (view.kind === "file-read" || view.kind === "file-copy") {
         if (decision.kind !== "allow" && decision.kind !== "deny")
           throw new Error("File operation requires a fixed decision");
         approval.decide(id, decision);
         return;
       }
+      if (view.kind === "sql") {
+        if (decision.kind === "beginSqlEdit") {
+          if (!view.editing) {
+            pending.view = { ...view, editing: true };
+            session.invalidate();
+          }
+          return;
+        }
+        if (
+          decision.kind === "edit" ||
+          (decision.kind === "allow" && view.editing) ||
+          (decision.kind === "develop" && (!view.develop || view.editing)) ||
+          (decision.kind === "editSql" &&
+            (view.retarget
+              ? decision.delivery === "agent" || Boolean(decision.note)
+              : decision.connectionId !== view.connectionId))
+        )
+          throw new Error("Invalid SQL decision");
+        approval.decide(
+          id,
+          decision.kind === "editSql"
+            ? {
+                kind: "edit",
+                input: {
+                  connectionId: decision.connectionId,
+                  sql: decision.sql,
+                  delivery: decision.delivery,
+                  note: decision.note,
+                },
+              }
+            : decision,
+        );
+        return;
+      }
       if (
-        view.kind === "fields" ||
+        decision.kind === "editSql" ||
+        decision.kind === "beginSqlEdit" ||
         (decision.kind === "develop" && !view.develop) ||
         (decision.kind === "allow" && view.targetIds.length !== 1) ||
         (decision.kind === "edit" &&

@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WorkbenchPrompt } from "../../../contracts/approval";
 import { ide } from "../../platform/ide";
+import { QueryCard } from "../sql/public";
 import { Command } from "./Command";
 import { Fields } from "./Fields";
 import { DiffLines, FilePath, comparisonHeadingId } from "../files/public";
@@ -20,6 +21,8 @@ export function Prompt({ prompt, disabled, servers }: PromptProps): ReactElement
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const { id, kind } = prompt;
+  if (kind === "sql" || kind === "sql-result")
+    return <QueryCard item={prompt} disabled={disabled} />;
   const label = (id: string) => servers?.find((server) => server.id === id)?.label ?? id;
   const title =
     kind === "container"

@@ -2,7 +2,8 @@ import { isPublishedPrompt } from "./approval";
 import type { ApprovalActions, WorkbenchPrompt } from "./approval";
 import { hasFields, isArrayOf } from "./shape";
 export { hasFields } from "./shape";
-import type { ConnectionId, DbLogin } from "./database";
+import { isDbConnectionView } from "./database";
+import type { ConnectionId, DbConnectionView, DbLogin, SqlSubmission } from "./database";
 import { isAgentSessionView } from "./agent";
 import type { AgentActions, AgentSessionView } from "./agent";
 import type { DevelopmentActions } from "./development";
@@ -23,6 +24,7 @@ export const sessionChannels = {
   decideContainer: "session:decideContainer:v1",
   closeChat: "session:closeChat:v1",
   connectDb: "session:connectDb:v1",
+  submitSql: "session:submitSql:v1",
   sendMessage: "session:sendMessage:v1",
   interrupt: "session:interrupt:v1",
   resume: "session:resume:v1",
@@ -54,6 +56,7 @@ interface ChatView {
   readonly agent?: AgentSessionView;
   readonly prompts?: readonly Exclude<WorkbenchPrompt, { kind: "container" }>[];
   readonly comparisons?: readonly CompareProposal[];
+  readonly databases?: readonly DbConnectionView[];
 }
 
 export type TargetRegistryReason = "missing-profile-files" | "invalid-profile" | "empty-list";
@@ -97,6 +100,7 @@ export interface Ide extends AgentActions, DevelopmentActions, ApprovalActions, 
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
   connectDb(input: DbLogin): Promise<ConnectionId>;
+  submitSql(chatId: string, input: SqlSubmission): Promise<void>;
 }
 
 export function isSessionIdentifier(value: unknown): value is string {
@@ -126,13 +130,16 @@ function isChat(value: unknown): value is ChatView {
     "title",
     "serverIds",
     "containerRequests",
-    ...(["agent", "prompts", "comparisons"] as const).filter((key) => Object.hasOwn(value, key)),
+    ...(["agent", "prompts", "comparisons", "databases"] as const).filter((key) =>
+      Object.hasOwn(value, key),
+    ),
   ] as const;
   return (
     hasFields(value, ...keys) &&
     (!("agent" in value) || (isAgentSessionView(value.agent) && value.agent.chatId === value.id)) &&
     (!("prompts" in value) || isArrayOf(value.prompts, isPublishedPrompt, 64)) &&
     (!("comparisons" in value) || isArrayOf(value.comparisons, isCompareProposal, 16)) &&
+    (!("databases" in value) || isArrayOf(value.databases, isDbConnectionView)) &&
     isSessionIdentifier(value.id) &&
     isSessionIdentifier(value.title) &&
     isServerSelection(value.serverIds) &&

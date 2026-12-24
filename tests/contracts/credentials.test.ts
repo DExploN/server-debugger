@@ -97,7 +97,7 @@ test("login reaches the bound adapter only after frame and destination checks", 
   });
   const failed = await submitLogin();
   expect(leakSites({ failed }, [username, password])).toEqual([]);
-  expect(failed).toEqual(denied);
+  expect(failed).toEqual({ ok: false, code: "AUTH" });
   expect(f.close).toHaveBeenCalledTimes(2);
 
   const linked = await submitLogin();

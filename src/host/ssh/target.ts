@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdtemp, open, rmdir, unlink, type FileHandle } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -7,6 +7,9 @@ import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { Scope, Session, Target } from "../../application/session";
 import { hasSelectedTarget, parseTargets } from "../../application/targets";
+import type { DbTarget } from "../../application/db/connections";
+import { isDbDestination, isDbService } from "../../contracts/database";
+import { hasFields } from "../../contracts/shape";
 
 export interface SshProfile {
   readonly directory: string;
@@ -153,6 +156,46 @@ export async function loadSshProfile(directory: string): Promise<SshProfile> {
     const targets = parseTargets(raw);
     if (targets.length) await readProfileFile(root, "config");
     return Object.freeze({ directory, configFile: "config", targets });
+  } finally {
+    await root.close();
+  }
+}
+
+export async function loadDbTargets(profile: SshProfile): Promise<readonly DbTarget[]> {
+  const root = await directoryHandle(profile.directory, true);
+  try {
+    const bytes = await readProfileFile(root, "databases.json");
+    const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (!Array.isArray(raw) || raw.length > 256) throw new Error("Invalid database target list");
+    const matches = new Set<string>();
+    return (raw as unknown[]).map((entry) => {
+      const fields = ["serverId", "engine", "database", "service", "port"] as const;
+      if (!hasFields(entry, ...fields) && !hasFields(entry, ...fields, "mysqlServerPublicKey"))
+        throw new Error("Invalid database target");
+      const { serverId, engine, database, service, port } = entry;
+      const destination = { engine, database, service, port };
+      const publicKey = "mysqlServerPublicKey" in entry ? entry.mysqlServerPublicKey : undefined;
+      if (
+        publicKey !== undefined &&
+        (engine !== "mysql" ||
+          typeof publicKey !== "string" ||
+          publicKey.length > 8192 ||
+          !publicKey.startsWith("-----BEGIN PUBLIC KEY-----") ||
+          createPublicKey(publicKey).asymmetricKeyType !== "rsa")
+      )
+        throw new Error("Invalid MySQL public key");
+      const target = profile.targets.find(({ id }) => id === serverId);
+      if (!target || !isDbDestination(destination) || !isDbService(destination.service))
+        throw new Error("Invalid database target");
+      const key = JSON.stringify([target.id, destination.engine, destination.database]);
+      if (matches.has(key)) throw new Error("Duplicate database target");
+      matches.add(key);
+      return {
+        ...destination,
+        serverId: target.id,
+        ...(typeof publicKey === "string" && { mysqlServerPublicKey: publicKey }),
+      };
+    });
   } finally {
     await root.close();
   }

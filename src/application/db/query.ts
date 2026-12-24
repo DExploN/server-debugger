@@ -5,7 +5,13 @@ import type { Facts } from "../../domain/policy";
 import { createExecution } from "../execute";
 import { hasFields } from "../fields";
 import { isSqlTool, postgresLocksId, sqlExecId, type createCatalog } from "../plugins/catalog";
-import type { ActionKey, ActionReply, ExecutionPorts, ToolInvocationOptions } from "../ports";
+import type {
+  ActionKey,
+  ActionReply,
+  ActionRequest,
+  ExecutionPorts,
+  ToolInvocationOptions,
+} from "../ports";
 import { capResultData } from "../results";
 import type { Scope } from "../session";
 import type { createConnections } from "./connections";
@@ -24,12 +30,12 @@ interface OperatorSql {
   readonly connectionId: ConnectionId;
   readonly sql: string;
   readonly delivery: Mode;
+  readonly note?: string;
 }
 
-function validConnectionId(value: unknown): value is ConnectionId {
+function isConnectionId(value: unknown): value is ConnectionId {
   return typeof value === "string" && /^db:[1-9][0-9]{0,15}$/.test(value);
 }
-
 function isSql(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -38,11 +44,15 @@ function isSql(value: unknown): value is string {
     !value.includes("\0")
   );
 }
+function isSqlNote(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 2048 && !value.includes("\0");
+}
 
 function isOperatorSql(input: unknown): input is OperatorSql {
   return (
-    hasFields(input, "connectionId", "sql", "delivery") &&
-    validConnectionId(input.connectionId) &&
+    (hasFields(input, "connectionId", "sql", "delivery") ||
+      (hasFields(input, "connectionId", "sql", "delivery", "note") && isSqlNote(input.note))) &&
+    isConnectionId(input.connectionId) &&
     isSql(input.sql) &&
     (input.delivery === "agent" || input.delivery === "private" || input.delivery === "save")
   );
@@ -56,13 +66,20 @@ function capReply(reply: ActionReply, maxBytes: number): ActionReply {
 export function createSqlQueries({
   catalog,
   connections,
+  settled,
   ...ports
-}: Omit<ExecutionPorts, "executor" | "prepareAction"> & {
+}: Omit<ExecutionPorts, "executor" | "prepareAction" | "settled"> & {
   catalog: Pick<ReturnType<typeof createCatalog>, "describe" | "actionGuard">;
   connections: Pick<ReturnType<typeof createConnections>, "owns" | "target" | "driver">;
+  settled?(this: void, scope: Scope, key: string, reply: ActionReply): void;
 }) {
+  const reviewKey = (key: ActionKey) => ports.audit.fingerprint("sql-review", key);
   const execute = createExecution({
     ...ports,
+    ...(settled && {
+      settled: (scope: Scope, key: ActionKey, reply: ActionReply) =>
+        settled(scope, reviewKey(key), reply),
+    }),
     executor: {
       start() {
         throw new Error("Expected a prepared database connection");
@@ -80,7 +97,9 @@ export function createSqlQueries({
     },
     async prepareAction(scope, request, final) {
       if (!isOperatorSql(request.input)) throw new Error("INVALID");
-      const { connectionId, sql, delivery } = request.input;
+      const { connectionId, sql, delivery, note } = request.input;
+      const manual = settled !== undefined && request.key.actionId === "manual-sql";
+      if (manual && (delivery === "agent" || note)) throw new Error("INVALID");
       const target = connections.target(scope, connectionId);
       const chat = ports.session.snapshot().chats.find(({ id }) => id === scope.chatId);
       const facts: Facts = {
@@ -115,6 +134,10 @@ export function createSqlQueries({
               port: target.port,
             },
             text: sql,
+            ...(settled && { reviewKey: reviewKey(request.key) }),
+            ...(request.key.actionId === postgresLocksId && { locks: true }),
+            ...(manual && { retarget: true }),
+            ...(note && { note }),
           },
         },
         ...(final && {
@@ -164,7 +187,7 @@ export function createSqlQueries({
     version: string,
     budget: number,
     postgresOnly = false,
-    options?: ToolInvocationOptions,
+    options?: ToolInvocationOptions & Pick<ActionRequest, "onPublished">,
   ): Promise<ActionReply> {
     if (
       key.sessionId !== scope.sessionId ||
@@ -174,19 +197,21 @@ export function createSqlQueries({
       return denied;
     if (postgresOnly && connections.target(scope, input.connectionId).engine !== "postgres")
       return invalid;
-    return capReply(
-      await execute(scope, {
-        key: { ...key, actionId },
-        utilityVersion: version,
-        input,
-        ...options,
-      }),
-      budget,
-    );
+    const identity = { ...key, actionId };
+    const reply = await execute(scope, {
+      key: identity,
+      utilityVersion: version,
+      input,
+      ...options,
+    });
+    if (reply.status === "denied") return reply;
+    const { operatorResultId: _id, ...delivery } = reply;
+    return capReply(delivery, budget);
   }
 
   return {
     async query(
+      this: void,
       scope: Scope,
       call: ToolCall,
       options?: ToolInvocationOptions,
@@ -200,7 +225,7 @@ export function createSqlQueries({
         tool.id === postgresLocksId
           ? hasFields(args, "connectionId") && { ...args, sql: tool.proposalSql }
           : hasFields(args, "connectionId", "sql") && args;
-      if (!input || !validConnectionId(input.connectionId) || !isSql(input.sql)) return invalid;
+      if (!input || !isConnectionId(input.connectionId) || !isSql(input.sql)) return invalid;
       const { connectionId, sql } = input;
       const field = tool.input.connectionId;
       if (
@@ -221,7 +246,7 @@ export function createSqlQueries({
       return submit(
         scope,
         call.key,
-        sqlExecId,
+        settled && tool.id === postgresLocksId ? postgresLocksId : sqlExecId,
         { connectionId, sql, delivery: "private" },
         tool.revision,
         tool.result.maxBytes,
@@ -229,9 +254,14 @@ export function createSqlQueries({
         { ...options, guard: catalog.actionGuard(tool.id, tool.revision, options?.guard) },
       );
     },
-    async submitSql(scope: Scope, key: ToolCall["key"], input: unknown): Promise<ActionReply> {
+    async submitSql(
+      scope: Scope,
+      key: ToolCall["key"],
+      input: unknown,
+      options?: ToolInvocationOptions & Pick<ActionRequest, "onPublished">,
+    ): Promise<ActionReply> {
       if (!isOperatorSql(input)) return invalid;
-      return submit(scope, key, "manual-sql", input, "1", sqlResultLimit);
+      return submit(scope, key, "manual-sql", input, "1", sqlResultLimit, false, options);
     },
   };
 }

@@ -1,4 +1,9 @@
-import type { ConnectionId, DbDestination, DbEngine } from "../../contracts/database";
+import type {
+  ConnectionId,
+  DbConnectionView,
+  DbDestination,
+  DbEngine,
+} from "../../contracts/database";
 import type { DbDriver } from "./driver";
 import type { Scope, Session } from "../session";
 
@@ -40,6 +45,17 @@ export function createConnections(
   }
 
   return {
+    views(chatId: string): readonly DbConnectionView[] {
+      return Array.from(active.values()).flatMap(({ scope, connection, tunnel }) => {
+        const {
+          id,
+          target: { serverId, engine, database },
+        } = connection;
+        return scope.chatId === chatId && session.current(scope) && !tunnel.closed
+          ? [{ id, serverId, engine, database }]
+          : [];
+      });
+    },
     async connect(
       scope: Scope,
       target: DbTarget,

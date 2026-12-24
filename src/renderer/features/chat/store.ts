@@ -12,15 +12,24 @@ interface Draft {
   readonly error?: string;
 }
 
+interface SqlDraft {
+  readonly sql: string;
+  readonly connectionId: string;
+  readonly open: boolean;
+}
+
+const emptySqlDraft: SqlDraft = { sql: "", connectionId: "", open: false };
+
 interface View {
   readonly session?: SessionView;
   readonly ready: boolean;
   readonly failed: boolean;
   readonly drafts: ReadonlyMap<string, Draft>;
+  readonly sqlDrafts: ReadonlyMap<string, SqlDraft>;
 }
 
 const emptyDraft: Draft = { text: "" };
-const initial: View = { ready: false, failed: false, drafts: new Map() };
+const initial: View = { ready: false, failed: false, drafts: new Map(), sqlDrafts: new Map() };
 
 export function createChatStore(api: Ide = ide) {
   let view = initial;
@@ -58,19 +67,23 @@ export function createChatStore(api: Ide = ide) {
             const previous = latest;
             latest = next;
             const drafts = new Map<string, Draft>();
+            const sqlDrafts = new Map<string, SqlDraft>();
             if (previous?.sessionId === next.sessionId) {
               for (const { id } of next.chats) {
                 const draft = view.drafts.get(id);
                 if (draft) drafts.set(id, draft);
+                const sqlDraft = view.sqlDrafts.get(id);
+                if (sqlDraft) sqlDrafts.set(id, sqlDraft);
               }
             }
-            publish({ session: next, drafts, ready: true, failed: false });
+            publish({ session: next, drafts, sqlDrafts, ready: true, failed: false });
           } else {
             publish({ ...view, session: latest, ready: true, failed: false });
           }
         } catch {
           if (!active || dirty) continue;
-          if (retried) publish({ drafts: view.drafts, ready: false, failed: true });
+          if (retried)
+            publish({ drafts: view.drafts, sqlDrafts: view.sqlDrafts, ready: false, failed: true });
           else {
             retried = true;
             dirty = true;
@@ -82,7 +95,8 @@ export function createChatStore(api: Ide = ide) {
 
     function invalidate() {
       refresh().catch(() => {
-        if (active) publish({ drafts: view.drafts, ready: false, failed: true });
+        if (active)
+          publish({ drafts: view.drafts, sqlDrafts: view.sqlDrafts, ready: false, failed: true });
       });
     }
 
@@ -121,6 +135,12 @@ export function createChatStore(api: Ide = ide) {
     setDraft(chatId: string, text: string) {
       const current = view.drafts.get(chatId) ?? emptyDraft;
       save(chatId, { ...current, text });
+    },
+    setSqlDraft(chatId: string, change: Partial<SqlDraft>) {
+      if (!latest?.chats.some(({ id }) => id === chatId)) return;
+      const sqlDrafts = new Map(view.sqlDrafts);
+      sqlDrafts.set(chatId, { ...(sqlDrafts.get(chatId) ?? emptySqlDraft), ...change });
+      publish({ ...view, sqlDrafts });
     },
     async send(chatId: string) {
       const chat = view.session?.chats.find(({ id }) => id === chatId);
@@ -174,12 +194,13 @@ export function useSession() {
 }
 
 export function useChat(chatId: string) {
-  const { session, drafts, ready } = useSession();
+  const { session, drafts, sqlDrafts, ready } = useSession();
   const chat = session?.chats.find(({ id }) => id === chatId);
   const servers = session?.diagnostics?.servers ?? [];
   return {
     chat,
     draft: drafts.get(chatId) ?? emptyDraft,
+    sqlDraft: sqlDrafts.get(chatId) ?? emptySqlDraft,
     ready,
     servers,
     turn:

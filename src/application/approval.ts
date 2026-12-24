@@ -52,6 +52,7 @@ interface ProposalChecks {
   readonly guard?: ActionGuard;
   readonly evaluate: (plan: Plan) => Verdict;
   readonly editable?: boolean;
+  onPublished?(this: void): void;
   revise(plan: Plan, input: unknown, current: () => boolean): Promise<Plan | undefined>;
 }
 
@@ -261,6 +262,10 @@ function describeAction(action: Action): ApprovalAction {
         connectionId: action.connectionId,
         text: action.text,
         ...(action.destination && { destination: { ...action.destination } }),
+        ...(action.reviewKey && { reviewKey: action.reviewKey }),
+        ...(action.locks && { locks: true }),
+        ...(action.retarget && { retarget: true }),
+        ...(action.note && { note: action.note }),
       };
     case "chain":
       return { ...common, kind, steps: action.steps.map(describeAction) };
@@ -348,6 +353,7 @@ export function createApproval(ports: ApprovalPorts) {
     verdict: Verdict,
     edited: boolean,
     editable: boolean,
+    onPublished?: () => void,
   ): Promise<Decision> {
     const id = `approval-${++nextPromptId}`;
     const { plan } = review;
@@ -392,7 +398,12 @@ export function createApproval(ports: ApprovalPorts) {
           if (!canDecide(review, templateId)) cancel();
         });
         if (!pending.has(id)) unsubscribeChanges?.();
-        else Promise.resolve(ports.publish(prompt)).catch(cancel);
+        else
+          Promise.resolve(ports.publish(prompt))
+            .then(() => {
+              if (pending.has(id)) onPublished?.();
+            })
+            .catch(cancel);
       }
     } catch {
       cancel();
@@ -452,7 +463,13 @@ export function createApproval(ports: ApprovalPorts) {
         if (verdict === "auto" && !edited) return approve(review, verdict);
         if (pending.size >= maxPending) return deny;
 
-        const decision = await wait(review, verdict, edited, checks?.editable === true);
+        const decision = await wait(
+          review,
+          verdict,
+          edited,
+          checks?.editable === true,
+          checks?.onPublished,
+        );
         if (decision.kind === "deny" || !isCurrent(review)) return deny;
         if (decision.kind === "allow") {
           return approve(review, verdict === "auto" ? "confirm" : verdict);

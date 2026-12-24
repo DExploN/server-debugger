@@ -77,7 +77,7 @@ function* missingContainers(action: Action, facts: Facts): Iterable<[string, str
 function sameTransport(original: Action, revised: Action): boolean {
   if (original.kind !== revised.kind) return false;
   if (original.kind === "sql" && revised.kind === "sql") {
-    return original.connectionId === revised.connectionId;
+    return original.retarget === true || original.connectionId === revised.connectionId;
   }
   if (original.kind !== "chain" || revised.kind !== "chain") return true;
   return (
@@ -220,6 +220,7 @@ export function createExecution(ports: ExecutionPorts) {
       ...(request.guard && { guard: request.guard }),
       ...(request.filePreview && { filePreview: request.filePreview }),
       editable: request.editCommand !== undefined,
+      ...(request.onPublished && { onPublished: request.onPublished }),
       evaluate(plan) {
         const { prepared } = latest;
         return prepared && "plan" in prepared && ownsPlan(plan) && samePlan(prepared.plan, plan)
@@ -286,7 +287,11 @@ export function createExecution(ports: ExecutionPorts) {
     function deliver(outcome: Outcome): Exclude<ActionReply, { status: "denied" }> {
       const { status, reason } = outcome;
       if (!canDeliver()) return { status };
-      const reply = { status, ...(reason !== undefined && { reason }) };
+      const reply = {
+        status,
+        ...(reason !== undefined && { reason }),
+        ...(plan.action.kind === "sql" && plan.action.note && { note: plan.action.note }),
+      };
       if (status === "notSent") return reply;
       if (status === "unknown") {
         return outcome.truncated ? { ...reply, truncated: true } : reply;
@@ -310,7 +315,11 @@ export function createExecution(ports: ExecutionPorts) {
         const result = results.read(scope, id, {
           kind: request.pluginRecipient ? "plugin" : "agent",
         });
-        return result.kind === "denied" || result.kind === "page" ? reply : { ...reply, result };
+        return {
+          ...reply,
+          ...(plan.action.kind === "sql" && ports.settled && { operatorResultId: id }),
+          ...(result.kind !== "denied" && result.kind !== "page" && { result }),
+        };
       }
       if (plan.delivery !== "agent") return reply;
 
@@ -486,7 +495,8 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    const { utilityVersion, guard, pluginRecipient, editCommand, filePreview } = request;
+    const { utilityVersion, guard, pluginRecipient, editCommand, filePreview, onPublished } =
+      request;
     const current = () => authorized(scope, key) && (guard?.current() ?? true);
     if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
@@ -518,6 +528,7 @@ export function createExecution(ports: ExecutionPorts) {
               ...(guard && { guard }),
               ...(editCommand && { editCommand }),
               ...(filePreview && { filePreview }),
+              ...(onPublished && { onPublished }),
               ...(pluginRecipient && { pluginRecipient }),
             },
             { key: id, fingerprint },
@@ -527,6 +538,10 @@ export function createExecution(ports: ExecutionPorts) {
           ),
         )
         .catch((): ActionReply => auditIo)
+        .then((answer) => {
+          ports.settled?.(scope, key, answer);
+          return answer;
+        })
         .finally(() => pending.delete(id));
       const pendingWork = { owner: scope, recipient, fingerprint, reply, started: false };
       pending.set(id, pendingWork);

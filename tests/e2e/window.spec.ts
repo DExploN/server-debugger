@@ -49,6 +49,7 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "setServers",
       "snapshot",
       "startDevelopment",
+      "submitSql",
     ],
     require: "undefined",
   });

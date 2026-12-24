@@ -1,6 +1,6 @@
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
-import { isDbLogin } from "../contracts/database";
+import { isDbError, isDbLogin, isSqlSubmission } from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
 import { isDraftBase, isDraftId, isDevThread, isPublishResult } from "../contracts/development";
 import { contextBridge, ipcRenderer } from "electron";
@@ -73,6 +73,7 @@ function currentBinding() {
 }
 
 type MutationChannel = (typeof sessionChannels)[
+  | "submitSql"
   | "setServers"
   | "decideContainer"
   | "decideTemplate"
@@ -240,6 +241,7 @@ const ide: Ide = {
   },
   async connectDb(input) {
     if (!isDbLogin(input)) throw new TypeError("Invalid database login");
+    let code: unknown;
     try {
       const reply = await invokeBound(sessionChannels.connectDb, { login: input });
       if (
@@ -249,10 +251,15 @@ const ide: Ide = {
       ) {
         return reply.value;
       }
+      if (hasFields(reply, "ok", "code") && reply.ok === false) code = reply.code;
     } catch {
       // Electron errors are private to preload.
     }
-    throw new Error("Unable to open the database connection");
+    throw new Error(isDbError(code) ? code : "DENIED");
+  },
+  async submitSql(chatId, input) {
+    if (!isSessionIdentifier(chatId) || !isSqlSubmission(input)) throw new TypeError("Invalid SQL");
+    await mutate(sessionChannels.submitSql, { chatId, input });
   },
   async setServers(chatId, serverIds) {
     if (!isSessionIdentifier(chatId) || !isServerSelection(serverIds)) {

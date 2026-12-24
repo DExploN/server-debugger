@@ -12,7 +12,14 @@ import type {
   WebContentsDidStartNavigationEventParams,
   WebFrameMain,
 } from "electron";
-import { isDbLogin, type ConnectionId, type DbLogin } from "../contracts/database";
+import {
+  isDbError,
+  isDbLogin,
+  isSqlSubmission,
+  type ConnectionId,
+  type DbLogin,
+  type SqlSubmission,
+} from "../contracts/database";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
 import { isDraftBase, isDraftId, isDevThread, isPublishResult } from "../contracts/development";
 import type { createAgentSessions } from "../application/agent/session";
@@ -33,6 +40,12 @@ interface Services {
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
   connectDb?(this: void, input: DbLogin, authorized: () => boolean): Promise<ConnectionId>;
+  submitSql?(
+    this: void,
+    chatId: string,
+    input: SqlSubmission,
+    current: () => boolean,
+  ): Promise<void>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot">;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
@@ -66,6 +79,7 @@ export function registerIpc({
   onSessionChange,
   actions,
   connectDb,
+  submitSql,
   agent,
   development,
   approval,
@@ -362,10 +376,20 @@ export function registerIpc({
       try {
         const id = await connectDb(login, current);
         return current() && isSessionIdentifier(id) ? { ok: true, value: id } : denied;
-      } catch {
-        return denied;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : undefined;
+        return current() && isDbError(code) ? { ok: false, code } : denied;
       }
     }, "login"),
+    [sessionChannels.submitSql]: serviceAction(
+      submitSql,
+      async (submit, { chatId, input }, current) => {
+        if (!isSessionIdentifier(chatId) || !isSqlSubmission(input)) return denied;
+        return complete(submit(chatId, input, current));
+      },
+      "chatId",
+      "input",
+    ),
     [sessionChannels.closeChat]: withAction((value) => {
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
@@ -565,6 +589,7 @@ export function attachSession(
       | "readSession"
       | "onSessionChange"
       | "connectDb"
+      | "submitSql"
       | "agent"
       | "development"
       | "approval"
@@ -578,6 +603,7 @@ export function attachSession(
     onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
     actions: session,
     ...(overrides?.connectDb && { connectDb: overrides.connectDb }),
+    ...(overrides?.submitSql && { submitSql: overrides.submitSql }),
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.development && { development: overrides.development }),
     ...(overrides?.approval && { approval: overrides.approval }),

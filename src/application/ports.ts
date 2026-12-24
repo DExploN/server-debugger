@@ -32,6 +32,7 @@ export interface ActionRequest extends ToolInvocationOptions {
   readonly utilityVersion: string;
   readonly input: unknown;
   readonly filePreview?: FilePreview;
+  onPublished?(this: void): void;
   editCommand?(this: void, command: string, serverId: string, original: Plan): unknown;
 }
 
@@ -59,6 +60,8 @@ export type ActionReply =
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;
       readonly comparison?: SdkComparison;
+      readonly note?: string;
+      readonly operatorResultId?: ResultId;
     };
 
 export interface ActualAction {
@@ -99,6 +102,7 @@ export interface ExecutionPorts {
   ): Promise<void>;
   readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
   publishOperatorResult?(scope: Scope, resultId: ResultId): void;
+  settled?(scope: Scope, key: ActionKey, reply: ActionReply): void;
   /** Authorizes the caller against the original key, including ownership across sessions. */
   authorizeReplay(scope: Scope, key: ActionKey): boolean;
   /** Transport preflight for new work, after checking for an authorized replay. */

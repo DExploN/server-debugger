@@ -6,6 +6,7 @@ import {
 import { readSync } from "node:fs";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
+import { isDbService } from "../../contracts/database";
 import type { DbTarget, Tunnel } from "../../application/db/connections";
 import type { Scope, Session } from "../../application/session";
 import { prepareSshDiagnostics } from "./client";
@@ -267,7 +268,7 @@ export function createTunnelAdapter({
     if (!session.current(scope) || !enrolled) throw failure("DENIED");
     const destination = enrolled;
     if (
-      !/^[a-z0-9][a-z0-9.-]{0,252}$/i.test(destination.service) ||
+      !isDbService(destination.service) ||
       !Number.isInteger(destination.port) ||
       destination.port < 1 ||
       destination.port > 65535

@@ -1,4 +1,5 @@
 import { desktopApproval } from "./desktop-approval";
+import { desktopSql } from "./desktop-sql";
 import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { createSession } from "../../src/application/session";
@@ -22,6 +23,7 @@ let closing: Promise<void>;
 let entries: readonly AuditEntry[] | undefined;
 let history: AgentSessionView | undefined;
 let approvals: Awaited<ReturnType<typeof desktopApproval>>;
+let sql: Awaited<ReturnType<typeof desktopSql>>;
 let liveAudit = false;
 
 function snapshot(): SessionView {
@@ -34,9 +36,14 @@ function snapshot(): SessionView {
         actions: chatActions(entries, current.chats),
       },
     }),
-    chats: current.chats.map((chat) =>
-      history?.chatId === chat.id ? { ...chat, agent: history } : chat,
-    ),
+    chats: current.chats.map((chat) => {
+      const databases = sql.connections.views(chat.id);
+      return {
+        ...chat,
+        ...(history?.chatId === chat.id && { agent: history }),
+        ...(databases.length && { databases }),
+      };
+    }),
   };
 }
 
@@ -44,6 +51,9 @@ const controls = {
   comparison() {
     liveAudit = true;
     return approvals.comparison.controls;
+  },
+  sql() {
+    return sql.controls;
   },
   approval() {
     liveAudit = true;
@@ -107,10 +117,13 @@ app
   .whenReady()
   .then(async () => {
     approvals = await desktopApproval(session, app.getPath("userData"));
+    sql = await desktopSql(session, app.getPath("userData"), approvals.prompts);
     const win = openWindow();
     closing = attachSession(win, session, {
       approval: approvals.prompts,
       comparisons: approvals.comparison.comparisons,
+      connectDb: sql.connectDb,
+      submitSql: sql.submitSql,
       readSession: async () => {
         firstRead.resolve();
         if (liveAudit) entries = await approvals.entries();
