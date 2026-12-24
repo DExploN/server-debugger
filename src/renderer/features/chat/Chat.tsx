@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ChatAction, ContainerLogView } from "../../../contracts/session";
 import { isSql, sqlMaxLength } from "../../../contracts/database";
 import { ide } from "../../platform/ide";
 import { Login, QueryCard, engineName } from "../sql/public";
@@ -58,6 +59,12 @@ export function Chat({
       setPending(false);
     }
   }
+  function focusAfterPrompt() {
+    const region = document.getElementById("messages");
+    if (region?.dataset.chatId !== chatId) return;
+    const next = region.querySelector<HTMLElement>("[data-prompt-heading]");
+    (next ?? document.getElementById("draft"))?.focus();
+  }
   const selected = servers.filter(({ id }) => chat?.serverIds.includes(id));
   return (
     <>
@@ -76,6 +83,7 @@ export function Chat({
       {chat?.containerRequests.map(({ requestId, ...request }) => (
         <Prompt
           key={requestId}
+          fallbackFocus={focusAfterPrompt}
           disabled={!ready}
           prompt={{ ...request, id: requestId, kind: "container" }}
         />
@@ -95,6 +103,7 @@ export function Chat({
         ) : (
           <Prompt
             key={prompt.id}
+            fallbackFocus={focusAfterPrompt}
             disabled={!ready}
             prompt={prompt}
             servers={selected}
@@ -189,19 +198,74 @@ export function Chat({
           )}
         </>
       )}
-      {actions.map(({ seq, serverId, kind, status, at, stdout, stderr, error, truncated }) => (
-        <details key={seq} className="chat-action">
-          <summary>
-            {kind} · {serverId} · {statuses[status]}
-          </summary>
-          <time dateTime={at}>{new Date(at).toLocaleString()}</time>
+      {actions.map((action) => (
+        <ActionDetails key={action.seq} action={action} ready={ready} />
+      ))}
+    </>
+  );
+}
+
+function ActionDetails({ action, ready }: { action: ChatAction; ready: boolean }) {
+  const {
+    seq,
+    chatId,
+    serverId,
+    kind,
+    status,
+    at,
+    stdout,
+    stderr,
+    error,
+    truncated,
+    containerLog,
+  } = action;
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="chat-action" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        {kind} · {serverId} · {statuses[status]}
+      </summary>
+      <time dateTime={at}>{new Date(at).toLocaleString()}</time>
+      {containerLog ? (
+        open && ready && <PrivateLog chatId={chatId} seq={seq} />
+      ) : (
+        <>
           {stdout && <pre aria-label="Стандартный вывод">{stdout}</pre>}
           {stderr && <pre aria-label="Поток ошибок">{stderr}</pre>}
           {error && <p>{error}</p>}
           {!stdout && !stderr && !error && <p>Нет вывода.</p>}
           {truncated && <p>Вывод усечён.</p>}
-        </details>
-      ))}
+        </>
+      )}
+    </details>
+  );
+}
+
+function PrivateLog({ chatId, seq }: { chatId: string; seq: number }) {
+  const [output, setOutput] = useState<ContainerLogView | null>();
+  useEffect(() => {
+    let current = true;
+    void ide.readContainerLog(chatId, seq).then(
+      (value) => {
+        if (current) setOutput(value);
+      },
+      () => {
+        if (current) setOutput(null);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [chatId, seq]);
+
+  if (output === undefined) return <p role="status">Загрузка журнала контейнера…</p>;
+  if (output === null) return <p role="status">Журнал контейнера недоступен.</p>;
+  return (
+    <>
+      <p>Журнал контейнера · только вам</p>
+      {output.stdout && <pre aria-label="Стандартный вывод">{output.stdout}</pre>}
+      {output.stderr && <pre aria-label="Поток ошибок">{output.stderr}</pre>}
+      {output.truncated && <p>Вывод усечён.</p>}
     </>
   );
 }

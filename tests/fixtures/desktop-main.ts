@@ -1,3 +1,4 @@
+import { operatorTurn } from "./operator-session";
 import { desktopStudio } from "./desktop-studio";
 import { desktopApproval } from "./desktop-approval";
 import { desktopSql } from "./desktop-sql";
@@ -27,6 +28,9 @@ let history: AgentSessionView | undefined;
 let approvals: Awaited<ReturnType<typeof desktopApproval>>;
 let sql: Awaited<ReturnType<typeof desktopSql>>;
 let liveAudit = false;
+let useOperator = false;
+let clock = Date.now;
+const now = () => clock();
 let archivePath: string | undefined;
 let studio: Awaited<ReturnType<typeof desktopStudio>>;
 
@@ -37,7 +41,11 @@ function snapshot(): SessionView {
     ...(entries && {
       diagnostics: {
         servers: targets.map(({ id, alias }) => ({ id, label: alias })),
-        actions: chatActions(entries, current.chats),
+        actions: chatActions(
+          entries,
+          current.chats,
+          (chatId, seq) => approvals.containerLogs.read(chatId, seq) !== undefined,
+        ),
       },
     }),
     chats: current.chats.map((chat) => {
@@ -53,11 +61,20 @@ function snapshot(): SessionView {
 }
 
 const controls = {
+  setClock(ms: number) {
+    clock = () => ms;
+  },
   pickArchive(path: string) {
     archivePath = path;
   },
   archiveActivity: () => Promise.all([approvals.controls.report(), sql.controls.report()]),
   studio: () => studio.controls,
+  operator() {
+    useOperator = true;
+    sql.controls.enableOperatorSql();
+    liveAudit = true;
+    session.invalidate();
+  },
   comparison() {
     liveAudit = true;
     return approvals.comparison.controls;
@@ -89,6 +106,7 @@ const controls = {
     return changes.listenerCount("change");
   },
   showDiagnostics(actions: readonly AuditEntry[], agent?: AgentSessionView) {
+    liveAudit = false;
     history = agent;
     entries = actions;
     session.invalidate();
@@ -127,11 +145,27 @@ app
   .whenReady()
   .then(async () => {
     studio = await desktopStudio(app.getPath("userData"), session);
-    approvals = await desktopApproval(session, app.getPath("userData"), studio.sshSources);
-    sql = await desktopSql(session, app.getPath("userData"), approvals.prompts, studio.sqlDrafts);
+    approvals = await desktopApproval(session, app.getPath("userData"), studio.sshSources, now);
+    sql = await desktopSql(
+      session,
+      app.getPath("userData"),
+      approvals.prompts,
+      studio.sqlDrafts,
+      now,
+      (scope, id, text) => {
+        if (!useOperator) return;
+        if (text === "SELECT 42") {
+          const connection = sql.connections.views(scope.chatId)[0];
+          if (!connection) throw new Error("Missing fixture database");
+          sql.controls.start(scope.chatId, connection.id, id, "sql-exec", text);
+        }
+        return operatorTurn(approvals, studio, scope, id, text);
+      },
+    );
     const win = openWindow();
     closing = attachSession(win, session, {
       approval: approvals.prompts,
+      readContainerLog: approvals.containerLogs.read,
       studio: studio.studio,
       development: studio.development,
       comparisons: approvals.comparison.comparisons,

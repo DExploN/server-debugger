@@ -1,3 +1,4 @@
+import { toolResponse } from "../../src/application/agent/tools";
 import { join } from "node:path";
 import { createExecution } from "../../src/application/execute";
 import { compareId, createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
@@ -11,6 +12,7 @@ import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { openTemplateGrants } from "../../src/host/storage/template-grants";
+import { createContainerLogs } from "../../src/main/container-logs";
 import { createWorkbenchApproval } from "../../src/main/approval";
 import { createContainerEngine, nginx } from "./container-engine";
 import { desktopComparison } from "./desktop-comparison";
@@ -20,6 +22,7 @@ export async function desktopApproval(
   session: Session,
   directory: string,
   draftSources: (string | undefined)[],
+  now: () => number,
 ) {
   const catalog = createCatalog(parseManifest);
   for (const id of [nginxLogsId, sshCommandId, compareId]) {
@@ -27,6 +30,7 @@ export async function desktopApproval(
     if (result.code !== "OK") throw new Error(result.code);
   }
   const fixture = createContainerEngine();
+  fixture.put("prod", { ...nginx, id: "3".repeat(64) });
   const grants = await openTemplateGrants(join(directory, "template-grants.json"));
   let grantCount = 0;
   const executedTexts: string[] = [];
@@ -41,9 +45,9 @@ export async function desktopApproval(
   });
   const journal = await openAudit(directory, {
     sessionId: session.snapshot().sessionId,
-    now: Date.now,
+    now,
     maxValueBytes: 4096,
-    describe: ({ action }) => {
+    describe: ({ scope, action }) => {
       const text =
         action.kind === "ssh" && action.command.kind === "text"
           ? {
@@ -53,8 +57,11 @@ export async function desktopApproval(
             }
           : undefined;
       return {
-        chat: "fixture",
-        target: action.kind === "sftp" ? (action.destination ?? action.source).targetId : stage.id,
+        chat: session.snapshot().chats.find(({ id }) => id === scope.chatId)?.title ?? "",
+        target:
+          action.kind === "sftp"
+            ? (action.destination ?? action.source).targetId
+            : (action.targetIds[0] ?? ""),
         ...(text && { text }),
         ...(action.kind === "ssh" &&
           action.command.kind === "text" &&
@@ -88,11 +95,40 @@ export async function desktopApproval(
     facts,
     resolveTarget: (alias) => targets.find((target) => target.alias === alias),
   });
+  const containerLogs = createContainerLogs(session);
+  const callIds = new WeakMap<Awaited<ReturnType<typeof journal.prepare>>, string>();
+  const containerStarts: {
+    callId: string;
+    chatId: string;
+    seq: number;
+    target: string;
+    container: { id: string; operation: "logs" | "restart" };
+  }[] = [];
   const execute = createExecution({
     session,
+    publishContainerLog: containerLogs.publish,
     approval: prompts.approval,
     audit: {
       ...journal,
+      async prepare(plan, identity) {
+        const intent = await journal.prepare(plan, identity);
+        callIds.set(intent, plan.callId);
+        return intent;
+      },
+      sent(intent) {
+        const seq = journal.sent(intent);
+        const { chatId, serverId: target, fields } = intent;
+        if (fields.type === "SSH" && fields.container) {
+          containerStarts.push({
+            callId: callIds.get(intent) ?? "",
+            chatId,
+            seq,
+            target,
+            container: fields.container,
+          });
+        }
+        return seq;
+      },
       async finish(...args) {
         await journal.finish(...args);
         session.invalidate();
@@ -138,8 +174,19 @@ export async function desktopApproval(
   const forms = createForms(prompts.forms, { save: () => "fixture-result" }, (_scope, notify) =>
     session.onChange(notify),
   );
+  const toolReplies = new Map<string, unknown>();
   const settled = new Map<string, ActionReply["status"] | "form" | "cancelled">();
-  function start(chatId: string, callId: string, command?: string, stdin?: string) {
+  function start(
+    chatId: string,
+    callId: string,
+    command?: string,
+    stdin?: string,
+    serverId = stage.id,
+    turnId = "1",
+    plugin = false,
+  ) {
+    const alias = targets.find(({ id }) => id === serverId)?.alias;
+    if (!alias) throw new Error("Unknown fixture target");
     const scope = session.scope(chatId);
     const key = {
       chatId,
@@ -147,11 +194,11 @@ export async function desktopApproval(
       sessionId: scope.sessionId,
       profileId: "fixture",
       dialogId: "a",
-      turnId: "1",
+      turnId,
     };
     async function call() {
       if (callId.startsWith("restart-")) {
-        const ref = await containers.resolveContainer(scope, stage.id, "nginx");
+        const ref = await containers.resolveContainer(scope, serverId, "nginx");
         return ref
           ? execute(scope, containers.restartRequest(scope, key, ref))
           : { status: "denied" as const };
@@ -159,27 +206,42 @@ export async function desktopApproval(
       const toolId = command === undefined ? nginxLogsId : sshCommandId;
       const tool = catalog.describe(scope, toolId);
       if (!tool) throw new Error("Missing test tool");
-      return invoke(scope, {
-        key,
-        toolId,
-        revision: tool.revision,
-        args:
-          command === undefined
-            ? { target: stage.alias, container: "nginx" }
-            : { target: stage.alias, command, ...(stdin !== undefined && { stdin }) },
-      });
+      return invoke(
+        scope,
+        {
+          key,
+          toolId,
+          revision: tool.revision,
+          args:
+            command === undefined
+              ? { target: alias, container: "nginx" }
+              : { target: alias, command, ...(stdin !== undefined && { stdin }) },
+        },
+        plugin ? { pluginRecipient: { owner: {} } } : {},
+      );
     }
-    void call().then(
-      ({ status }) => settled.set(callId, status),
-      () => settled.set(callId, "denied"),
+    const complete = (status: ActionReply["status"]) => {
+      settled.set(callId, status);
+      return status;
+    };
+    return call().then(
+      (reply) => {
+        toolReplies.set(callId, plugin ? reply : toolResponse(reply.status === "ok", reply));
+        return complete(reply.status);
+      },
+      () => complete("denied"),
     );
   }
   return {
     prompts,
+    containerLogs,
     comparison,
     entries: () => journal.entries({}),
     controls: {
-      start,
+      start(...args: Parameters<typeof start>) {
+        void start(...args).catch(() => settled.set(args[1], "error"));
+      },
+      run: start,
       form(chatId: string, callId: string) {
         const scope = session.scope(chatId);
         const guard = {
@@ -212,6 +274,8 @@ export async function desktopApproval(
         return {
           ...{
             reads: fixture.reads,
+            commands: fixture.commands,
+            containerStarts,
             restarts: fixture.restarts,
             grantCount,
             executedTexts,
@@ -219,6 +283,7 @@ export async function desktopApproval(
             draftSources,
           },
           settled: Object.fromEntries(settled),
+          toolReplies: Object.fromEntries(toolReplies),
           journal: await journal.entries({}),
         };
       },

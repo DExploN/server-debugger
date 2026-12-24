@@ -351,16 +351,6 @@ function Workbench() {
                 : (active?.title ?? (opening ? "Новый чат" : "Server Debugger"))}
           </h1>
           {!pluginView && active && <Servers key={active.id} chatId={active.id} />}
-          <button
-            type="button"
-            className="journal"
-            hidden={Boolean(pluginView)}
-            disabled={!ready}
-            onClick={() => setConsoleOpen(true)}
-          >
-            <Icon name="history" />
-            Консоль
-          </button>
           {!pluginView && active && (
             <button
               type="button"
@@ -375,6 +365,16 @@ function Workbench() {
               <Icon name="close" />
             </button>
           )}
+          <button
+            type="button"
+            className="journal"
+            hidden={Boolean(pluginView)}
+            disabled={!ready}
+            onClick={() => setConsoleOpen(true)}
+          >
+            <Icon name="history" />
+            Консоль
+          </button>
         </header>
         {pluginView === "catalog" && (
           <>
@@ -412,7 +412,7 @@ function Workbench() {
           />
         )}
         <div id="thread" hidden={Boolean(pluginView)}>
-          <div id="messages" className="thread-width">
+          <div id="messages" data-chat-id={active?.id} className="thread-width">
             {status && <p role="status">{status}</p>}
             {failed && (
               <button type="button" onClick={retry}>

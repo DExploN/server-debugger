@@ -32,20 +32,26 @@ export function Preview({
         rows={preview.rows.map((cells, id) => ({ id, cells }))}
       />
       {preview.truncated && <p>Выборка неполная. Будут отправлены показанные строки.</p>}
-      <label>
+      <label className="result-note">
         Комментарий
         <textarea
+          rows={2}
           maxLength={maxResultNote}
           value={note}
           onChange={(event) => onNote(event.target.value)}
         />
       </label>
       {failed && <p role="alert">Не удалось обновить предпросмотр.</p>}
-      <div className="approval-actions">
+      <div className="approval-actions result-preview-actions">
         <button type="button" disabled={pending} onClick={onBack}>
           Изменить выбор
         </button>
-        <button type="button" disabled={pending || failed || disabled} onClick={onShare}>
+        <button
+          className="primary-action"
+          type="button"
+          disabled={pending || failed || disabled}
+          onClick={onShare}
+        >
           Отправить в чат
         </button>
       </div>

@@ -50,7 +50,12 @@ export function Command({
       {prompt.editable ? (
         <label>
           Команда
-          <textarea value={text} onChange={(event) => setText(event.currentTarget.value)} />
+          <textarea
+            rows={3}
+            spellCheck={false}
+            value={text}
+            onChange={(event) => setText(event.currentTarget.value)}
+          />
         </label>
       ) : (
         <pre aria-label="Проверенная команда">{prompt.text}</pre>
@@ -90,7 +95,12 @@ export function Command({
             Проверить редакцию
           </button>
         ) : (
-          <button type="button" disabled={!unambiguous} onClick={() => onReply({ kind: "allow" })}>
+          <button
+            className="primary-action"
+            type="button"
+            disabled={!unambiguous}
+            onClick={() => onReply({ kind: "allow" })}
+          >
             {prompt.kind === "template" ? "Выполнить один раз" : "Выполнить"}
           </button>
         )}

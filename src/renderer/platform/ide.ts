@@ -1,5 +1,5 @@
 import { isArchiveLoad, isArchiveName, isAuditEntries } from "../../contracts/audit";
-import { isSessionIdentifier, isSessionView } from "../../contracts/session";
+import { isContainerLogView, isSessionIdentifier, isSessionView } from "../../contracts/session";
 import { isCopyResult, isDiffView, sameFile } from "../../contracts/files";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
 import {
@@ -19,6 +19,11 @@ declare global {
 }
 
 export const ide: Ide = {
+  async readContainerLog(chatId, seq) {
+    const value = await window.ide.readContainerLog(chatId, seq);
+    if (!isContainerLogView(value)) throw new Error("Invalid container log");
+    return value;
+  },
   async auditEntries() {
     const value = await window.ide.auditEntries();
     if (!isAuditEntries(value)) throw new Error("Invalid audit entries");

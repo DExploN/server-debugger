@@ -125,7 +125,10 @@ export function Picker({
 
   const hidden = selected.size - (page?.rows.filter(({ id }) => selected.has(id)).length ?? 0);
   return (
-    <section aria-label={agent ? "Таблица, переданная агенту" : "Выбор ячеек"}>
+    <section
+      className="result-picker"
+      aria-label={agent ? "Таблица, переданная агенту" : "Выбор ячеек"}
+    >
       {!agent && (
         <label>
           Поиск по таблице

@@ -142,6 +142,7 @@ export function QueryCard({
             <Review
               key={item.id}
               prompt={item}
+              fallbackFocus={() => document.getElementById("draft")}
               connections={connections}
               disabled={Boolean(disabled || pending)}
               onReply={(decision) => ide.replyPrompt(item.id, decision)}

@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WorkbenchPrompt } from "../../../contracts/approval";
 import { ide } from "../../platform/ide";
@@ -14,11 +14,30 @@ interface PromptProps {
   disabled?: boolean;
   onDevelop?(this: void, id: string): Promise<void>;
   servers?: readonly ServerView[];
+  fallbackFocus?(this: void): void;
 }
 
-export function Prompt({ prompt, disabled, servers, onDevelop }: PromptProps): ReactElement {
+export function Prompt({
+  prompt,
+  disabled,
+  servers,
+  onDevelop,
+  fallbackFocus,
+}: PromptProps): ReactElement {
   const titleId = useId();
   const used = useRef(false);
+  const panel = useRef<HTMLElement>(null);
+  const restore = useRef(false);
+  const focusFallback = useEffectEvent(() => fallbackFocus?.());
+  useLayoutEffect(() => {
+    const element = panel.current;
+    return () => {
+      if (!restore.current && !element?.contains(document.activeElement)) return;
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) focusFallback();
+      });
+    };
+  }, []);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const { id, kind } = prompt;
@@ -39,6 +58,7 @@ export function Prompt({ prompt, disabled, servers, onDevelop }: PromptProps): R
   function answer(run: () => Promise<void>) {
     if (disabled || used.current) return;
     used.current = true;
+    restore.current = panel.current?.contains(document.activeElement) ?? false;
     setPending(true);
     setError(false);
     void run().catch(() => {
@@ -86,7 +106,12 @@ export function Prompt({ prompt, disabled, servers, onDevelop }: PromptProps): R
           >
             Отмена
           </button>
-          <button type="button" disabled={disabled || pending} onClick={allow}>
+          <button
+            className="primary-action"
+            type="button"
+            disabled={disabled || pending}
+            onClick={allow}
+          >
             Перезаписать на {label(to.serverId)}
           </button>
         </div>
@@ -98,6 +123,7 @@ export function Prompt({ prompt, disabled, servers, onDevelop }: PromptProps): R
   return (
     <section
       className="approval-card"
+      ref={panel}
       aria-labelledby={titleId}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
@@ -106,7 +132,9 @@ export function Prompt({ prompt, disabled, servers, onDevelop }: PromptProps): R
         cancel();
       }}
     >
-      <h3 id={titleId}>{title}</h3>
+      <h3 id={titleId} tabIndex={-1} data-prompt-heading>
+        {title}
+      </h3>
       {kind === "container" ? (
         <>
           <p>Узел: {prompt.serverId}</p>

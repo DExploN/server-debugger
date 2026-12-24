@@ -1,8 +1,8 @@
-import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, readFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { _electron, test as base } from "@playwright/test";
-import type { ElectronApplication } from "@playwright/test";
+import type { ElectronApplication, Page } from "@playwright/test";
 
 export type TestProfileDir = string;
 
@@ -75,3 +75,48 @@ export const test = base.extend<{ profile: TestProfileDir; desktop: ElectronAppl
     }
   },
 });
+
+export async function mockupWindow(desktop: ElectronApplication): Promise<Page> {
+  const files = await Promise.all(
+    ["index.html", "chat.html", "audit.js"].map(async (name) => ({
+      name,
+      body: await readFile(join("mockups", name), "utf8"),
+    })),
+  );
+  const opened = desktop.waitForEvent("window");
+  await desktop.evaluate(async ({ BrowserWindow, session }, files) => {
+    const reference = session.fromPartition("visual-reference");
+    const documents = new Map(files.map(({ name, body }) => [`app://reference/${name}`, body]));
+    reference.webRequest.onBeforeRequest(({ url }, reply) =>
+      reply({ cancel: !documents.has(url) }),
+    );
+    reference.protocol.handle("app", (request) => {
+      const body = documents.get(request.url);
+      return new Response(body, {
+        status: body === undefined ? 404 : 200,
+        headers: {
+          "Content-Type": request.url.endsWith(".js")
+            ? "text/javascript; charset=utf-8"
+            : "text/html; charset=utf-8",
+          "Content-Security-Policy":
+            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        },
+      });
+    });
+    reference.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
+    const win = new BrowserWindow({
+      show: true,
+      webPreferences: {
+        session: reference,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    await win.loadURL("app://reference/index.html");
+  }, files);
+  const page = await opened;
+  await page.waitForURL("app://reference/chat.html");
+  return page;
+}

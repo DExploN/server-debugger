@@ -55,7 +55,7 @@ export function Catalog({ onOpen }: { onOpen(this: void, draft: Draft): void }) 
   }
 
   return (
-    <div className="plugin-pane">
+    <div className="plugin-pane plugin-catalog">
       <div className="approval-actions">
         <button type="button" disabled={pending} onClick={() => open(null)}>
           Новый плагин

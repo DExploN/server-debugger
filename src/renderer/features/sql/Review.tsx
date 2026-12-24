@@ -16,12 +16,14 @@ export function Review({
   prompt,
   connections,
   disabled,
+  fallbackFocus,
   onReply,
   onDevelop,
 }: {
   prompt: SqlPrompt;
   connections: readonly DbConnectionView[];
   disabled: boolean;
+  fallbackFocus(this: void): HTMLElement | null;
   onDevelop(this: void): Promise<void>;
   onReply(this: void, decision: PromptDecision): Promise<void>;
 }) {
@@ -73,7 +75,7 @@ export function Review({
   }
   const cancel = () => answer(() => onReply({ kind: "deny" }));
   return (
-    <Dialog title="Подтверждение запроса" wide onClose={cancel}>
+    <Dialog title="Подтверждение запроса" onClose={cancel} fallbackFocus={fallbackFocus}>
       <form
         className="sql-form"
         onSubmit={(event) => {
@@ -124,7 +126,7 @@ export function Review({
             aria-label="SQL-запрос"
             disabled={pending}
             data-dialog-autofocus
-            rows={5}
+            rows={4}
             spellCheck={false}
             maxLength={sqlMaxLength}
             value={sql}
@@ -140,7 +142,7 @@ export function Review({
             <textarea
               aria-label="Пояснение для агента (необязательно)"
               disabled={pending}
-              rows={2}
+              rows={1}
               maxLength={sqlNoteMaxLength}
               value={note}
               onChange={(event) => {
@@ -192,7 +194,11 @@ export function Review({
           <button type="button" disabled={disabled || pending} onClick={cancel}>
             Отмена
           </button>
-          <button type="submit" disabled={disabled || pending || !isSql(sql)}>
+          <button
+            className="primary-action"
+            type="submit"
+            disabled={disabled || pending || !isSql(sql)}
+          >
             {changed ? "Обновить предложение" : "Выполнить"}
           </button>
         </div>

@@ -1,6 +1,7 @@
 import { hasFields } from "./fields";
 import type { Action, Plan } from "../domain/action";
-import { truncateValue } from "../domain/disclosure";
+import { containerOperation } from "../domain/container";
+import { classify, truncateValue } from "../domain/disclosure";
 import { evaluate } from "../domain/policy";
 import type { Facts } from "../domain/policy";
 import { samePlan, snapshotPlan } from "./approval";
@@ -32,6 +33,11 @@ function publicText(field: DeliveredOutput["stdout"]) {
     const { value: clipped, truncated } = truncateValue(value, 4096);
     return { text: { value: clipped, sources: ["public"] as const }, truncated };
   }
+}
+
+function operatorText(field: DeliveredOutput["stdout"]) {
+  const allowed = field && classify(field.sources) !== "secret";
+  return truncateValue(allowed ? field.value : "", 4096);
 }
 
 interface Pending {
@@ -369,6 +375,7 @@ export function createExecution(ports: ExecutionPorts) {
       let outcome: Outcome = notSent;
       let reply: ActionReply = denied;
       let journalFailed = false;
+      let seq: number | undefined;
       let local: PreparedAction["local"];
       try {
         if (ownsPlan(plan)) {
@@ -389,7 +396,7 @@ export function createExecution(ports: ExecutionPorts) {
               if (result) {
                 markStarted();
                 try {
-                  audit.sent(intent);
+                  seq = audit.sent(intent);
                 } catch {
                   journalFailed = true;
                 }
@@ -438,6 +445,24 @@ export function createExecution(ports: ExecutionPorts) {
       }
       if (reply.status === "denied") return reply;
       try {
+        if (
+          ports.publishContainerLog &&
+          seq !== undefined &&
+          outcome.status === "ok" &&
+          plan.action.kind === "ssh" &&
+          containerOperation(plan.action, plan.effect)?.kind === "logs" &&
+          canDeliver()
+        ) {
+          const stdout = operatorText(outcome.stdout);
+          const stderr = operatorText(outcome.stderr);
+          if (stdout.value || stderr.value) {
+            ports.publishContainerLog(scope, seq, {
+              stdout: stdout.value,
+              stderr: stderr.value,
+              truncated: outcome.truncated === true || stdout.truncated || stderr.truncated,
+            });
+          }
+        }
         return { ...reply, ...deliver(outcome) };
       } catch {
         return reply;

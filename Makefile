@@ -158,6 +158,7 @@ check-desktop:
 check:
 	@set -eu; $(docker_home); $(input_controller); \
 	stage "$$cli_home/workspace"; \
+	$(if $(filter 1,$(CHECK_DESKTOP)),stage "$$cli_home/workspace" mockups/index.html mockups/chat.html mockups/audit.js;) \
 	$(docker_cli) $(offline_run) $(if $(filter 1,$(CHECK_DESKTOP)),--init) $(store_mount) --env CHECK_COMMAND \
 		--mount "type=bind,source=$$cli_home/workspace,target=/workspace,readonly,bind-recursive=disabled" \
 		--tmpfs /workspace/node_modules:$(tmpfs_options) --tmpfs /home/node/out:$(tmpfs_options) \

@@ -27,6 +27,7 @@ export const sessionChannels = {
   closeChat: "session:closeChat:v1",
   connectDb: "session:connectDb:v1",
   submitSql: "session:submitSql:v1",
+  readContainerLog: "session:readContainerLog:v1",
   auditEntries: "session:auditEntries:v1",
   loadArchive: "session:loadArchive:v1",
   exportLog: "session:exportLog:v1",
@@ -82,6 +83,23 @@ export interface ServerView {
   readonly label: string;
 }
 
+export interface ContainerLogView {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly truncated: boolean;
+}
+
+export function isContainerLogView(value: unknown): value is ContainerLogView {
+  return (
+    hasFields(value, "stdout", "stderr", "truncated") &&
+    typeof value.stdout === "string" &&
+    value.stdout.length <= 4096 &&
+    typeof value.stderr === "string" &&
+    value.stderr.length <= 4096 &&
+    typeof value.truncated === "boolean"
+  );
+}
+
 export interface ChatAction {
   readonly seq: number;
   readonly chatId: string;
@@ -93,6 +111,7 @@ export interface ChatAction {
   readonly stderr: string;
   readonly error: string;
   readonly truncated: boolean;
+  readonly containerLog?: true;
 }
 
 interface DiagnosticsView {
@@ -125,6 +144,7 @@ export interface Ide
   closeChat(chatId: string): Promise<void>;
   connectDb(input: DbLogin): Promise<ConnectionId>;
   submitSql(chatId: string, input: SqlSubmission): Promise<void>;
+  readContainerLog(chatId: string, seq: number): Promise<ContainerLogView>;
 }
 
 export function isSessionIdentifier(value: unknown): value is string {
@@ -185,6 +205,8 @@ function isDiagnostics(value: unknown): value is DiagnosticsView {
     isArrayOf(
       value.actions,
       (action): action is ChatAction =>
+        typeof action === "object" &&
+        action !== null &&
         hasFields(
           action,
           "seq",
@@ -197,6 +219,7 @@ function isDiagnostics(value: unknown): value is DiagnosticsView {
           "stderr",
           "error",
           "truncated",
+          ...("containerLog" in action ? (["containerLog"] as const) : []),
         ) &&
         typeof action.seq === "number" &&
         Number.isSafeInteger(action.seq) &&
@@ -213,6 +236,7 @@ function isDiagnostics(value: unknown): value is DiagnosticsView {
         action.at.length <= 32 &&
         Number.isFinite(Date.parse(action.at)) &&
         typeof action.truncated === "boolean" &&
+        (!("containerLog" in action) || action.containerLog === true) &&
         [action.stdout, action.stderr, action.error].every(
           (output) => typeof output === "string" && output.length <= 4096,
         ),

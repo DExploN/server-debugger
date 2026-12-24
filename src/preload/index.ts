@@ -25,6 +25,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
   hasFields,
+  isContainerLogView,
   isServerSelection,
   isSessionIdentifier,
   isSessionView,
@@ -127,6 +128,7 @@ type BoundChannel =
       | "readDraft"
       | "updateDraft"
       | "developPrompt"
+      | "readContainerLog"
       | "auditEntries"
       | "loadArchive"
       | "exportLog"
@@ -195,7 +197,7 @@ async function readAgent<T>(
     // Electron errors are private to preload.
   }
   if (
-    channel === sessionChannels.readResultPage &&
+    (channel === sessionChannels.readResultPage || channel === sessionChannels.readContainerLog) &&
     hasFields(reply, "ok", "code") &&
     reply.ok === false &&
     reply.code === "DENIED"
@@ -221,6 +223,11 @@ ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
 });
 
 const ide: Ide = {
+  async readContainerLog(chatId, seq) {
+    if (!isSessionIdentifier(chatId) || !Number.isSafeInteger(seq) || seq <= 0)
+      throw new TypeError("Invalid log address");
+    return readAgent(sessionChannels.readContainerLog, isContainerLogView, { chatId, seq });
+  },
   auditEntries() {
     return readAgent(sessionChannels.auditEntries, isAuditEntries);
   },

@@ -4,6 +4,7 @@ import type { ChatAction, SessionView } from "../contracts/session";
 export function chatActions(
   entries: readonly AuditEntry[],
   chats: SessionView["chats"],
+  hasLog?: (chatId: string, seq: number) => boolean,
 ): readonly ChatAction[] {
   const selected = new Map(chats.map(({ id, serverIds }) => [id, serverIds]));
   return entries
@@ -21,6 +22,7 @@ export function chatActions(
         stderr: stderr ?? "",
         error: error ?? "",
         truncated,
+        ...(hasLog?.(chatId, seq) && { containerLog: true as const }),
       }),
     );
 }

@@ -18,6 +18,7 @@ import { targets } from "./session";
 import { columns, rows } from "./orders-locks";
 import { createAgentSessions } from "../../src/application/agent/session";
 import { createResultActions } from "../../src/main/results";
+import type { operatorTurn } from "./operator-session";
 import { gate } from "./gate";
 
 export async function desktopSql(
@@ -25,6 +26,12 @@ export async function desktopSql(
   directory: string,
   prompts: ReturnType<typeof createWorkbenchApproval>,
   developments: string[],
+  now: () => number,
+  operator: (
+    scope: Parameters<typeof operatorTurn>[2],
+    turnId: string,
+    text: string,
+  ) => ReturnType<typeof operatorTurn> | undefined,
 ) {
   const catalog = createCatalog(parseManifest);
   for (const id of ["postgres-locks", "sql-exec"]) {
@@ -42,6 +49,7 @@ export async function desktopSql(
   const replies = new Map<string, { chatId: string; text: string }>();
   const deliveries: { chatId: string; threadId: string; text: string }[] = [];
   let shareFixtures = false;
+  let operatorSql = false;
   let resultTime = 0;
   let holdTurn: { gate: ReturnType<typeof gate>; dropReply: boolean } | undefined;
   const agent = createAgentSessions(
@@ -73,7 +81,9 @@ export async function desktopSql(
           return {
             id,
             status: "completed",
-            messages: [{ id: `${id}-user`, role: "user", text, complete: true }],
+            messages: (await operator(scope, id, text)) ?? [
+              { id: `${id}-user`, role: "user", text, complete: true },
+            ],
           };
         },
       });
@@ -101,6 +111,11 @@ export async function desktopSql(
       postgres: ({ target: { serverId, database } }, { username, password }) => ({
         execute(sql) {
           starts.push({ serverId, database, sql });
+          if (operatorSql && sql === "SELECT 42")
+            return Promise.resolve({
+              columns: [{ id: 0, heading: "answer" }],
+              rows: [{ id: 0, cells: [{ value: "42", sources: ["public"] }] }],
+            });
           if (sql === "SELECT fixture_error")
             return Promise.reject(new DbExecutionFailure("error", "QUERY"));
           if (shareFixtures && sql.includes("pg_stat_activity")) {
@@ -149,7 +164,7 @@ export async function desktopSql(
   await mkdir(sqlDirectory, { mode: 0o700 });
   const audit = await openAudit(sqlDirectory, {
     sessionId: session.snapshot().sessionId,
-    now: Date.now,
+    now,
     maxValueBytes: 4096,
     describe: ({ action }) => {
       const text = action.kind === "sql" ? classifiedSqlText(action.text) : undefined;
@@ -213,6 +228,9 @@ export async function desktopSql(
             },
           );
         }
+      },
+      enableOperatorSql() {
+        operatorSql = true;
       },
       enableShareFixtures() {
         shareFixtures = true;

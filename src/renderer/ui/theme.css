@@ -63,6 +63,19 @@ button:disabled {
   color: var(--muted);
 }
 
+.primary-action:not(:disabled) {
+  color: white;
+  background: var(--blue);
+  font-weight: 550;
+  box-shadow:
+    0 1px 2px #001c621c,
+    inset 0 0 0 1px #1448cd;
+}
+
+.primary-action:hover:not(:disabled) {
+  background: #194cdb;
+}
+
 :focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
@@ -191,6 +204,7 @@ svg {
 }
 
 #diagnostics {
+  container-type: inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -220,6 +234,7 @@ svg {
   padding: 3px 4px 3px 18px;
   border-radius: 0;
   border-left: 1px solid var(--line);
+  color: #535862;
   font-size: 13px;
 }
 
@@ -227,11 +242,16 @@ svg {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-width: thin;
 }
 
 .thread-width {
-  width: min(760px, calc(100% - 76px));
-  margin-inline: auto;
+  width: min(760px, calc(100cqw - 76px));
+  margin-inline-start: max(38px, calc((100cqw - 760px) / 2));
+}
+
+#messages :is(button, summary) {
+  scroll-margin-block: 4px;
 }
 
 #messages {
@@ -278,10 +298,15 @@ svg {
   gap: 1px;
 }
 
-.results:disabled {
+.compose-actions .results {
   padding: 7px 9px;
   background: #f1f5ff;
   font-size: 13px;
+  font-weight: 600;
+}
+
+.compose-actions .results:not(:disabled) {
+  color: var(--blue);
 }
 
 .send {
@@ -347,7 +372,10 @@ svg {
   padding: 0 24px 22px;
 }
 
-.dialog-body input[type="search"] {
+.dialog-body input[type="search"],
+.result-picker input[type="search"] {
+  font-size: 14px;
+  line-height: 1.5;
   width: 100%;
   padding: 9px 11px;
   border: 1px solid #d6d9df;
@@ -393,7 +421,8 @@ svg {
 
 @media (max-width: 1100px) {
   .thread-width {
-    width: calc(100% - 48px);
+    width: calc(100cqw - 48px);
+    margin-inline-start: 24px;
   }
 }
 
@@ -416,7 +445,8 @@ svg {
   }
 
   .thread-width {
-    width: calc(100% - 28px);
+    width: calc(100cqw - 28px);
+    margin-inline-start: 14px;
   }
 
   .thread-header {
@@ -431,7 +461,7 @@ svg {
   font-size: 13px;
 }
 
-.servers + .journal {
+.servers ~ .journal {
   margin-left: 0;
 }
 
@@ -473,7 +503,12 @@ svg {
   cursor: pointer;
 }
 
-.chat-action pre {
+.chat-action pre,
+.dialog-body pre {
+  padding: 13px 15px;
+  border-radius: 9px;
+  background: #f8f9fb;
+  line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -483,9 +518,12 @@ svg {
 }
 
 .approval-card {
-  border: 1px solid currentColor;
-  border-radius: 0.6rem;
+  border: 1px solid #dddfe4;
+  border-radius: 15px;
+  box-shadow: 0 2px 5px #25314b08;
   padding: 0.8rem 1rem;
+  font-size: 14px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
@@ -503,6 +541,9 @@ svg {
 }
 
 .approval-card pre {
+  padding: 9px 15px;
+  border-radius: 9px;
+  background: #f6f7f9;
   white-space: pre-wrap;
 }
 
@@ -519,9 +560,19 @@ svg {
   margin-block: 0.5rem;
 }
 
-.sql-form textarea {
-  font-family: var(--font-mono, monospace);
+.approval-card textarea,
+.dialog-body textarea {
+  display: block;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #d6d9df;
+  border-radius: 9px;
   resize: vertical;
+}
+
+.sql-form textarea[aria-label="SQL-запрос"] {
+  background: #f8f9fb;
+  font: 13px/1.55 var(--mono);
 }
 
 .sql-form fieldset > div {
@@ -535,18 +586,22 @@ svg {
 .result-table {
   max-height: 40vh;
   overflow: auto;
+  margin-block: 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
 .result-table table {
-  border-collapse: separate;
-  border-spacing: 0;
+  font: 13px var(--mono);
+  border-collapse: collapse;
   min-width: 100%;
   width: max-content;
 }
 
 .result-table th,
 .result-table td {
-  padding: 0.35rem 0.65rem;
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
   max-width: 32rem;
   overflow-wrap: anywhere;
   text-align: left;
@@ -556,8 +611,42 @@ svg {
 .result-table th {
   position: sticky;
   top: 0;
-  background: Canvas;
-  color: CanvasText;
+  background: #f5f6f8;
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.result-table input[type="checkbox"],
+.sql-form input[type="radio"] {
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+  accent-color: var(--blue);
+}
+
+.result-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.result-note {
+  display: grid;
+  gap: 6px;
+  margin-block: 13px 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.result-note textarea {
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 400;
+}
+
+.result-preview-actions {
+  justify-content: space-between;
+  padding-top: 15px;
+  margin-top: 17px;
+  border-top: 1px solid var(--line);
 }
 
 .console-controls {
@@ -570,7 +659,9 @@ svg {
   height: 49vh;
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: 0.5rem;
+  padding: 12px;
+  border-radius: 10px;
+  background: #f7f8fb;
 }
 
 .console-log pre {

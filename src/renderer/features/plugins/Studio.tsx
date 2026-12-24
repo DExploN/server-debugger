@@ -109,12 +109,12 @@ export function Studio({
 
   return (
     <div className="plugin-pane">
-      <nav aria-label="Студия" className="approval-actions">
-        <button type="button" disabled={busy} onClick={() => navigate(onCatalog)}>
-          Каталог
-        </button>
+      <nav aria-label="Студия" className="approval-actions studio-navigation">
         <button type="button" disabled={busy} onClick={() => navigate(onChat)}>
           К чату
+        </button>
+        <button type="button" disabled={busy} onClick={() => navigate(onCatalog)}>
+          Каталог
         </button>
       </nav>
       <div className="plugin-studio">
@@ -174,6 +174,7 @@ export function Studio({
               Назначение
               <textarea
                 name="purpose"
+                rows={3}
                 value={purpose}
                 required
                 maxLength={4096}
@@ -200,7 +201,7 @@ export function Studio({
             ))}
             <p>Формат вывода {draft.output}</p>
             <p>Для нового шаблона требуется отдельное разрешение.</p>
-            <button type="submit" disabled={busy || conflict}>
+            <button className="primary-action" type="submit" disabled={busy || conflict}>
               Сохранить в каталог
             </button>
             {conflict && (

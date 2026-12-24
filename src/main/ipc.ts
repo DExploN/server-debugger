@@ -49,7 +49,7 @@ import {
   sessionChannels,
   sessionVersion,
 } from "../contracts/session";
-import type { SessionView } from "../contracts/session";
+import type { ContainerLogView, SessionView } from "../contracts/session";
 
 interface Services {
   webContents: WebContents;
@@ -63,6 +63,7 @@ interface Services {
     current: () => boolean,
   ): Promise<void>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
+  readContainerLog?(this: void, chatId: string, seq: number): ContainerLogView | undefined;
   archives?: ReturnType<typeof createArchiveActions>;
   results?: ReturnType<typeof createResultActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
@@ -106,6 +107,7 @@ export function registerIpc({
   agent,
   studio,
   archives,
+  readContainerLog,
   results,
   development,
   approval,
@@ -428,6 +430,22 @@ export function registerIpc({
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
     }, "chatId"),
+    [sessionChannels.readContainerLog]: serviceAction(
+      readContainerLog,
+      (read, { chatId, seq }) => {
+        if (
+          !isSessionIdentifier(chatId) ||
+          typeof seq !== "number" ||
+          !Number.isSafeInteger(seq) ||
+          seq <= 0
+        )
+          return denied;
+        const value = read(chatId, seq);
+        return value ? { ok: true, value } : denied;
+      },
+      "chatId",
+      "seq",
+    ),
     [sessionChannels.auditEntries]: serviceAction(archives, async (service) => ({
       ok: true,
       value: await service.entries(),
@@ -756,6 +774,7 @@ export function attachSession(
       | "connectDb"
       | "submitSql"
       | "agent"
+      | "readContainerLog"
       | "archives"
       | "results"
       | "development"
@@ -774,6 +793,7 @@ export function attachSession(
     ...(overrides?.submitSql && { submitSql: overrides.submitSql }),
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.studio && { studio: overrides.studio }),
+    ...(overrides?.readContainerLog && { readContainerLog: overrides.readContainerLog }),
     ...(overrides?.archives && { archives: overrides.archives }),
     ...(overrides?.results && { results: overrides.results }),
     ...(overrides?.development && { development: overrides.development }),

@@ -1,3 +1,4 @@
+import type { ContainerLogView } from "../contracts/session";
 import type { ResultId, ResultView } from "../contracts/results";
 import type { SdkComparison } from "../contracts/sdk";
 import type { Plan } from "../domain/action";
@@ -103,6 +104,7 @@ export interface ExecutionPorts {
   ): Promise<void>;
   readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
   publishOperatorResult?(scope: Scope, resultId: ResultId): void;
+  publishContainerLog?(scope: Scope, seq: number, output: ContainerLogView): void;
   /** Authorizes the caller against the original key, including ownership across sessions. */
   authorizeReplay(scope: Scope, key: ActionKey): boolean;
   /** Transport preflight for new work, after checking for an authorized replay. */

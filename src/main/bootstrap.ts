@@ -44,6 +44,7 @@ import {
   type SshProfile,
 } from "../host/ssh/target";
 import { createTunnelAdapter } from "../host/ssh/tunnel";
+import { createContainerLogs } from "./container-logs";
 import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
 import { createResultActions } from "./results";
@@ -177,6 +178,7 @@ async function startDesktop() {
   const { approval } = prompts;
   const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>
     scope.sessionId === key.sessionId && scope.chatId === key.chatId;
+  const containerLogs = createContainerLogs(session);
   const execution = {
     session,
     audit,
@@ -185,7 +187,7 @@ async function startDesktop() {
     maxPending: 4,
   };
   const execute = ssh
-    ? createExecution({ ...ssh, ...execution })
+    ? createExecution({ ...ssh, ...execution, publishContainerLog: containerLogs.publish })
     : () => Promise.resolve({ status: "denied", code: "UNAVAILABLE" } as const);
   let comparisons: ReturnType<typeof createComparisons> | undefined;
   const controlledRoots = new Map<string, string>();
@@ -294,6 +296,7 @@ async function startDesktop() {
       ...(connectDb && { connectDb }),
       ...(submitSql && { submitSql }),
       agent,
+      readContainerLog: containerLogs.read,
       approval: prompts,
       archives: createArchiveActions(win, app.getPath("userData"), (filter) =>
         audit.entries(filter),
@@ -318,7 +321,16 @@ async function startDesktop() {
           }),
           ...(reason
             ? { targetRegistryReason: reason }
-            : { diagnostics: { servers, actions: chatActions(entries, snapshot.chats) } }),
+            : {
+                diagnostics: {
+                  servers,
+                  actions: chatActions(
+                    entries,
+                    snapshot.chats,
+                    (chatId, seq) => containerLogs.read(chatId, seq) !== undefined,
+                  ),
+                },
+              }),
         };
       },
     });
