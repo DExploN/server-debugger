@@ -4,6 +4,7 @@
   "[\"tests/contracts/build.test.mjs\",\"domain cannot add the DOM library through a reference directive\"]",
   "[\"tests/contracts/build.test.mjs\",\"renderer cannot acquire Node globals through a Vite type import\"]",
   "[\"tests/contracts/control.test.mjs\",\"fail closed and preserve both failures\"]",
+  "[\"tests/contracts/control.test.mjs\",\"integration CLI checks selection and reports missing cases\"]",
   "[\"tests/contracts/control.test.mjs\",\"reject a resolver image that differs from the prepared ID\"]",
   "[\"tests/contracts/docs.test.mjs\",\"documentation links resolve and form a navigable tree\"]",
   "[\"tests/contracts/engine-controller.test.mjs\",\"Docker timeout and abort stop a CLI ignoring SIGTERM\"]",
@@ -24,5 +25,7 @@
   "[\"tests/contracts/topology.test.mjs\",\"workspace mounts expose only allowlisted regular files for reading\"]",
   "[\"tests/contracts/topology.test.mjs\",\"workspace mounts reject plugins/nested/.env before returning a list\"]",
   "[\"tests/contracts/topology.test.mjs\",\"workspace mounts reject src/nested/.env before returning a list\"]",
-  "[\"tests/contracts/verify.test.mjs\",\"no green on missing suite or case\"]"
+  "[\"tests/contracts/verify.test.mjs\",\"Playwright selects concrete files and complete test titles\"]",
+  "[\"tests/contracts/verify.test.mjs\",\"no green on missing suite or case\"]",
+  "[\"tests/contracts/verify.test.mjs\",\"verification routes only the explicit selection before starting work\"]"
 ]

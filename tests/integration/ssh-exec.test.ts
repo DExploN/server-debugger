@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFile, chmod, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   channel,
@@ -18,9 +18,18 @@ import {
 
 const live = process.env.SD_SSH_READY === "ssh-exec";
 
-await test(
+async function substitutedTest(
+  name: string,
+  run: (context: TestContext) => Promise<void>,
+  timeout?: number,
+) {
+  // These cases use their own transport and are independent of the live variant.
+  if (!live || process.env.SD_SSH_EXEC_CASE === "streams")
+    await test(name, timeout === undefined ? {} : { timeout }, run);
+}
+
+await substitutedTest(
   "drop after durable append on the substituted transport",
-  { timeout: 5000 },
   async (t) => {
     const started = Promise.withResolvers<ReturnType<typeof channel>>();
     let journalPath: string;
@@ -82,37 +91,40 @@ await test(
     assert.ok(read.seq > lost.seq);
     assert.equal(await readFile(journalPath, "utf8"), `${marker}\n`);
   },
+  5000,
 );
 
-await test("a remote SSH-looking stderr and exit 255 leave the write unknown", async (t) => {
-  const marker = "t14-ambiguous-marker";
-  let journalPath: string;
-  const run = await fixture(
-    t,
-    () => {
-      const child = channel();
-      appendFile(journalPath, `${marker}\n`).then(
-        () => finish(child, 255, "", "tester@server-1.invalid: Permission denied (publickey).\n"),
-        () => finish(child, 1),
-      );
-      return child;
-    },
-    "/home/tester/fixtures/append-wait.sh t14-ambiguous-marker marker",
-  );
-  journalPath = join(run.directory, "marker");
-  assert.deepEqual(await run.invokeTool(marker), { status: "unknown", reason: "STATUS_LOST" });
-  assert.deepEqual(await run.invokeTool(marker), { status: "unknown" });
-  assert.equal(await readFile(journalPath, "utf8"), `${marker}\n`);
-  assert.equal(run.attempts.length, 1);
-  const [entry, ...rest] = await run.audit.entries({});
-  assert.equal(entry?.status, "unknown");
-  assert.equal(entry?.stderr, undefined);
-  assert.deepEqual(rest, []);
-});
+await substitutedTest(
+  "a remote SSH-looking stderr and exit 255 leave the write unknown",
+  async (t) => {
+    const marker = "t14-ambiguous-marker";
+    let journalPath: string;
+    const run = await fixture(
+      t,
+      () => {
+        const child = channel();
+        appendFile(journalPath, `${marker}\n`).then(
+          () => finish(child, 255, "", "tester@server-1.invalid: Permission denied (publickey).\n"),
+          () => finish(child, 1),
+        );
+        return child;
+      },
+      "/home/tester/fixtures/append-wait.sh t14-ambiguous-marker marker",
+    );
+    journalPath = join(run.directory, "marker");
+    assert.deepEqual(await run.invokeTool(marker), { status: "unknown", reason: "STATUS_LOST" });
+    assert.deepEqual(await run.invokeTool(marker), { status: "unknown" });
+    assert.equal(await readFile(journalPath, "utf8"), `${marker}\n`);
+    assert.equal(run.attempts.length, 1);
+    const [entry, ...rest] = await run.audit.entries({});
+    assert.equal(entry?.status, "unknown");
+    assert.equal(entry?.stderr, undefined);
+    assert.deepEqual(rest, []);
+  },
+);
 
-await test(
+await substitutedTest(
   "a started command times out with TIMEOUT and replays only unknown",
-  { timeout: 5000 },
   async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const started = Promise.withResolvers<void>();
@@ -141,32 +153,37 @@ await test(
     assert.equal(run.attempts.length, 1);
     assert.equal((await run.audit.entries({}))[0]?.status, "unknown");
   },
+  5000,
 );
 
-await test("editing hostname to whoami executes and records only the approved revision", async (t) => {
-  const run = await fixture(
-    t,
-    (_file, args) => {
-      assert.equal(args.at(-1), "/usr/bin/whoami");
-      const child = channel();
-      queueMicrotask(() => finish(child, 0, "tester\n"));
-      return child;
-    },
-    undefined,
-    {
-      decide: (_prompt, count, edit) => (count === 1 ? edit("/usr/bin/whoami") : { kind: "allow" }),
-    },
-  );
-  const reply = await run.invokeTool("edit");
-  assert.equal(reply.status, "ok");
-  assert.ok("action" in reply && reply.action?.edited);
-  assert.deepEqual(run.attempts, ["/usr/bin/whoami"]);
-  assert.equal(run.prompts.length, 2);
-  assert.notEqual(run.prompts[0]?.id, run.prompts[1]?.id);
-  assert.equal((await run.audit.entries({}))[0]?.text, "/usr/bin/whoami");
-});
+await substitutedTest(
+  "editing hostname to whoami executes and records only the approved revision",
+  async (t) => {
+    const run = await fixture(
+      t,
+      (_file, args) => {
+        assert.equal(args.at(-1), "/usr/bin/whoami");
+        const child = channel();
+        queueMicrotask(() => finish(child, 0, "tester\n"));
+        return child;
+      },
+      undefined,
+      {
+        decide: (_prompt, count, edit) =>
+          count === 1 ? edit("/usr/bin/whoami") : { kind: "allow" },
+      },
+    );
+    const reply = await run.invokeTool("edit");
+    assert.equal(reply.status, "ok");
+    assert.ok("action" in reply && reply.action?.edited);
+    assert.deepEqual(run.attempts, ["/usr/bin/whoami"]);
+    assert.equal(run.prompts.length, 2);
+    assert.notEqual(run.prompts[0]?.id, run.prompts[1]?.id);
+    assert.equal((await run.audit.entries({}))[0]?.text, "/usr/bin/whoami");
+  },
+);
 
-await test("denial starts nothing", async (t) => {
+await substitutedTest("denial starts nothing", async (t) => {
   const run = await fixture(t, () => assert.fail("Unexpected launch"), undefined, {
     decide: () => ({ kind: "deny" }),
   });
@@ -175,24 +192,27 @@ await test("denial starts nothing", async (t) => {
   assert.deepEqual(await run.audit.entries({}), []);
 });
 
-await test("a new call of the same script warns again and runs only if allowed", async (t) => {
-  const run = await fixture(
-    t,
-    () => {
-      const child = channel();
-      queueMicrotask(() => finish(child, 0));
-      return child;
-    },
-    "/home/tester/fixtures/repeat.sh",
-    { decide: (_prompt, count) => (count === 1 ? { kind: "allow" } : { kind: "deny" }) },
-  );
-  assert.equal((await run.invokeTool("first")).status, "ok");
-  assert.deepEqual(await run.invokeTool("second"), { status: "denied" });
-  assert.equal(run.prompts.filter(({ warning }) => warning).length, 2);
-  assert.deepEqual(run.attempts, ["/home/tester/fixtures/repeat.sh"]);
-});
+await substitutedTest(
+  "a new call of the same script warns again and runs only if allowed",
+  async (t) => {
+    const run = await fixture(
+      t,
+      () => {
+        const child = channel();
+        queueMicrotask(() => finish(child, 0));
+        return child;
+      },
+      "/home/tester/fixtures/repeat.sh",
+      { decide: (_prompt, count) => (count === 1 ? { kind: "allow" } : { kind: "deny" }) },
+    );
+    assert.equal((await run.invokeTool("first")).status, "ok");
+    assert.deepEqual(await run.invokeTool("second"), { status: "denied" });
+    assert.equal(run.prompts.filter(({ warning }) => warning).length, 2);
+    assert.deepEqual(run.attempts, ["/home/tester/fixtures/repeat.sh"]);
+  },
+);
 
-await test("a started program can return an OS permission error", async (t) => {
+await substitutedTest("a started program can return an OS permission error", async (t) => {
   let path: string;
   const command = "/home/tester/fixtures/append-wait.sh denied root-only";
   const run = await fixture(
@@ -230,55 +250,64 @@ await test("a started program can return an OS permission error", async (t) => {
   assert.equal(await readFile(path, "utf8"), "protected\n");
 });
 
-await test("approval leaves unclassified command input and both streams private", async (t) => {
-  const secret = "SYNTHETIC_SECRET";
-  const command = `/usr/bin/printf '${secret}'`;
-  const stdin = `${secret}:stdin\n`;
-  const received = Promise.withResolvers<string>();
-  const run = await fixture(
-    t,
-    (_file, _args, options) => {
-      assert.deepEqual(options.stdio, ["pipe", "pipe", "pipe"]);
-      const child = Object.assign(channel(), { stdin: new PassThrough() });
-      let input = "";
-      child.stdin.setEncoding("utf8").on("data", (chunk: string) => {
-        input += chunk;
-      });
-      child.stdin.on("end", () => {
-        received.resolve(input);
-        finish(child, 0, `${secret}:stdout\n`, `${secret}:stderr\n`);
-      });
-      return child;
-    },
-    command,
-  );
-  const reply = await run.invokeTool("private", command, stdin);
-  assert.deepEqual(reply, { status: "ok" });
-  assert.deepEqual(run.attempts, [command]);
-  assert.equal(run.prompts[0]?.delivery, "private");
-  assert.equal(await received.promise, stdin);
-  const [entry] = await run.audit.entries({});
-  assert.ok(entry);
-  for (const field of ["text", "stdin", "stdout", "stderr"]) {
-    assert.ok(!Object.hasOwn(entry, field), field);
-  }
-  const journal = (await readdir(run.directory, { recursive: true })).filter((name) =>
-    name.endsWith(".jsonl"),
-  );
-  assert.ok(journal.length > 0);
-  for (const name of journal) {
-    assert.ok(!(await readFile(join(run.directory, name), "utf8")).includes(secret));
-  }
-});
+await substitutedTest(
+  "approval leaves unclassified command input and both streams private",
+  async (t) => {
+    const secret = "SYNTHETIC_SECRET";
+    const command = `/usr/bin/printf '${secret}'`;
+    const stdin = `${secret}:stdin\n`;
+    const received = Promise.withResolvers<string>();
+    const run = await fixture(
+      t,
+      (_file, _args, options) => {
+        assert.deepEqual(options.stdio, ["pipe", "pipe", "pipe"]);
+        const child = Object.assign(channel(), { stdin: new PassThrough() });
+        let input = "";
+        child.stdin.setEncoding("utf8").on("data", (chunk: string) => {
+          input += chunk;
+        });
+        child.stdin.on("end", () => {
+          received.resolve(input);
+          finish(child, 0, `${secret}:stdout\n`, `${secret}:stderr\n`);
+        });
+        return child;
+      },
+      command,
+    );
+    const reply = await run.invokeTool("private", command, stdin);
+    assert.deepEqual(reply, { status: "ok" });
+    assert.deepEqual(run.attempts, [command]);
+    assert.equal(run.prompts[0]?.delivery, "private");
+    assert.equal(await received.promise, stdin);
+    const [entry] = await run.audit.entries({});
+    assert.ok(entry);
+    for (const field of ["text", "stdin", "stdout", "stderr"]) {
+      assert.ok(!Object.hasOwn(entry, field), field);
+    }
+    const journal = (await readdir(run.directory, { recursive: true })).filter((name) =>
+      name.endsWith(".jsonl"),
+    );
+    assert.ok(journal.length > 0);
+    for (const name of journal) {
+      assert.ok(!(await readFile(join(run.directory, name), "utf8")).includes(secret));
+    }
+  },
+);
 
-await test("an absent local executable yields zero launches and zero audit entries", async (t) => {
-  const run = await fixture(t, (_file, args, options) =>
-    spawn(join("/tmp", "missing-server-debugger-executable", "ssh"), [...args], options),
-  );
-  assert.deepEqual(await run.invokeTool("missing-binary"), { status: "notSent", reason: "SPAWN" });
-  assert.deepEqual(run.attempts, []);
-  assert.deepEqual(await run.audit.entries({}), []);
-});
+await substitutedTest(
+  "an absent local executable yields zero launches and zero audit entries",
+  async (t) => {
+    const run = await fixture(t, (_file, args, options) =>
+      spawn(join("/tmp", "missing-server-debugger-executable", "ssh"), [...args], options),
+    );
+    assert.deepEqual(await run.invokeTool("missing-binary"), {
+      status: "notSent",
+      reason: "SPAWN",
+    });
+    assert.deepEqual(run.attempts, []);
+    assert.deepEqual(await run.audit.entries({}), []);
+  },
+);
 
 if (live) {
   await test("ssh-exec fixture through the enrolled route", { timeout: 45_000 }, async (t) => {

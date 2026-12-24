@@ -1,3 +1,5 @@
+import { budgets, coverage } from "./check-selection.mjs";
+import { integrationCases } from "../tests/fixtures/verify-integration.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -32,7 +34,7 @@ export function createRun({
   verificationId,
   registerCleanup = () => () => {},
 }) {
-  return async (selection, { onReady } = {}) => {
+  return async (selection, { onReady, expectedCases } = {}) => {
     const report = reportFor(selection);
     let scope;
     let release;
@@ -52,7 +54,7 @@ export function createRun({
       signal?.throwIfAborted();
       const directory = mkdtempSync("/tmp/server-debugger-run-");
       scope = { runId: report.runId, directory, composeFile: join(directory, "compose.json") };
-      if (verificationId) {
+      if (verificationId || expectedCases) {
         scope.testCases = [];
         report.verificationId = verificationId;
         report.testCases = scope.testCases;
@@ -95,6 +97,20 @@ export function createRun({
       signal?.throwIfAborted();
       if (!Array.isArray(completed) || completed.length !== 1 || completed[0] !== selection[0]) {
         throw Object.assign(new Error("Selected test did not complete"), { code: "TEST" });
+      }
+      if (expectedCases) {
+        const observed = scope.testCases.map((entry) => ({
+          id: JSON.stringify(entry),
+          status: "pass",
+        }));
+        const result = coverage(
+          expectedCases.map((entry) => JSON.stringify(entry)),
+          observed,
+        );
+        if (!result.valid) {
+          report.missingCases = result.missing;
+          throw Object.assign(new Error("Selected test cases did not complete"), { code: "TEST" });
+        }
       }
       report.stage = "compare";
       const marker = await controller.compare(scope, selection);
@@ -150,19 +166,36 @@ export function createRun({
   };
 }
 
-export async function runCli(args, { scenarios: names, run }) {
-  const selected = args.length ? args : names;
-  if (!selected.length || selected.some((name) => !names.includes(name))) {
+export async function runCli(
+  args,
+  { scenarios: names, run, announce = console.error, write = console.log },
+) {
+  const full = args[0] === "--full";
+  const selected = full ? args.slice(1) : args;
+  if (
+    !selected.length ||
+    new Set(selected).size !== selected.length ||
+    selected.some((name) => !names.includes(name) || !Object.hasOwn(integrationCases, name)) ||
+    (full && selected.length !== names.length)
+  ) {
     const report = reportFor(selected);
     report.error = "SERVICES";
-    console.log(JSON.stringify(report));
+    write(JSON.stringify(report));
     return report.exitCode;
   }
 
+  announce(
+    JSON.stringify({
+      mode: full ? "full" : "integration",
+      budgetSeconds: full ? budgets.full : budgets.integration,
+      selected: selected.map((name) => ({ scenario: name, cases: integrationCases[name] })),
+      skipped: names.filter((name) => !selected.includes(name)),
+    }),
+  );
   let exitCode = 0;
   for (const name of selected) {
-    const report = await run([name]);
-    console.log(JSON.stringify(report));
+    const report = await run([name], { expectedCases: integrationCases[name] });
+    write(JSON.stringify(report));
     exitCode = Math.max(exitCode, report.exitCode);
   }
   return exitCode;
@@ -208,7 +241,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   process.exitCode = await withInterrupts((signal) =>
     runCli(process.argv.slice(2), {
       scenarios: Object.keys(scenarios),
-      run: (selection) => runWithSignal(selection, signal),
+      run: (selection, options) => runWithSignal(selection, signal, options),
     }),
   );
 }

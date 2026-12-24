@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createRun, run as runIntegration, runCli } from "../../scripts/integration.mjs";
+import { integrationCases } from "../fixtures/verify-integration.mjs";
 import { createRuntime } from "../environment/runtime.mjs";
 
 const localEngine = { endpoint: "unix:///project/docker.sock", id: "test-engine" };
@@ -231,17 +232,57 @@ await test("fail closed and preserve both failures", { timeout: 5000 }, async (t
     assert.equal((await run(selection)).exitCode, 1, JSON.stringify(options));
     assert.deepEqual(calls.mutations, ["create", "cleanup"]);
   }
+});
 
-  const defaultRuns = [];
+await test("integration CLI checks selection and reports missing cases", async (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "server-debugger-selection-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const directory of ["src", "scripts", "tests"]) mkdirSync(join(root, directory));
+  const calls = [];
+  const output = [];
   const cli = {
-    scenarios: ["one", "two"],
-    async run(selected) {
-      defaultRuns.push([...selected]);
-      return { exitCode: 0 };
+    scenarios: ["environment", "ready-one", "ready-two"],
+    announce: (value) => output.push(JSON.parse(value)),
+    write: (value) => output.push(JSON.parse(value)),
+    run(selection, options) {
+      calls.push(selection);
+      const { run } = fakeRun(root, {
+        testFailure(scope) {
+          if (selection[0] === "ready-one") scope.testCases.push(...integrationCases["ready-one"]);
+          return selection;
+        },
+      });
+      return run(selection, options);
     },
   };
-  assert.equal(await runCli([], cli), 0);
-  assert.deepEqual(defaultRuns, [["one"], ["two"]]);
+  for (const args of [
+    [],
+    ["environment", "db-mysql"],
+    ["ready-one", "ready-one"],
+    ["--full", "ready-one"],
+  ]) {
+    assert.equal(await runCli(args, cli), 1);
+    assert.equal(output.pop().error, "SERVICES");
+  }
+  assert.deepEqual(calls, []);
+
+  assert.equal(await runCli(["ready-one"], cli), 0);
+  assert.equal(await runCli(["environment"], cli), 1);
+  assert.deepEqual(calls, [["ready-one"], ["environment"]]);
+  const [plan, success, , failure] = output;
+  assert.equal(plan.mode, "integration");
+  assert.equal(plan.budgetSeconds, 60);
+  assert.deepEqual(plan.selected, [
+    { scenario: "ready-one", cases: integrationCases["ready-one"] },
+  ]);
+  assert.deepEqual(plan.skipped, ["environment", "ready-two"]);
+  assert.deepEqual(success.completed, ["ready-one"]);
+  assert.equal(failure.error, "TEST");
+  assert.deepEqual(failure.cleanup, { error: null, remaining: [] });
+  assert.deepEqual(
+    failure.missingCases,
+    integrationCases.environment.map((entry) => JSON.stringify(entry)),
+  );
 });
 
 await test("reject a resolver image that differs from the prepared ID", async (t) => {

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: prepare prepare-desktop prepare-integration check check-desktop check-topology check-images
+.PHONY: prepare prepare-desktop prepare-integration check check-topology check-images
 
 RUNNER_UID := $(shell id -u)
 RUNNER_GID := $(shell id -g)
@@ -124,17 +124,13 @@ check-images:
 		echo 'Integration image IDs, lockfile or pin manifest changed. Run make prepare-integration.' >&2; exit 1; \
 	fi
 
-check-desktop: export CHECK_COMMAND = pnpm build && pnpm test:e2e --project=desktop
-check-desktop:
-	$(MAKE) check RUNNER_IMAGE=$(DESKTOP_IMAGE) CHECK_DESKTOP=1
-
 # Xvfb signals readiness to xvfb-run, which must run below PID 1.
 check:
 	@set -eu; $(docker_home); $(input_controller); \
 	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" package.json pnpm-lock.yaml playwright.config.ts tests/e2e/artifact.spec.ts tests/e2e/desktop-fixture.ts; mkdir "$$cli_home/workspace/node_modules",stage "$$cli_home/workspace"); \
 	$(if $(CHECK_ARTIFACT),,$(if $(filter 1,$(CHECK_DESKTOP)),stage "$$cli_home/workspace" mockups/index.html mockups/chat.html mockups/audit.js;)) \
-	$(if $(filter 1,$(CHECK_DOCS)),git ls-files -z --cached --others --exclude-standard -- README.md AGENTS.md ':(glob)docs/**/*.md' ':(glob).agents/**/*.md' | xargs -0 -r env -u NODE_OPTIONS -u NODE_PATH node scripts/prepare-inputs.mjs "$$cli_home/workspace"; stage "$$cli_home/workspace" Makefile mockups/index.html mockups/chat.html mockups/audit.js tests/environment/sshd_config;) \
-	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" scripts/test-e2e.mjs scripts/verify.mjs scripts/build-outputs.mjs;) \
+	$(if $(filter 1,$(CHECK_DOCS)),git ls-files -z --cached --others --exclude-standard -- README.md AGENTS.md problems.md ':(glob)docs/**/*.md' ':(glob).agents/**/*.md' | xargs -0 -r env -u NODE_OPTIONS -u NODE_PATH node scripts/prepare-inputs.mjs "$$cli_home/workspace"; stage "$$cli_home/workspace" Makefile mockups/index.html mockups/chat.html mockups/audit.js tests/environment/sshd_config;) \
+	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" scripts/test-e2e.mjs scripts/verify.mjs scripts/check-selection.mjs scripts/build-outputs.mjs;) \
 	$(docker_cli) $(offline_run) --user $(RUNNER_UID):$(RUNNER_GID) $(if $(filter 1,$(CHECK_DESKTOP)),--init) $(store_mount) --env CHECK_COMMAND \
 		$(if $(CHECK_VERIFY_ID),--label "server-debugger.verify=$(CHECK_VERIFY_ID)") \
 		--mount "type=bind,source=$$cli_home/workspace,target=/workspace,readonly,bind-recursive=disabled" \

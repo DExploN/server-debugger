@@ -4,7 +4,7 @@ export default async function* report(events) {
     if ((type !== "test:pass" && type !== "test:fail") || data.details?.type === "suite") continue;
     cases.push({
       id: JSON.stringify([data.file?.replace(/^\/workspace\//, ""), data.name]),
-      status: type === "test:pass" && !data.skip && !data.todo ? "pass" : "fail",
+      status: data.skip ? "skip" : type === "test:pass" && !data.todo ? "pass" : "fail",
     });
   }
   yield JSON.stringify(cases);

@@ -1,6 +1,14 @@
 import { spawnSync } from "node:child_process";
 
-const args = process.argv.slice(2);
+import { playwrightArgs } from "./check-selection.mjs";
+
+let args;
+try {
+  args = playwrightArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
 const artifact = args.some(
   (arg, index) =>
     arg === "--project=artifact" ||

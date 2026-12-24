@@ -31,13 +31,13 @@ make check
 make prepare-integration
 make check-images check-topology
 make check CHECK_COMMAND="node --test tests/contracts/control.test.mjs"
-node scripts/integration.mjs environment
+pnpm verify integration environment
 node scripts/lifecycle.mjs
-node scripts/integration.mjs ready-one ready-two
+pnpm verify integration ready-one ready-two
 node scripts/ssh-parallel.mjs
 ```
 
-Команда `pnpm test:integration environment` запускает тот же контроллер, что и `node scripts/integration.mjs environment`. Без имён контроллер выполняет все зарегистрированные сценарии по одному. Он сверяет локальный движок и образы с данными в `.run/`. После смены движка, версий или lock-файла повторите подготовку.
+Контроллер требует явных имён сценариев. Он сверяет локальный движок и образы с данными в `.run/`. После смены движка, версий или lock-файла повторите подготовку. Выбор файлов, случаев и режимов описан в [спецификации проверок](docs/specs/tests/README.md#целевые-проверки).
 
 Проверки выполняются внутри проектных контейнеров. Хост управляет [жизненным циклом](docs/specs/tests/environment/run.md) через локальный сокет Docker. Порты не публикуются. Сценарий `environment` проверяет права клиента и монтирования. Контроллер `lifecycle.mjs` дополнительно проверяет параллельные прогоны, смену исходников, ошибку и прерывание. После принудительного завершения без обработки сигнала могут остаться ресурсы отдельного проекта Compose.
 
@@ -47,10 +47,10 @@ node scripts/ssh-parallel.mjs
 
 ```sh
 make prepare-desktop
-make check-desktop
+pnpm verify submit desktop tests/e2e/studio.spec.ts --case "catalog publishes only a verified working copy"
 ```
 
-`make check-desktop` собирает приложение и запускает Playwright в изолированном контейнере. В подготовленной среде после `pnpm build` можно выбрать один файл командой `pnpm test:e2e tests/e2e/window.spec.ts`. Команда перед тестами собирает `tests/fixtures/desktop-main.ts` в `dist/main/desktop-main.cjs` рядом с продуктовым входом.
+Режим `submit desktop` собирает приложение и запускает выбранный случай Playwright в изолированном контейнере. Перед тестом он собирает `tests/fixtures/desktop-main.ts` в `dist/main/desktop-main.cjs` рядом с продуктовым входом.
 
 Для ручного запуска из корня проекта нужна подготовленная среда с Electron, графическим дисплеем и рабочей песочницей Electron.
 
@@ -62,10 +62,10 @@ SD_PROFILE="$(mktemp -d)" pnpm start:isolated
 
 ## Переносимая сборка Ubuntu x86-64
 
-Подготовьте `make prepare-desktop` и `make prepare-integration`. Для проверок Codex требуются [образы probe и qemu-t30](docs/specs/application/codex.md#воспроизведение-проверки-в-docker). Запустите из корня проекта команду `pnpm verify` с хоста под Node.js 24.24.0 и pnpm 10.24.0. Она управляет проверками через локальный Docker, создаёт приватную область вывода и удаляет её по завершении. Для сохранения сборки передайте новый абсолютный путь внутри принадлежащего вам каталога с режимом `0700`.
+Подготовьте `make prepare-desktop` и `make prepare-integration`. Для проверок Codex требуются [образы probe и qemu-t30](docs/specs/application/codex.md#воспроизведение-проверки-в-docker). Запустите из корня проекта команду `pnpm verify full` с хоста под Node.js 24.24.0 и pnpm 10.24.0. Она управляет проверками через локальный Docker, создаёт приватную область вывода и удаляет её по завершении. Для сохранения сборки передайте новый абсолютный путь внутри принадлежащего вам каталога с режимом `0700`.
 
 ```sh
-pnpm verify /absolute/private/directory/server-debugger
+pnpm verify full /absolute/private/directory/server-debugger
 ```
 
 В подготовленном графическом контейнере `pnpm package:dir` собирает папку `$SD_OUT/package` после `pnpm build` в том же приватном `SD_OUT`. В папку входят Electron, приложение, Node.js для исполнителя и компилятор плагинов. Изолированный тест запуска использует Debian bookworm x86-64. Пакет рассчитан на Ubuntu x86-64 с системными библиотеками Electron.

@@ -17,6 +17,14 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { checkBuild } from "./build-outputs.mjs";
+import {
+  coverage,
+  escapePattern,
+  playwrightArgs,
+  playwrightGrep,
+  routeSelection,
+  selectCases,
+} from "./check-selection.mjs";
 
 const suites = [
   "install",
@@ -142,18 +150,6 @@ export async function verify({ runId, expected, run, cleanup }) {
   return report;
 }
 
-function coverage(expected, cases) {
-  const passed = new Set(cases.filter(({ status }) => status === "pass").map(({ id }) => id));
-  const missing = expected.filter((id) => !passed.has(id));
-  const valid =
-    expected.length > 0 &&
-    !missing.length &&
-    cases.length === expected.length &&
-    passed.size === expected.length &&
-    new Set(expected).size === expected.length;
-  return { valid, missing };
-}
-
 function command(program, args, { env = process.env, capture = false } = {}) {
   const result = spawnSync(program, args, {
     env,
@@ -237,73 +233,123 @@ export function playwrightCases(suites = [], parents = []) {
   });
 }
 
-function runContainer(step) {
+function runContainer(step, target) {
   const { SD_OUT: output, SD_VERIFY_RUN: runId } = process.env;
-  if (!runId || !output || !existsSync("/.dockerenv")) throw new Error("Expected verify runner");
+  if ((!runId && !target) || !output || !existsSync("/.dockerenv"))
+    throw new Error("Expected verify runner");
   const run = (...args) => command("pnpm", args);
   let report;
+  function planCases(available, nameOf) {
+    if (!target) return available;
+    const { selected, skipped } = selectCases(available, target.names, nameOf);
+    console.log(JSON.stringify({ step, selected, skipped }));
+    return selected;
+  }
+  const pattern = target?.names.map(escapePattern).join("|");
   if (["unit", "ui", "codex-isolation"].includes(step)) {
-    const listed = collect("pnpm", [
-      "exec",
-      "vitest",
-      "list",
-      "--project",
-      step,
-      "--no-staticParse",
-      "--json",
-    ]);
-    const files = globSync(
-      step === "ui"
-        ? "tests/ui/**/*.test.tsx"
-        : step === "codex-isolation"
-          ? "tests/contracts/codex-isolation.test.ts"
-          : ["tests/unit/**/*.test.ts", "tests/contracts/**/*.test.ts"],
-    ).filter((file) => step !== "unit" || file !== "tests/contracts/codex-isolation.test.ts");
+    const list = (...options) =>
+      collect("pnpm", [
+        "exec",
+        "vitest",
+        "list",
+        "--project",
+        step,
+        "--no-staticParse",
+        ...(target?.files ?? []),
+        ...options,
+        // A value after --json is interpreted as an output path.
+        "--json",
+      ]).map((test) => id(step, relativeFile(test.file), test.name));
+    const listed = list();
+    const files =
+      target?.files ??
+      globSync(
+        step === "ui"
+          ? "tests/ui/**/*.test.tsx"
+          : step === "codex-isolation"
+            ? "tests/contracts/codex-isolation.test.ts"
+            : ["tests/unit/**/*.test.ts", "tests/contracts/**/*.test.ts"],
+      ).filter((file) => step !== "unit" || file !== "tests/contracts/codex-isolation.test.ts");
     checkFiles(
       files,
-      listed.map((test) => relativeFile(test.file)),
+      listed.map((entry) => JSON.parse(entry)[1]),
     );
-    const expected = listed.map((test) => id(step, relativeFile(test.file), test.name));
+    const expected = planCases(listed, (entry) => JSON.parse(entry)[2]);
+    const filter = pattern ? ["--testNamePattern", `^(?:${pattern.replaceAll(" > ", " ")})$`] : [];
+    if (filter.length) {
+      const filtered = list(...filter).map((id) => ({ id, status: "pass" }));
+      if (!coverage(expected, filtered).valid)
+        throw new Error("Vitest filter differs from the selected cases");
+    }
     const file = join(output, `${step}-vitest.json`);
-    const args =
-      step === "codex-isolation" ? ["exec", "vitest", "run", "--project", step] : [`test:${step}`];
+    const args = ["exec", "vitest", "run", "--project", step];
     const { exitCode } = run(
       ...args,
+      ...(target?.files ?? []),
+      ...filter,
       ...(step === "unit" ? ["--maxWorkers=1"] : []),
       "--reporter=json",
       `--outputFile=${file}`,
     );
     const results = JSON.parse(readFileSync(file, "utf8")).testResults;
     const cases = results.flatMap((suite) =>
-      suite.assertionResults.map((test) => ({
-        id: id(step, relativeFile(suite.name), [...test.ancestorTitles, test.title].join(" > ")),
-        status: test.status === "passed" ? "pass" : "fail",
-      })),
+      suite.assertionResults
+        .filter(
+          (test) =>
+            !pattern ||
+            !["pending", "skipped"].includes(test.status) ||
+            expected.includes(
+              id(step, relativeFile(suite.name), [...test.ancestorTitles, test.title].join(" > ")),
+            ),
+        )
+        .map((test) => ({
+          id: id(step, relativeFile(suite.name), [...test.ancestorTitles, test.title].join(" > ")),
+          status: test.status === "passed" ? "pass" : "fail",
+        })),
     );
     report = { exitCode, expected, cases };
   } else if (step === "desktop" || step === "artifact") {
-    const selection = step === "desktop" ? "--project=desktop" : "tests/e2e/artifact.spec.ts";
-    const list = collect("pnpm", [
-      "exec",
-      "playwright",
-      "test",
-      selection,
-      "--list",
-      "--reporter=json",
-    ]);
-    const expected = playwrightCases(list.suites).map((test) => test.id);
-    const files = globSync("tests/e2e/**/*.spec.ts")
+    const baseArgs = target?.files ?? [
+      "--full-suite",
+      step === "desktop" ? "--project=desktop" : "tests/e2e/artifact.spec.ts",
+    ];
+    const list = (...options) =>
+      collect("pnpm", [
+        "exec",
+        "playwright",
+        "test",
+        ...playwrightArgs([...baseArgs, ...options]),
+        "--list",
+        "--reporter=json",
+      ]);
+    const available = playwrightCases(list().suites).map((test) => test.id);
+    const expected = planCases(available, (entry) => JSON.parse(entry).at(-1));
+    const files = (target?.files ?? globSync("tests/e2e/**/*.spec.ts"))
       .map((file) => file.slice("tests/e2e/".length))
       .filter((file) => (file === "artifact.spec.ts") === (step === "artifact"));
     checkFiles(
       files,
-      expected.map((test) => JSON.parse(test)[1]),
+      available.map((test) => JSON.parse(test)[1]),
     );
+    const filter = pattern ? ["--grep", playwrightGrep(expected)] : [];
+    if (filter.length) {
+      const listed = playwrightCases(list(...filter).suites).map(({ id }) => ({
+        id,
+        status: "pass",
+      }));
+      if (!coverage(expected, listed).valid)
+        throw new Error("Playwright filter differs from the selected cases");
+    }
     const file = join(output, `${step}-playwright.json`);
-    const result = command("pnpm", ["test:e2e", selection, "--reporter=json"], {
-      capture: true,
-      env: { ...process.env, PLAYWRIGHT_JSON_OUTPUT_FILE: file },
-    });
+    if (target && run("build").exitCode !== 0) return 1;
+    const result = command(
+      "pnpm",
+      ["exec", "node", "scripts/test-e2e.mjs", ...baseArgs, ...filter, "--reporter=json"],
+      {
+        capture: true,
+        env: { ...process.env, PLAYWRIGHT_JSON_OUTPUT_FILE: file },
+      },
+    );
     const results = JSON.parse(readFileSync(file, "utf8"));
     const cases = playwrightCases(results.suites);
     if (step === "artifact" && result.exitCode === 0) {
@@ -325,18 +371,31 @@ function runContainer(step) {
     }
     report = { exitCode: result.exitCode, expected, cases };
   } else if (step === "contracts") {
-    const files = nodeContracts();
-    const expected = JSON.parse(readFileSync("tests/fixtures/verify-contracts.json", "utf8"));
+    const files = target?.files ?? nodeContracts();
+    const registry = JSON.parse(readFileSync("tests/fixtures/verify-contracts.json", "utf8"));
+    const available = target
+      ? registry.filter((entry) => files.includes(JSON.parse(entry)[0]))
+      : registry;
+    const expected = planCases(available, (entry) => JSON.parse(entry)[1]);
     checkFiles(
       files,
-      expected.map((test) => JSON.parse(test)[0]),
+      available.map((test) => JSON.parse(test)[0]),
     );
+    if (target && files.includes("tests/contracts/outputs.test.mjs") && run("build").exitCode !== 0)
+      return 1;
     const result = command(
       process.execPath,
-      ["--test", "--test-reporter=./tests/fixtures/verify-reporter.mjs", ...files],
+      [
+        "--test",
+        ...(pattern ? [`--test-name-pattern=^(?:${pattern})$`] : []),
+        "--test-reporter=./tests/fixtures/verify-reporter.mjs",
+        ...files,
+      ],
       { capture: true },
     );
-    const cases = JSON.parse(result.stdout);
+    const cases = JSON.parse(result.stdout).filter(
+      (test) => !pattern || test.status !== "skip" || expected.includes(test.id),
+    );
     report = { exitCode: result.exitCode, expected, cases };
   } else if (step === "docs") {
     report = command(process.execPath, ["--test", "tests/contracts/docs.test.mjs"]);
@@ -362,9 +421,16 @@ function runContainer(step) {
           distinct: new Set(report.expected).size,
           observed: report.cases.length,
           missing,
+          ...(target && {
+            unexpected: report.cases.filter(({ id }) => !report.expected.includes(id)),
+          }),
         }),
       );
     }
+  }
+  if (target) {
+    console.log(JSON.stringify({ step, exitCode: report.exitCode, cases: report.cases }));
+    return report.exitCode;
   }
   writeFileSync(join(output, `${step}.json`), JSON.stringify({ ...report, runId, step }), {
     flag: "wx",
@@ -372,7 +438,7 @@ function runContainer(step) {
   return report.exitCode;
 }
 
-async function runHost() {
+async function runHost(destination) {
   const { integrationCases } = await import("../tests/fixtures/verify-integration.mjs");
   const { readWorkspaceInput, workspaceMounts } = await import("../tests/environment/inputs.mjs");
   const { cleanupRun } = await import("../tests/environment/cleanup.mjs");
@@ -398,7 +464,6 @@ async function runHost() {
       ...integrationCases[scenario].map((test) => id(scenario, ...test)),
     ]),
   };
-  const destination = process.argv[2];
   if (destination && (!destination.startsWith("/") || existsSync(destination)))
     throw new Error("Pass a new absolute package destination");
   if (destination) {
@@ -435,6 +500,7 @@ async function runHost() {
           "--",
           "README.md",
           "AGENTS.md",
+          "problems.md",
           ":(glob)docs/**/*.md",
           ":(glob).agents/**/*.md",
           "mockups",
@@ -486,13 +552,14 @@ async function runHost() {
           };
         }
         if (step === "integration") {
-          const args = process.env.npm_execpath
-            ? [process.env.npm_execpath, "--silent", "test:integration"]
-            : ["scripts/integration.mjs"];
-          const result = await invoke(process.execPath, args, {
-            env: { ...env, SD_VERIFY_RUN: runId },
-            capture: true,
-          });
+          const result = await invoke(
+            process.execPath,
+            ["scripts/integration.mjs", "--full", ...mandatoryIntegration],
+            {
+              env: { ...env, SD_VERIFY_RUN: runId },
+              capture: true,
+            },
+          );
           const seen = new Set();
           const cases = result.stdout
             .trim()
@@ -642,7 +709,45 @@ async function runHost() {
   }
 }
 
+function runTargetHost(target) {
+  const { suite, files } = target;
+  const imageSuffix = `${process.getuid()}-${process.getgid()}`;
+  const image =
+    suite === "codex-isolation"
+      ? "server-debugger-codex:qemu-t30"
+      : `server-debugger-${suite === "desktop" ? "desktop" : suite === "contracts" ? "topology" : "runner"}:${imageSuffix}`;
+  // Keep file names and case titles out of the Make and shell command syntax.
+  const payload = Buffer.from(JSON.stringify(target)).toString("base64");
+  return command("make", [
+    "check",
+    `RUNNER_IMAGE=${image}`,
+    `CHECK_COMMAND=node scripts/verify.mjs --target ${payload}`,
+    ...(suite === "desktop" ? ["CHECK_DESKTOP=1"] : []),
+    ...(files.includes("tests/contracts/docs.test.mjs") ? ["CHECK_DOCS=1"] : []),
+  ]).exitCode;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode =
-    process.argv[2] === "--container" ? runContainer(process.argv[3]) : await runHost();
+  try {
+    const args = process.argv.slice(2);
+    if (args[0] === "--container") process.exitCode = runContainer(args[1]);
+    else if (args[0] === "--target") {
+      const target = JSON.parse(Buffer.from(args[1], "base64").toString("utf8"));
+      process.exitCode = runContainer(target.suite, target);
+    } else {
+      const { scenarios } = await import("../tests/environment/scenarios.mjs");
+      process.exitCode = await routeSelection(args, {
+        suites,
+        scenarios: Object.keys(scenarios),
+        announce: (plan) => console.error(JSON.stringify(plan)),
+        full: runHost,
+        integration: (names) =>
+          command(process.execPath, ["scripts/integration.mjs", ...names]).exitCode,
+        target: runTargetHost,
+      });
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
