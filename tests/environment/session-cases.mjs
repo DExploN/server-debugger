@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { setTimeout as delay } from "node:timers/promises";
+import { waitReady } from "./readiness.mjs";
 import { randomUUID } from "node:crypto";
 import { observeSessionWrites } from "./observe.mjs";
 import { seed } from "./seed.mjs";
@@ -60,17 +60,18 @@ export async function runSessionCases(run, scenario, test) {
     );
   }
 
-  const running = test([`SD_SESSION_MARKER=${marker}`], [`${marker}-private-stderr`]);
-  const exited = running.then(() => {
-    throw new Error("Missing session checkpoint");
-  });
+  const completion = new AbortController();
+  const signal = AbortSignal.any([run.signal, completion.signal].filter(Boolean));
+  const running = test([`SD_SESSION_MARKER=${marker}`], [`${marker}-private-stderr`]).finally(() =>
+    completion.abort(),
+  );
   const observed = (async () => {
     const phase = async (name, check) => {
-      await Promise.race([sessionBarrier(run, scenario, name, check), exited]);
+      await sessionBarrier(run, scenario, name, check, signal);
     };
     await phase("after-edit", () => verify(["edit"]));
     await phase("await-start", async () => {
-      await waitFor(run, "server-1", "fifo", `${path}/${marker}-live.wait`, 8000);
+      await waitFor(run, "server-1", "fifo", `${path}/${marker}-live.wait`, 8000, signal);
       await verify(["edit", "live"]);
     });
     await phase("after-start", async () => {
@@ -116,13 +117,12 @@ async function reopen(run, test) {
   const initial = await Promise.all(stages.map((service) => run.observe(service, "read", config)));
   const entries = await run.exec("server-1", ["grep", " 502 ", "/var/log/nginx/access.log"]);
   await writeFile(run, "test-runner", "/output/reopen-502", entries);
-  const running = test([]);
-  const exited = running.then(() => {
-    throw new Error("Missing reopen checkpoint");
-  });
+  const completion = new AbortController();
+  const signal = AbortSignal.any([run.signal, completion.signal].filter(Boolean));
+  const running = test([]).finally(() => completion.abort());
   const observed = (async () => {
     const phase = async (name, check) => {
-      await Promise.race([sessionBarrier(run, "reopen", name, check), exited]);
+      await sessionBarrier(run, "reopen", name, check, signal);
     };
     const configs = () =>
       Promise.all(stages.map((service) => run.observe(service, "read", config)));
@@ -142,20 +142,21 @@ async function reopen(run, test) {
   for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
-async function sessionBarrier(run, name, phase, observe) {
+async function sessionBarrier(run, name, phase, observe, signal) {
   const marker = `/output/session-${name}-${phase}`;
-  await waitFor(run, "test-runner", "ready", `${marker}.ready`, 12000);
+  await waitFor(run, "test-runner", "ready", `${marker}.ready`, 12000, signal);
   try {
+    signal.throwIfAborted();
     await observe();
   } finally {
     await run.exec("test-runner", ["touch", `${marker}.go`]);
   }
 }
 
-async function waitFor(run, service, op, path, timeout) {
-  const deadline = Date.now() + timeout;
-  while (!(await run.observe(service, op, path))) {
-    assert.ok(Date.now() < deadline, "Missing fixture checkpoint");
-    await delay(50);
-  }
+function waitFor(run, service, op, path, timeout, signal) {
+  return waitReady((stop) => run.observe(service, op, path, stop), {
+    timeout,
+    signal,
+    code: "CHECKPOINT",
+  });
 }

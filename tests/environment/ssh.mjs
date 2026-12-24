@@ -73,14 +73,18 @@ Host ${aliases.join(" ")}
   return { aliases, configPath };
 }
 
-export async function reachable(run, source, host, port) {
-  const output = await run.exec(source, [
-    "/bin/bash",
-    "-ec",
-    'if timeout 2 /bin/bash -c \'exec 3<>"/dev/tcp/$1/$2"\' sh "$1" "$2"; then echo yes; else echo no; fi',
-    "sh",
-    host,
-    String(port),
-  ]);
+export async function reachable(run, source, host, port, signal) {
+  const output = await run.exec(
+    source,
+    [
+      "/bin/bash",
+      "-ec",
+      'if timeout 2 /bin/bash -c \'exec 3<>"/dev/tcp/$1/$2"\' sh "$1" "$2"; then echo yes; else echo no; fi',
+      "sh",
+      host,
+      String(port),
+    ],
+    { signal },
+  );
   return output.trim() === "yes";
 }

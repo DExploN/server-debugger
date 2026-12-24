@@ -130,7 +130,7 @@ check:
 	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" package.json pnpm-lock.yaml playwright.config.ts tests/e2e/artifact.spec.ts tests/e2e/desktop-fixture.ts; mkdir "$$cli_home/workspace/node_modules",stage "$$cli_home/workspace"); \
 	$(if $(CHECK_ARTIFACT),,$(if $(filter 1,$(CHECK_DESKTOP)),stage "$$cli_home/workspace" mockups/index.html mockups/chat.html mockups/audit.js;)) \
 	$(if $(filter 1,$(CHECK_DOCS)),git ls-files -z --cached --others --exclude-standard -- README.md AGENTS.md problems.md ':(glob)docs/**/*.md' ':(glob).agents/**/*.md' | xargs -0 -r env -u NODE_OPTIONS -u NODE_PATH node scripts/prepare-inputs.mjs "$$cli_home/workspace"; stage "$$cli_home/workspace" Makefile mockups/index.html mockups/chat.html mockups/audit.js tests/environment/sshd_config;) \
-	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" scripts/test-e2e.mjs scripts/verify.mjs scripts/check-selection.mjs scripts/build-outputs.mjs;) \
+	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" scripts/test-e2e.mjs scripts/verify.mjs scripts/check-selection.mjs scripts/build-outputs.mjs tests/environment/timing.mjs;) \
 	$(docker_cli) $(offline_run) --user $(RUNNER_UID):$(RUNNER_GID) $(if $(filter 1,$(CHECK_DESKTOP)),--init) $(store_mount) --env CHECK_COMMAND \
 		$(if $(CHECK_VERIFY_ID),--label "server-debugger.verify=$(CHECK_VERIFY_ID)") \
 		--mount "type=bind,source=$$cli_home/workspace,target=/workspace,readonly,bind-recursive=disabled" \

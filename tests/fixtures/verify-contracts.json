@@ -7,6 +7,7 @@
   "[\"tests/contracts/control.test.mjs\",\"integration CLI checks selection and reports missing cases\"]",
   "[\"tests/contracts/control.test.mjs\",\"observer rejects unexpected file types and parents while preserving binary reads\"]",
   "[\"tests/contracts/control.test.mjs\",\"one project covers the registry and restores between ordered scenarios\"]",
+  "[\"tests/contracts/control.test.mjs\",\"readiness accepts a signal, expires and stops on cancellation\"]",
   "[\"tests/contracts/control.test.mjs\",\"reject a resolver image that differs from the prepared ID\"]",
   "[\"tests/contracts/control.test.mjs\",\"shared runtime keeps Docker container identities and reuses observation channels\"]",
   "[\"tests/contracts/docs.test.mjs\",\"documentation links resolve and form a navigable tree\"]",
@@ -29,6 +30,7 @@
   "[\"tests/contracts/topology.test.mjs\",\"workspace mounts reject plugins/nested/.env before returning a list\"]",
   "[\"tests/contracts/topology.test.mjs\",\"workspace mounts reject src/nested/.env before returning a list\"]",
   "[\"tests/contracts/verify.test.mjs\",\"Playwright selects concrete files and complete test titles\"]",
+  "[\"tests/contracts/verify.test.mjs\",\"full report measures phases including overlapping work and cleanup\"]",
   "[\"tests/contracts/verify.test.mjs\",\"no green on missing suite or case\"]",
   "[\"tests/contracts/verify.test.mjs\",\"verification routes only the explicit selection before starting work\"]"
 ]

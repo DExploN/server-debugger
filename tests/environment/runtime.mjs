@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { integrationCases } from "../fixtures/verify-integration.mjs";
 import { runExecCases, runPluginStopCases } from "./break-ssh.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
@@ -13,12 +13,13 @@ import {
   installFixtures,
   pathsProtectedMarker,
 } from "./observe.mjs";
+import { waitReady } from "./readiness.mjs";
 import { openReader } from "./reader.mjs";
 import { runPipelineCases } from "./pipeline.mjs";
 import { runSessionCases } from "./session-cases.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
-import { prepareSsh } from "./ssh.mjs";
+import { prepareSsh, reachable } from "./ssh.mjs";
 import { runSftpCases, sftpMarker } from "./sftp.mjs";
 import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
@@ -96,17 +97,17 @@ export function createRuntime(root, engine, controller, signal) {
     );
   const exec = (scope, service, args, options) =>
     compose(scope, ["exec", "-T", service, ...args], options);
-  const runExec = (scope, service, argv, { input } = {}) => {
+  const runExec = (scope, service, argv, { input, signal: stop = signal } = {}) => {
     expect(Object.hasOwn(scope.config.services, service), "SERVICES");
-    return exec(scope, service, argv, { input, signal });
+    return exec(scope, service, argv, { input, signal: stop });
   };
-  const inspect = async (kind, ids) =>
-    JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
+  const inspect = async (kind, ids, stop = signal) =>
+    JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal: stop }));
 
   const privileged = (scope, service, args, options) =>
     compose(scope, ["exec", "-T", "-u", "0", service, ...args], { signal, ...options });
 
-  async function observe(scope, service, op, path, mode = service) {
+  async function observe(scope, service, op, path, mode = service, stop) {
     expect(Object.hasOwn(scope.config.services, service), "SERVICES");
     scope.readers ??= new Map();
     const key = `${service}:${mode}`;
@@ -116,7 +117,11 @@ export function createRuntime(root, engine, controller, signal) {
         openReader(controller.open, scope.containers.get(service), mode, signal),
       );
     }
-    return (await scope.readers.get(key)).read(op, path);
+    return scope.timing.measure(
+      "observe",
+      async () => (await scope.readers.get(key)).read(op, path, stop),
+      scope.scenario,
+    );
   }
 
   async function closeReaders(scope) {
@@ -139,22 +144,39 @@ export function createRuntime(root, engine, controller, signal) {
       ? protectedMarker
       : [protectedMarker].filter(Boolean);
     const hasMarker = (output) => markers.some((marker) => output.includes(marker));
+    const variant =
+      environment
+        .find((value) =>
+          /^(?:SD_(?:SSH_(?:TRUST|EXEC)|SFTP|PIPELINE)_CASE|SD_PLUGIN_STOP_PHASE)=/.test(value),
+        )
+        ?.split("=")[1] ?? "default";
+    expect(
+      integrationCases[scope.scenario].some((entry) => entry[2] === variant),
+      "TEST",
+    );
     let tap;
     try {
-      tap = await compose(
-        scope,
-        [
-          "exec",
-          "-T",
-          ...environment.flatMap((value) => ["-e", value]),
-          runner,
-          "node",
-          ...nodeOptions,
-          "--test",
-          "--test-reporter=tap",
-          ...files,
-        ],
-        { timeout: 60_000, signal },
+      tap = await scope.timing.measure(
+        "case",
+        () =>
+          compose(
+            scope,
+            [
+              "exec",
+              "-T",
+              ...environment.flatMap((value) => ["-e", value]),
+              runner,
+              "node",
+              ...nodeOptions,
+              "--test",
+              "--test-reporter=tap",
+              ...files,
+            ],
+            { timeout: 60_000, signal },
+          ),
+        scope.scenario,
+        testCase,
+        variant,
       );
     } catch (error) {
       const stdout = typeof error?.stdout === "string" ? error.stdout : "";
@@ -174,34 +196,32 @@ export function createRuntime(root, engine, controller, signal) {
     )
       throw report("tap");
     if (scope.testCases) {
-      const variant =
-        environment
-          .find((value) =>
-            /^(?:SD_(?:SSH_(?:TRUST|EXEC)|SFTP|PIPELINE)_CASE|SD_PLUGIN_STOP_PHASE)=/.test(value),
-          )
-          ?.split("=")[1] ?? "default";
       const names = [...tap.matchAll(/^ok \d+ - (.+)$/gm)].map((match) => match[1]);
       if (files.length !== 1 || names.length !== Number(tests)) throw report("tap");
       scope.testCases.push(...names.map((name) => [files[0], name, variant]));
     }
   }
 
-  async function verifyTopology(scope) {
+  async function verifyTopology(scope, stop = signal) {
     const { config, runId } = scope;
     const services = Object.keys(config.services);
-    const ids = (await compose(scope, ["ps", "--all", "--quiet"], { signal })).trim().split(/\s+/);
+    const ids = (await compose(scope, ["ps", "--all", "--quiet"], { signal: stop }))
+      .trim()
+      .split(/\s+/);
     expect(
       ids.length === services.length && ids.every((id) => /^[a-f0-9]{64}$/.test(id)),
       "SERVICES",
     );
-    const containers = await inspect("container", ids);
+    const containers = await inspect("container", ids, stop);
     const networks = await inspect(
       "network",
       Object.values(config.networks).map(({ name }) => name),
+      stop,
     );
     const volumes = await inspect(
       "volume",
       Object.values(config.volumes).map(({ name }) => name),
+      stop,
     );
     expect(isDeepStrictEqual(containers.map(({ Id }) => Id).sort(), ids.sort()), "SERVICES");
     expect(networks.length === Object.keys(config.networks).length, "NETWORK");
@@ -350,7 +370,7 @@ export function createRuntime(root, engine, controller, signal) {
       return JSON.parse(stdout);
     },
     async create(scope) {
-      expect((await controller.connect(engine.endpoint)) === engine.id, "ENGINE");
+      expect((await controller.connect(engine.endpoint, signal)) === engine.id, "ENGINE");
       signal?.throwIfAborted();
       // Let Compose finish the bounded mutation before issuing down on cancellation.
       await compose(scope, [
@@ -363,38 +383,44 @@ export function createRuntime(root, engine, controller, signal) {
       ]);
     },
     async waitReady(scope) {
-      await verifyTopology(scope);
-      scope.baseline = new Map();
-      const deadline = Date.now() + timeout;
-      for (const service of Object.keys(scope.config.services)) {
-        for (;;) {
-          signal?.throwIfAborted();
-          const remaining = deadline - Date.now();
-          expect(remaining > 0, "READY");
-          try {
-            const ids = await exec(scope, service, ["sh", "-ec", "id -u; id -g"], {
-              timeout: Math.min(remaining, 2_000),
-              signal,
-            });
-            expect(ids.trim() === `${uid}\n${gid}`, "PRIVILEGED");
-            if (scope.config.services[service].init) {
+      await waitReady(
+        async (stop) => {
+          if (!scope.containers) await verifyTopology(scope, stop);
+          const baseline = await Promise.allSettled(
+            Object.keys(scope.config.services).map(async (service) => {
+              const ids = await exec(scope, service, ["sh", "-ec", "id -u; id -g"], {
+                signal: stop,
+              });
+              expect(ids.trim() === `${uid}\n${gid}`, "PRIVILEGED");
+              if (!scope.config.services[service].init) return [service, ""];
               const process = await exec(
                 scope,
                 service,
                 ["/usr/bin/perl", "-e", fixtureProcesses, String(uid), "baseline"],
-                { timeout: Math.min(remaining, 2_000), signal },
-              );
-              expect(/^\d+:\d+$/.test(process), "READY");
-              scope.baseline.set(service, process);
-            }
-            break;
-          } catch (error) {
-            if (error?.code === "PRIVILEGED") throw error;
-            await delay(100, undefined, { signal });
-          }
-        }
-      }
+                { signal: stop },
+              ).catch((error) => {
+                if (error?.code === 255) return "";
+                throw error;
+              });
+              return [service, process];
+            }),
+          );
+          const failed = baseline.find(({ status }) => status === "rejected");
+          if (failed) throw failed.reason;
+          if (
+            baseline.some(
+              ({ value: [service, process] }) =>
+                scope.config.services[service].init && !/^\d+:\d+$/.test(process),
+            )
+          )
+            return false;
+          scope.baseline = new Map(baseline.map(({ value }) => value));
+          return true;
+        },
+        { timeout, signal, code: "READY" },
+      );
     },
+
     async restore(scope) {
       await closeReaders(scope);
       // PID 1 (and the init container's sleep child) belongs to the shared service.
@@ -435,6 +461,7 @@ export function createRuntime(root, engine, controller, signal) {
       delete scope.probeClient;
     },
     async verifyInitial(scope, [scenario]) {
+      scope.scenario = scenario;
       const { nodes } = scenarios[scenario];
       if (scenario === "ssh-trust") {
         const run = { exec: scope.exec };
@@ -446,8 +473,9 @@ export function createRuntime(root, engine, controller, signal) {
         const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
         const run = {
           nodes,
+          signal,
           exec: scope.exec,
-          observe: (service, op, path) => observe(scope, service, op, path),
+          observe: (service, op, path, stop) => observe(scope, service, op, path, service, stop),
           async publish(path, input) {
             expect(
               /^\/evidence\/(?:ssh-exec|plugin-stop)-[a-f0-9-]{36}\.drop$/.test(path),
@@ -518,6 +546,17 @@ export function createRuntime(root, engine, controller, signal) {
           expect(/^\d+:\d+:\d+\n$/.test(root), "MOUNT");
           scope.pathsRoot = root.trim();
         }
+        await waitReady(
+          async (stop) => {
+            const results = await Promise.allSettled(
+              servers.map((host) => reachable(run, runner, host, 2222, stop)),
+            );
+            const failed = results.find(({ status }) => status === "rejected");
+            if (failed) throw failed.reason;
+            return results.every(({ value }) => value);
+          },
+          { timeout, signal, code: "READY" },
+        );
         for (const alias of aliases) {
           await run.exec(runner, [
             "/usr/bin/ssh",
@@ -543,6 +582,7 @@ export function createRuntime(root, engine, controller, signal) {
     },
     async runTests(scope, selection) {
       const [scenario] = selection;
+      scope.scenario = scenario;
       const { tests: files } = scenarios[scenario];
       if (scenario === "ssh-trust") {
         await runTrustCases({ exec: scope.exec }, (environment) =>
@@ -561,17 +601,23 @@ export function createRuntime(root, engine, controller, signal) {
         );
       } else if (scenario === "plugin-stop") {
         const { run, initialProtected } = scope.ssh;
-        await run.exec(runner, [
-          "pnpm",
-          "exec",
-          "vite",
+        await scope.timing.measure(
           "build",
-          "--mode",
-          "workers",
-          "--configLoader",
-          "runner",
-        ]);
-        await run.exec(runner, ["pnpm", "build:plugin-sandbox"]);
+          async () => {
+            await run.exec(runner, [
+              "pnpm",
+              "exec",
+              "vite",
+              "build",
+              "--mode",
+              "workers",
+              "--configLoader",
+              "runner",
+            ]);
+            await run.exec(runner, ["pnpm", "build:plugin-sandbox"]);
+          },
+          scenario,
+        );
         await runPluginStopCases(run, initialProtected, (environment) =>
           test(scope, scenario, files, environment, ["--experimental-transform-types"]),
         );
@@ -587,13 +633,6 @@ export function createRuntime(root, engine, controller, signal) {
           ),
         );
       } else if (scenario === "sessions" || scenario === "reopen") {
-        const run = {
-          ...scope.ssh.run,
-          exec:
-            scenario === "reopen"
-              ? (service, args, options) => exec(scope, service, args, options)
-              : scope.exec,
-        };
         const sessionTest = (environment, privateMarkers) =>
           test(
             scope,
@@ -603,7 +642,7 @@ export function createRuntime(root, engine, controller, signal) {
             ["--experimental-transform-types"],
             privateMarkers,
           );
-        const evidence = await runSessionCases(run, scenario, sessionTest);
+        const evidence = await runSessionCases(scope.ssh.run, scenario, sessionTest);
         if (evidence) {
           scope.sessionMarker = evidence.marker;
           scope.probeClient = evidence.probe;

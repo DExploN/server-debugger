@@ -8,6 +8,7 @@ import {
   selectCases,
 } from "../../scripts/check-selection.mjs";
 import { playwrightCases, verify } from "../../scripts/verify.mjs";
+import { createTiming } from "../environment/timing.mjs";
 import { fixture } from "../fixtures/verify.mjs";
 
 await test("no green on missing suite or case", async () => {
@@ -143,4 +144,54 @@ await test("Playwright selects concrete files and complete test titles", () => {
   assert.equal(grep.test("desktop studio.spec.ts drafts save @smoke"), true);
   assert.equal(grep.test("desktop studio.spec.ts drafts cannot save"), false);
   assert.equal(grep.test("desktop studio.spec.ts cannot drafts save"), false);
+});
+
+await test("full report measures phases including overlapping work and cleanup", async () => {
+  let now = 0;
+  const timing = createTiming(() => now);
+  const model = fixture();
+  const child = createTiming(() => now);
+  const report = await verify({
+    ...model,
+    timing,
+    async run(step) {
+      now += 100;
+      const receipt = model.run(step);
+      if (step !== "integration") return receipt;
+      await child.measure(
+        "test",
+        async () => {
+          now += 10;
+          await child.measure(
+            "observe",
+            async () => {
+              child.docker("exec");
+              now += 25;
+            },
+            "ready-one",
+          );
+        },
+        "ready-one",
+      );
+      return { ...receipt, timing: child.report() };
+    },
+    cleanup(complete) {
+      timing.docker("ps");
+      now += 50;
+      return model.cleanup(complete);
+    },
+  });
+  assert.equal(report.exitCode, 0);
+  const { elapsedMs, intervals, docker } = report.timing;
+  assert.deepEqual(docker, { ps: 1 });
+  assert.deepEqual(report.integrationTiming.docker, { exec: 1 });
+  const [test, observe] = report.integrationTiming.intervals;
+  assert.equal(observe.startMs, test.startMs + 10);
+  assert.equal(observe.endMs, test.endMs);
+  assert.deepEqual(intervals.at(-1), {
+    phase: "cleanup",
+    startMs: elapsedMs - 50,
+    endMs: elapsedMs,
+  });
+  assert.equal(elapsedMs, report.passed.length * 100 + 35 + 50);
 });

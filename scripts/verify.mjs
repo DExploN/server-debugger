@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { createTiming } from "../tests/environment/timing.mjs";
 import { checkBuild } from "./build-outputs.mjs";
 import {
   coverage,
@@ -90,7 +91,7 @@ export function checkPackage(directory, runId, buildDigest) {
   }
 }
 
-export async function verify({ runId, expected, run, cleanup }) {
+export async function verify({ runId, expected, run, cleanup, timing = createTiming() }) {
   const report = {
     runId,
     exitCode: 1,
@@ -109,9 +110,10 @@ export async function verify({ runId, expected, run, cleanup }) {
         report.packageSteps.push(step);
       }
       try {
-        const result = await run(step);
+        const result = await timing.measure(step, () => run(step));
         if (result?.runId !== runId || result.step !== step)
           throw new Error("failed, missing or foreign receipt");
+        if (step === "integration" && result.timing) report.integrationTiming = result.timing;
         if (caseSuites.includes(step)) {
           const required = expected[step] ?? result.expected;
           if (
@@ -134,7 +136,9 @@ export async function verify({ runId, expected, run, cleanup }) {
     }
   } finally {
     try {
-      const result = await cleanup(report.passed.length === suites.length);
+      const result = await timing.measure("cleanup", () =>
+        cleanup(report.passed.length === suites.length),
+      );
       report.remainingResources = result.remaining;
       report.cleanupErrors = result.errors;
     } catch {
@@ -147,6 +151,7 @@ export async function verify({ runId, expected, run, cleanup }) {
     !report.cleanupErrors.length
   )
     report.exitCode = 0;
+  report.timing = timing.report();
   return report;
 }
 
@@ -439,6 +444,7 @@ function runContainer(step, target) {
 }
 
 async function runHost(destination) {
+  const timing = createTiming();
   const { integrationCases } = await import("../tests/fixtures/verify-integration.mjs");
   const { readWorkspaceInput, workspaceMounts } = await import("../tests/environment/inputs.mjs");
   const { cleanupRun } = await import("../tests/environment/cleanup.mjs");
@@ -523,6 +529,7 @@ async function runHost(destination) {
     const recover = [];
     const report = await verify({
       runId,
+      timing,
       expected,
       async run(step) {
         console.log(`verify ${step}`);
@@ -596,7 +603,14 @@ async function runHost(destination) {
             { id: name, status },
             ...testCases.map((test) => ({ id: id(name, ...test), status })),
           ]);
-          return { runId, step, expected: expected.integration, cases, exitCode: result.exitCode };
+          return {
+            runId,
+            step,
+            expected: expected.integration,
+            cases,
+            exitCode: result.exitCode,
+            timing: owned ? entry.timing : undefined,
+          };
         }
         const desktop = packageSteps.includes(step);
         if (step === "package:dir" && checkBuild(output, runId).digest !== buildDigest)
@@ -650,7 +664,7 @@ async function runHost(destination) {
                 composeFile,
                 runId,
                 config,
-                docker: createEngineController(process.cwd()).docker,
+                docker: createEngineController(process.cwd(), timing.docker).docker,
               });
               rmSync(directory, { recursive: true });
             } catch (error) {
@@ -659,11 +673,13 @@ async function runHost(destination) {
               remaining.add(entry.composeFile);
             }
           }
-          const docker = (...args) =>
-            command("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
+          const docker = (...args) => {
+            timing.docker(args[0] === "image" ? `image.${args[1]}` : args[0]);
+            return command("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
               env,
               capture: true,
             });
+          };
           function inventory(...args) {
             const result = docker(...args);
             if (result.exitCode) cleanupErrors.push(`could not list ${args[0]}`);

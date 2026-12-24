@@ -8,6 +8,7 @@ import { checkEngine, createEngineController, readEngine } from "../tests/enviro
 import { createRuntime, images } from "../tests/environment/runtime.mjs";
 import { sftpCases } from "../tests/environment/sftp.mjs";
 import { scenarios } from "../tests/environment/scenarios.mjs";
+import { createTiming } from "../tests/environment/timing.mjs";
 import { topology, validateTopology } from "../tests/environment/topology.mjs";
 
 function reportFor(selected) {
@@ -33,9 +34,11 @@ export function createRun({
   resolveCompose,
   signal,
   verificationId,
+  timing: runTiming,
   registerCleanup = () => () => {},
 }) {
   return async (selection, { onReady, expectedCases } = {}) => {
+    const timing = runTiming ?? createTiming();
     const report = reportFor(selection);
     let scope;
     let release;
@@ -52,19 +55,27 @@ export function createRun({
         return report;
       }
 
-      await checkEngine(
-        engine,
-        controller,
-        topology(selection).services.includes("server-1") ? images : images.slice(0, 1),
+      await timing.measure("preflight", () =>
+        checkEngine(
+          engine,
+          controller,
+          topology(selection).services.includes("server-1") ? images : images.slice(0, 1),
+          signal,
+        ),
       );
       signal?.throwIfAborted();
       const directory = mkdtempSync("/tmp/server-debugger-run-");
-      scope = { runId: report.runId, directory, composeFile: join(directory, "compose.json") };
+      scope = {
+        timing,
+        runId: report.runId,
+        directory,
+        composeFile: join(directory, "compose.json"),
+      };
       if (verificationId) report.verificationId = verificationId;
       report.stage = "config";
       scope.config = resolveCompose
         ? await resolveCompose(selection, scope.runId)
-        : await controller.prepare(scope, selection);
+        : await timing.measure("prepare", () => controller.prepare(scope, selection));
       scope.exec = controller.exec?.bind(controller, scope);
       scope.observe = controller.observe?.bind(controller, scope);
       const workspace = resolveCompose ? root : join(directory, "workspace");
@@ -87,10 +98,10 @@ export function createRun({
       }
 
       report.stage = "create";
-      await controller.create(scope, selection);
+      await timing.measure("create", () => controller.create(scope, selection));
       signal?.throwIfAborted();
       report.stage = "ready";
-      await controller.waitReady(scope, selection);
+      await timing.measure("ready", () => controller.waitReady(scope, selection));
       signal?.throwIfAborted();
       for (const name of selection) {
         const selected = [name];
@@ -98,15 +109,19 @@ export function createRun({
         report.scenarios.push(receipt);
         if (report.completed.length) {
           report.stage = "restore";
-          await controller.restore(scope);
+          await timing.measure("restore", () => controller.restore(scope), name);
           signal?.throwIfAborted();
         }
         scope.testCases = expectedCases ? receipt.testCases : undefined;
         report.stage = "initial";
-        await controller.verifyInitial(scope, selected);
+        await timing.measure("ready", () => controller.verifyInitial(scope, selected), name);
         signal?.throwIfAborted();
         report.stage = "test";
-        const completed = await controller.runTests(scope, selected);
+        const completed = await timing.measure(
+          "test",
+          () => controller.runTests(scope, selected),
+          name,
+        );
         signal?.throwIfAborted();
         if (!Array.isArray(completed) || completed.length !== 1 || completed[0] !== name) {
           throw Object.assign(new Error("Selected test did not complete"), { code: "TEST" });
@@ -124,16 +139,26 @@ export function createRun({
           }
         }
         report.stage = "compare";
-        const marker = await controller.compare(scope, selected);
+        const marker = await timing.measure(
+          "observe",
+          () => controller.compare(scope, selected),
+          name,
+        );
         signal?.throwIfAborted();
-        await onReady?.({
-          runId: scope.runId,
-          scenario: name,
-          exec: scope.exec,
-          observe: scope.observe,
-          signal,
-          ...(scope.probeClient && { probeClient: scope.probeClient }),
-        });
+        if (onReady)
+          await timing.measure(
+            "observe",
+            () =>
+              onReady({
+                runId: scope.runId,
+                scenario: name,
+                exec: scope.exec,
+                observe: scope.observe,
+                signal,
+                ...(scope.probeClient && { probeClient: scope.probeClient }),
+              }),
+            name,
+          );
         signal?.throwIfAborted();
         report.completed.push(name);
         if (marker !== undefined) {
@@ -160,23 +185,26 @@ export function createRun({
         };
       }
     } finally {
-      if (release) {
-        try {
-          await cleanup();
-        } catch (error) {
-          report.cleanup = { error: "CLEANUP", remaining: error?.remaining ?? [] };
-          report.composeFile = scope.composeFile;
-        } finally {
-          release();
+      await timing.measure("cleanup", async () => {
+        if (release) {
+          try {
+            await cleanup();
+          } catch (error) {
+            report.cleanup = { error: "CLEANUP", remaining: error?.remaining ?? [] };
+            report.composeFile = scope.composeFile;
+          } finally {
+            release();
+          }
         }
-      }
-      if (scope && !report.cleanup.error) {
-        try {
-          rmSync(scope.directory, { force: true, recursive: true });
-        } catch {
-          report.cleanup = { error: "CLEANUP", remaining: [scope.directory] };
+        if (scope && !report.cleanup.error) {
+          try {
+            rmSync(scope.directory, { force: true, recursive: true });
+          } catch {
+            report.cleanup = { error: "CLEANUP", remaining: [scope.directory] };
+          }
         }
-      }
+      });
+      report.timing = timing.report();
       if (signal?.aborted) report.error ??= "INTERRUPTED";
       if (!report.error && !report.cleanup.error) report.exitCode = 0;
     }
@@ -229,19 +257,26 @@ async function withInterrupts(callback) {
 }
 
 async function runWithSignal(selection, signal, options) {
+  const timing = createTiming();
   try {
     signal.throwIfAborted();
     const root = process.cwd();
     const engine = readEngine(root);
-    const controller = createRuntime(root, engine, createEngineController(root), signal);
+    const controller = createRuntime(
+      root,
+      engine,
+      createEngineController(root, timing.docker),
+      signal,
+    );
     const verificationId = process.env.SD_VERIFY_RUN;
-    return await createRun({ root, engine, controller, signal, verificationId })(
+    return await createRun({ root, engine, controller, signal, verificationId, timing })(
       selection,
       options,
     );
   } catch (error) {
     return {
       ...reportFor(selection),
+      timing: timing.report(),
       error: signal.aborted ? "INTERRUPTED" : safeCode(error, "ENGINE"),
     };
   }

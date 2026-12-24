@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { appendFile, chmod, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setInterval as interval } from "node:timers/promises";
 import {
   channel,
   finish,
@@ -353,16 +354,17 @@ if (live) {
         ...(scenario === "permission" && { permissionCommand: command }),
       },
     );
+    if (scenario === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
     const pending = run.invokeTool(marker);
-    if (scenario === "drop") {
+    if (scenario === "drop" || scenario === "timeout") {
       const child = await Promise.race([
         connection.promise,
         pending.then(() => assert.fail("The command settled before the write barrier")),
       ]);
-      try {
-        // The controller creates this receipt only after independently reading the unique line.
-        const deadline = Date.now() + 15_000;
-        for (;;) {
+      const observed = async () => {
+        // Only the transport timeout uses virtual time. The evidence arrives from the real server.
+        const signal = AbortSignal.timeout(15_000);
+        for await (const _ of interval(25, undefined, { signal })) {
           const receipt = await readFile(`/evidence/ssh-exec-${marker}.drop`, "utf8").catch(
             (error: unknown) => {
               if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -371,14 +373,23 @@ if (live) {
           );
           if (receipt !== undefined) {
             assert.equal(receipt, `${marker}\n`);
-            break;
+            return;
           }
-          assert.ok(Date.now() < deadline, "Controller did not observe the durable append");
-          await delay(25);
         }
+      };
+      try {
+        await observed();
         assert.equal(child.exitCode, null);
-      } finally {
-        assert.ok(child.kill("SIGKILL"), "Expected to close the specific test client");
+        if (scenario === "timeout") {
+          const closed = once(child, "close", { signal: AbortSignal.timeout(5000) });
+          t.mock.timers.tick(30_000);
+          assert.deepEqual(await closed, [null, "SIGKILL"]);
+        } else {
+          assert.ok(child.kill("SIGKILL"), "Expected to close the specific test client");
+        }
+      } catch (error) {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        throw error;
       }
     }
 

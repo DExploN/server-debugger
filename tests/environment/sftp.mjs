@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { setTimeout as delay } from "node:timers/promises";
+import { waitReady } from "./readiness.mjs";
 
 const root = "/home/tester/config-compare";
 const file = `${root}/nginx [test] 'config'.bin`;
@@ -12,7 +12,7 @@ export const sftpMarker = "FULL_FILE_MARKER";
 const write = (exec, node, bytes) =>
   exec(node, ["sh", "-ec", 'umask 077; printf "%b" "$1" > "$2"', "sh", bytes, file]);
 
-export async function runSftpCases({ exec, observe }, test) {
+export async function runSftpCases({ exec, observe, signal }, test) {
   for (const node of Object.keys(original)) {
     await exec(node, ["install", "-d", "-m", "0700", root]);
     await exec(node, [
@@ -35,17 +35,22 @@ export async function runSftpCases({ exec, observe }, test) {
           : undefined;
     const running = test([`SD_SFTP_CASE=${scenario}`], `sftp-${scenario}`);
     if (stale) {
-      const deadline = Date.now() + 15_000;
+      const completion = new AbortController();
+      const stop = AbortSignal.any([signal, completion.signal].filter(Boolean));
       const mutate = async () => {
-        for (;;) {
-          if (await observe("test-runner", "ready", `/output/${scenario}.approval`)) break;
-          assert.ok(Date.now() < deadline, "SFTP write approval was never published");
-          await delay(50);
-        }
+        await waitReady(
+          (probeSignal) =>
+            observe("test-runner", "ready", `/output/${scenario}.approval`, probeSignal),
+          { timeout: 15_000, signal: stop, code: "CHECKPOINT" },
+        );
+        stop.throwIfAborted();
         await write(exec, stale, "\\103\\000\\012\\375");
         await exec("test-runner", ["touch", `/output/${scenario}.ready`]);
       };
-      const results = await Promise.allSettled([running, mutate()]);
+      const results = await Promise.allSettled([
+        running.finally(() => completion.abort()),
+        mutate(),
+      ]);
       for (const result of results) {
         if (result.status === "rejected") throw result.reason;
       }

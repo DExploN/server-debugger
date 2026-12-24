@@ -592,3 +592,34 @@ await test("observer rejects unexpected file types and parents while preserving 
     }
   }
 });
+
+await test("readiness accepts a signal, expires and stops on cancellation", async () => {
+  const { waitReady } = await import("../environment/readiness.mjs");
+  let now = 0;
+  let attempts = 0;
+  const options = { timeout: 5000, code: "READY", now: () => now };
+  assert.equal(await waitReady(() => (++attempts === 2 ? "ready" : false), options), "ready");
+  assert.equal(attempts, 2);
+  await assert.rejects(
+    waitReady(() => {
+      now += 5000;
+      return true;
+    }, options),
+    { code: "READY" },
+  );
+
+  const abort = new AbortController();
+  attempts = 0;
+  await assert.rejects(
+    waitReady(
+      (stop) => {
+        attempts++;
+        abort.abort();
+        stop.throwIfAborted();
+      },
+      { ...options, signal: abort.signal },
+    ),
+    { name: "AbortError" },
+  );
+  assert.equal(attempts, 1);
+});

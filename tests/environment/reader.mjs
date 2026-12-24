@@ -87,7 +87,7 @@ export async function openReader(open, container, service, signal) {
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const responses = lines[Symbol.asyncIterator]();
   let pending = Promise.resolve();
-  async function read(op, path) {
+  async function read(op, path, requestSignal) {
     const result = pending.then(async () => {
       if (
         !["read", "bytes", "link", "entries", "ready", "fifo"].includes(op) ||
@@ -96,7 +96,7 @@ export async function openReader(open, container, service, signal) {
         throw new Error("Invalid observer request");
       }
       const deadline = AbortSignal.timeout(3500);
-      const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      const stop = AbortSignal.any([deadline, ...[signal, requestSignal].filter(Boolean)]);
       stop.throwIfAborted();
       const abort = () => lines.close();
       stop.addEventListener("abort", abort, { once: true });

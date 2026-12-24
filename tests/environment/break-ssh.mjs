@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
+import { waitReady } from "./readiness.mjs";
 import { observe } from "./observe.mjs";
 
 const server = "server-1";
@@ -12,20 +12,15 @@ function readWork(run, path) {
 }
 
 async function publishDrop(run, path, evidence, marker, signal) {
-  const deadline = Date.now() + 12_000;
-  for (;;) {
-    signal.throwIfAborted();
-    const waiting = await run.observe(server, "fifo", `${path}.wait`);
-    if (waiting) {
-      const bytes = await readWork(run, path);
-      assert.equal(bytes, `${marker}\n`);
-      signal.throwIfAborted();
-      await run.publish(evidence, bytes);
-      return;
-    }
-    assert.ok(Date.now() < deadline, "controller did not observe the append");
-    await delay(25, undefined, { signal });
-  }
+  await waitReady((stop) => run.observe(server, "fifo", `${path}.wait`, stop), {
+    timeout: 12_000,
+    signal,
+    code: "CHECKPOINT",
+  });
+  const bytes = await readWork(run, path);
+  assert.equal(bytes, `${marker}\n`);
+  signal.throwIfAborted();
+  await run.publish(evidence, bytes);
 }
 
 function releaseWaiter(run, marker, path) {
@@ -72,7 +67,7 @@ export async function runExecCases(run, initialProtected, test) {
       `SD_SSH_EXEC_MARKER=${marker}`,
     ]).finally(() => barrier.abort());
     const results = await Promise.allSettled(
-      scenario === "drop"
+      waits
         ? [
             pending,
             publishDrop(
@@ -80,7 +75,7 @@ export async function runExecCases(run, initialProtected, test) {
               path,
               `${evidence.replace("/output/", "/evidence/")}.drop`,
               marker,
-              barrier.signal,
+              AbortSignal.any([run.signal, barrier.signal].filter(Boolean)),
             ),
           ]
         : [pending],
@@ -127,7 +122,7 @@ export async function runPluginStopCases(run, initialProtected, test) {
               path,
               `${evidence.replace("/output/", "/evidence/")}.drop`,
               marker,
-              barrier.signal,
+              AbortSignal.any([run.signal, barrier.signal].filter(Boolean)),
             ),
           ]
         : [pending],

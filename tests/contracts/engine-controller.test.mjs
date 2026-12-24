@@ -80,15 +80,18 @@ await test(
     });
 
     const { createEngineController } = await import("../environment/control.mjs");
-    const { docker } = createEngineController(root);
+    const operations = [];
+    const { docker } = createEngineController(root, (operation) => operations.push(operation));
     await assert.rejects(docker(["info"], { timeout: 1_000 }), { signal: "SIGKILL" });
     assert.equal(ready, true);
     assert.equal(child.signalCode, "SIGKILL");
     await assert.rejects(docker(["info"], { signal: abort.signal }), { code: "ABORT_ERR" });
     assert.equal(child.signalCode, "SIGKILL");
 
+    await assert.rejects(docker(["info"], { signal: abort.signal }), { name: "AbortError" });
     suppressClose = true;
     await assert.rejects(docker(["info"], { timeout: 100 }), { code: "DOCKER_STOP" });
     assert.equal(child.signalCode, "SIGKILL");
+    assert.deepEqual(operations, ["info", "info", "info"]);
   },
 );

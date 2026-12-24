@@ -56,7 +56,7 @@ export function readEngine(root) {
   }
 }
 
-export async function checkEngine(engine, controller, images) {
+export async function checkEngine(engine, controller, images, signal) {
   const { endpoint, id } = engine ?? {};
   if (
     !isLocal(endpoint) ||
@@ -67,7 +67,7 @@ export async function checkEngine(engine, controller, images) {
     throw failure("ENGINE", "Docker endpoint or engine record does not match.");
   }
   try {
-    if ((await controller.connect(endpoint)) !== id) {
+    if ((await controller.connect(endpoint, signal)) !== id) {
       throw new Error("Engine ID does not match");
     }
   } catch (cause) {
@@ -76,7 +76,8 @@ export async function checkEngine(engine, controller, images) {
 
   for (const tag of images) {
     try {
-      if ((await controller.hasImage(tag)) !== true) throw new Error("Image ID does not match");
+      if ((await controller.hasImage(tag, signal)) !== true)
+        throw new Error("Image ID does not match");
     } catch (cause) {
       throw failure("IMAGE", `Could not confirm prepared Docker image ${tag}.`, cause);
     }
@@ -112,7 +113,17 @@ function preparedImages(root) {
   }
 }
 
-export function createEngineController(root) {
+function operation([command, subcommand, ...rest]) {
+  if (command === "compose") {
+    const profile = rest.indexOf("--profile");
+    return profile < 0 ? "compose" : `compose.${rest[profile + 2]}`;
+  }
+  if (["container", "image", "network", "volume"].includes(command))
+    return `${command}.${subcommand}`;
+  return command;
+}
+
+export function createEngineController(root, count = () => {}) {
   const { endpoint } = readEngine(root);
   if (endpoint !== localEndpoint) throw failure("ENGINE", "Unexpected local Docker socket.");
   const images = preparedImages(root);
@@ -138,6 +149,7 @@ export function createEngineController(root) {
     const home = await mkdtemp("/tmp/server-debugger-docker.");
     try {
       signal?.throwIfAborted();
+      count(operation(args));
       const pending = exec("/usr/bin/docker", [`--host=${endpoint}`, ...args], {
         cwd,
         env: environment(home),
@@ -188,6 +200,7 @@ export function createEngineController(root) {
   async function open(args) {
     checkArgs(args);
     const home = await mkdtemp("/tmp/server-debugger-docker.");
+    count(operation(args));
     const child = spawn("/usr/bin/docker", [`--host=${endpoint}`, ...args], {
       cwd,
       env: environment(home),
@@ -210,21 +223,16 @@ export function createEngineController(root) {
 
   return {
     endpoint,
-    async connect(expectedEndpoint) {
+    async connect(expectedEndpoint, signal) {
       if (expectedEndpoint !== endpoint) throw failure("ENGINE", "Unexpected local Docker socket.");
-      return (await docker(["info", "--format", "{{.ID}}"])).trim();
+      return (await docker(["info", "--format", "{{.ID}}"], { signal })).trim();
     },
-    async hasImage(tag) {
+    async hasImage(tag, signal) {
       if (!Object.hasOwn(images, tag)) return false;
-      const stdout = await docker([
-        "image",
-        "ls",
-        "--no-trunc",
-        "--format",
-        "{{.ID}}",
-        "--filter",
-        `reference=${tag}`,
-      ]);
+      const stdout = await docker(
+        ["image", "ls", "--no-trunc", "--format", "{{.ID}}", "--filter", `reference=${tag}`],
+        { signal },
+      );
       return stdout.trim() === images[tag];
     },
     docker,
