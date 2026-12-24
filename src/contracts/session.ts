@@ -43,10 +43,34 @@ interface ChatView {
 
 export type TargetRegistryReason = "missing-profile-files" | "invalid-profile" | "empty-list";
 
+export interface ServerView {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface ChatAction {
+  readonly seq: number;
+  readonly chatId: string;
+  readonly serverId: string;
+  readonly kind: "SSH" | "SFTP" | "SQL";
+  readonly status: "ok" | "error" | "partial" | "unknown" | "withheld";
+  readonly at: string;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error: string;
+  readonly truncated: boolean;
+}
+
+interface DiagnosticsView {
+  readonly servers: readonly ServerView[];
+  readonly actions: readonly ChatAction[];
+}
+
 export interface SessionView {
   readonly sessionId: string;
   readonly revision: number;
   readonly chats: readonly ChatView[];
+  readonly diagnostics?: DiagnosticsView;
   readonly targetRegistryReason?: TargetRegistryReason;
 }
 
@@ -93,9 +117,61 @@ function isChat(value: unknown): value is ChatView {
   );
 }
 
+function isDiagnostics(value: unknown): value is DiagnosticsView {
+  return (
+    hasFields(value, "servers", "actions") &&
+    isArrayOf(
+      value.servers,
+      (server): server is ServerView =>
+        hasFields(server, "id", "label") &&
+        isSessionIdentifier(server.id) &&
+        isSessionIdentifier(server.label),
+      256,
+    ) &&
+    isArrayOf(
+      value.actions,
+      (action): action is ChatAction =>
+        hasFields(
+          action,
+          "seq",
+          "chatId",
+          "serverId",
+          "kind",
+          "status",
+          "at",
+          "stdout",
+          "stderr",
+          "error",
+          "truncated",
+        ) &&
+        typeof action.seq === "number" &&
+        Number.isSafeInteger(action.seq) &&
+        action.seq > 0 &&
+        isSessionIdentifier(action.chatId) &&
+        isSessionIdentifier(action.serverId) &&
+        (action.kind === "SSH" || action.kind === "SFTP" || action.kind === "SQL") &&
+        (action.status === "ok" ||
+          action.status === "error" ||
+          action.status === "partial" ||
+          action.status === "unknown" ||
+          action.status === "withheld") &&
+        typeof action.at === "string" &&
+        action.at.length <= 32 &&
+        Number.isFinite(Date.parse(action.at)) &&
+        typeof action.truncated === "boolean" &&
+        [action.stdout, action.stderr, action.error].every(
+          (output) => typeof output === "string" && output.length <= 4096,
+        ),
+      64,
+    )
+  );
+}
+
 export function isSessionView(value: unknown): value is SessionView {
   return (
     (hasFields(value, "sessionId", "revision", "chats") ||
+      (hasFields(value, "sessionId", "revision", "chats", "diagnostics") &&
+        isDiagnostics(value.diagnostics)) ||
       (hasFields(value, "sessionId", "revision", "chats", "targetRegistryReason") &&
         (value.targetRegistryReason === "missing-profile-files" ||
           value.targetRegistryReason === "invalid-profile" ||

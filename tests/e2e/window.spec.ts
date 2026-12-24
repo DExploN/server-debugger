@@ -283,7 +283,9 @@ require(${JSON.stringify(product)});`,
         sessionId: expect.any(String),
         revision: 0,
         chats: [],
-        ...(reason && { targetRegistryReason: reason }),
+        ...(reason
+          ? { targetRegistryReason: reason }
+          : { diagnostics: { servers: [{ id: stage.id, label: stage.id }], actions: [] } }),
       });
       const status = page.getByRole("status");
       if (reason) {

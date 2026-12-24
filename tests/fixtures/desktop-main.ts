@@ -1,7 +1,10 @@
 import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { createSession } from "../../src/application/session";
+import type { AuditEntry } from "../../src/contracts/audit";
+import type { AgentSessionView } from "../../src/contracts/agent";
 import type { SessionView } from "../../src/contracts/session";
+import { chatActions } from "../../src/main/chat-actions";
 import { attachSession } from "../../src/main/ipc";
 import { openWindow, prepareDesktop } from "../../src/main/window";
 import { targets } from "./session";
@@ -15,6 +18,24 @@ const release = Promise.withResolvers<SessionView>();
 const liveResources = new Set<string>();
 const releasedResources: string[] = [];
 let closing: Promise<void>;
+let entries: readonly AuditEntry[] | undefined;
+let history: AgentSessionView | undefined;
+
+function snapshot(): SessionView {
+  const current = session.snapshot();
+  return {
+    ...current,
+    ...(entries && {
+      diagnostics: {
+        servers: targets.map(({ id, alias }) => ({ id, label: alias })),
+        actions: chatActions(entries, current.chats),
+      },
+    }),
+    chats: current.chats.map((chat) =>
+      history?.chatId === chat.id ? { ...chat, agent: history } : chat,
+    ),
+  };
+}
 
 const controls = {
   waitForFirstRead() {
@@ -26,15 +47,20 @@ const controls = {
   waitForHeldRead() {
     return entered.promise;
   },
-  releaseRead() {
-    const snapshot = session.snapshot();
-    release.resolve({ ...snapshot, revision: snapshot.revision + 1 });
+  releaseRead(inflateRevision = true) {
+    const current = snapshot();
+    release.resolve({ ...current, revision: current.revision + Number(inflateRevision) });
   },
   emitChange() {
     changes.emit("change");
   },
   listenerCount() {
     return changes.listenerCount("change");
+  },
+  showDiagnostics(actions: readonly AuditEntry[], agent?: AgentSessionView) {
+    history = agent;
+    entries = actions;
+    session.invalidate();
   },
   ownResource(chatId: string, resource: string) {
     const scope = session.scope(chatId);
@@ -73,7 +99,7 @@ app
     closing = attachSession(win, session, {
       readSession: async () => {
         firstRead.resolve();
-        if (!holdNext) return session.snapshot();
+        if (!holdNext) return snapshot();
         holdNext = false;
         entered.resolve();
         return release.promise;

@@ -28,6 +28,7 @@ import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
 import { createTargetResolver, loadSshProfile, type SshProfile } from "../host/ssh/target";
 import { createTunnelAdapter } from "../host/ssh/tunnel";
+import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 
@@ -67,7 +68,7 @@ async function startDesktop() {
       isTemplateAllowed: () => false,
     };
   }
-  const audit = await openAudit(app.getPath("userData"), {
+  const journal = await openAudit(app.getPath("userData"), {
     sessionId,
     now: Date.now,
     maxValueBytes: 4096,
@@ -97,6 +98,13 @@ async function startDesktop() {
       };
     },
   });
+  const audit = {
+    ...journal,
+    async finish(...args: Parameters<typeof journal.finish>) {
+      await journal.finish(...args);
+      session.invalidate();
+    },
+  };
   const pluginNode = process.env.SD_PLUGIN_NODE ?? "/usr/bin/node";
   const plugins =
     isAbsolute(pluginNode) &&
@@ -192,13 +200,17 @@ async function startDesktop() {
       ),
     });
   const win = openWindow();
-  const agent = createAgentSessions(session, services.codex.openDiagnosticThread);
+  const canSend = (chatId: string) =>
+    session.snapshot().chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0);
+  const agent = createAgentSessions(session, services.codex.openDiagnosticThread, canSend);
+  const servers = targets.map(({ id }) => ({ id, label: id }));
   let closed: Promise<void> | undefined;
   try {
     closed = attachSession(win, services.session, {
       ...(connectDb && { connectDb }),
       agent,
-      readSession: () => {
+      readSession: async () => {
+        const entries = servers.length ? await audit.entries({}) : [];
         const snapshot = session.snapshot();
         return {
           ...snapshot,
@@ -206,7 +218,9 @@ async function startDesktop() {
             const current = agent.snapshot(chat.id);
             return current ? { ...chat, agent: current } : chat;
           }),
-          ...(reason && { targetRegistryReason: reason }),
+          ...(reason
+            ? { targetRegistryReason: reason }
+            : { diagnostics: { servers, actions: chatActions(entries, snapshot.chats) } }),
         };
       },
     });

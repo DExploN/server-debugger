@@ -225,3 +225,64 @@ it("waits for a pending connection to be released when its chat closes", async (
   expect(initial.port.startTurn).not.toHaveBeenCalled();
   expect(sessions.snapshot(chat)).toBeUndefined();
 });
+
+it("does not start a diagnostic turn without selected servers or after revocation during open", async () => {
+  const desktop = createSession([{ id: "prod", alias: "test-prod" }], "fixture");
+  const chatId = desktop.openChat("A");
+  const initial = peer();
+  const opening = Promise.withResolvers<AgentConnection>();
+  const open = vi.fn(() => opening.promise);
+  const sessions = createAgentSessions(desktop, open, (id) =>
+    desktop.snapshot().chats.some((chat) => chat.id === id && chat.serverIds.length > 0),
+  );
+  await expect(sessions.sendMessage(chatId, "Проверить")).rejects.toThrow("Message denied");
+  expect(open).not.toHaveBeenCalled();
+
+  desktop.setServers(chatId, ["prod"]);
+  const sending = sessions.sendMessage(chatId, "Проверить");
+  expect(open).toHaveBeenCalledOnce();
+  desktop.setServers(chatId, []);
+  opening.resolve(initial.port);
+  await expect(sending).rejects.toThrow("Agent connection unavailable");
+  expect(initial.port.startTurn).not.toHaveBeenCalled();
+});
+
+it("opens a fresh diagnostic context on the next explicit send after a server change", async () => {
+  const desktop = createSession(
+    [
+      { id: "prod", alias: "test-prod" },
+      { id: "stage", alias: "test-stage" },
+    ],
+    "fixture",
+  );
+  const chat = desktop.openChat("A");
+  desktop.setServers(chat, ["prod"]);
+  const first = peer("first", true);
+  const next = peer("next", true);
+  first.start.resolve({ ...active, status: "completed", messages: [message] });
+  next.start.resolve({ ...active, status: "completed" });
+  const open = vi.fn().mockResolvedValueOnce(first.port).mockResolvedValueOnce(next.port);
+  const agent = createAgentSessions(desktop, open);
+  const oldScope = desktop.scope(chat);
+  await agent.sendMessage(chat, "Только prod");
+
+  desktop.setServers(chat, ["prod", "stage"]);
+  expect(oldScope.signal.revoked).toBe(true);
+  expect(agent.snapshot(chat)).toMatchObject({ availability: "reset", turns: [] });
+  await first.port.closed;
+  expect(open).toHaveBeenCalledExactlyOnceWith(oldScope, undefined);
+  expect((await agent.resume(chat)).availability).toBe("reset");
+  expect(open).toHaveBeenCalledOnce();
+
+  const newScope = desktop.scope(chat);
+  await expect(agent.sendMessage(chat, "Проверить оба")).resolves.toBe(active.id);
+  expect(open).toHaveBeenLastCalledWith(newScope, undefined);
+  expect(next.port.startTurn).toHaveBeenCalledExactlyOnceWith(
+    "Проверить оба",
+    expect.any(Function),
+  );
+  expect(agent.snapshot(chat)).toMatchObject({
+    availability: "connected",
+    turns: [{ messages: [] }],
+  });
+});

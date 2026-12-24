@@ -1,22 +1,51 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { SessionView } from "../../contracts/session";
+import type { SessionView, TargetRegistryReason } from "../../contracts/session";
+import {
+  Chat,
+  ChatStoreContext,
+  Composer,
+  Servers,
+  createChatStore,
+  useChatStore,
+  useSession,
+} from "../features/chat/public";
+import { ide } from "../platform/ide";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 
-interface ShellProps {
-  session: SessionView | undefined;
-  status?: string | undefined;
-}
+const registryMessages: Record<TargetRegistryReason, string> = {
+  "missing-profile-files": "В профиле SSH отсутствуют необходимые файлы.",
+  "invalid-profile": "Не удалось загрузить профиль SSH. Проверьте настройки и права доступа.",
+  "empty-list": "В профиле SSH нет серверов.",
+};
 
 const narrowViewport = "(max-width: 800px)";
 
-export function Shell({ session, status }: ShellProps) {
+export function Shell() {
+  const [store] = useState(() => createChatStore());
+  return (
+    <ChatStoreContext.Provider value={store}>
+      <Workbench />
+    </ChatStoreContext.Provider>
+  );
+}
+
+function Workbench() {
+  const { session, ready, failed } = useSession();
+  const { retry } = useChatStore();
+  const status = failed
+    ? "Не удалось прочитать сессию."
+    : session?.targetRegistryReason && registryMessages[session.targetRegistryReason];
+  const [changing, setChanging] = useState(false);
+  const [error, setError] = useState<string>();
   const [narrow, setNarrow] = useState(() => window.matchMedia(narrowViewport).matches);
   const [wideSidebar, setWideSidebar] = useState(true);
   const [drawer, setDrawer] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
+  const [opening, setOpening] = useState<{ id?: string }>();
+  const selectionRevision = useRef(0);
   const toggle = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLButtonElement>(null);
   const queryField = useRef<HTMLInputElement>(null);
@@ -29,7 +58,14 @@ export function Shell({ session, status }: ShellProps) {
   const drawerOpen = narrow && drawer;
   const sidebarVisible = narrow ? drawerOpen : wideSidebar;
   const chats = session?.chats ?? [];
-  const active = chats.find(({ id }) => id === selectedId) ?? chats[0];
+  const active = opening
+    ? chats.find(({ id }) => id === opening.id)
+    : (chats.find(({ id }) => id === selectedId) ?? chats[0]);
+
+  if (opening && active && ready) {
+    setSelectedId(active.id);
+    setOpening(undefined);
+  }
 
   useLayoutEffect(() => {
     if (drawerOpen) drawerClose.current?.focus();
@@ -99,9 +135,33 @@ export function Shell({ session, status }: ShellProps) {
   }, [drawerOpen]);
 
   function selectChat(id: string) {
+    selectionRevision.current += 1;
+    setOpening(undefined);
     setSelectedId(id);
     setSearchOpen(false);
     if (drawerOpen) dismissDrawer();
+  }
+
+  async function changeChat(action: "open" | "close", chatId?: string) {
+    if (!ready || changing) return;
+    setChanging(true);
+    setError(undefined);
+    try {
+      if (action === "open") {
+        const revision = ++selectionRevision.current;
+        setOpening({});
+        if (drawerOpen) dismissDrawer();
+        try {
+          const id = await ide.openChat("Новый чат");
+          if (revision === selectionRevision.current) setOpening({ id });
+        } catch (error) {
+          if (revision === selectionRevision.current) setOpening(undefined);
+          throw error;
+        }
+      } else if (chatId) await ide.closeChat(chatId);
+    } finally {
+      setChanging(false);
+    }
   }
 
   function chatButton(chat: SessionView["chats"][number]) {
@@ -120,6 +180,13 @@ export function Shell({ session, status }: ShellProps) {
       >
         <Icon name="chat" />
         <span className="clip">{chat.title}</span>
+        {((ready && chat.containerRequests.length > 0) ||
+          (chat.agent?.availability === "connected" &&
+            chat.agent.turns.some(({ status }) => status === "inProgress"))) && (
+          <span className="chat-waiting" role="img" aria-label="Ожидание">
+            ●
+          </span>
+        )}
       </button>
     );
   }
@@ -174,7 +241,14 @@ export function Shell({ session, status }: ShellProps) {
             </button>
           )}
         </div>
-        <button type="button" className="new-chat" disabled>
+        <button
+          type="button"
+          className="new-chat"
+          disabled={!ready || changing}
+          onClick={() => {
+            changeChat("open").catch(() => setError("Не удалось создать чат."));
+          }}
+        >
           <Icon name="new" />
           Новый чат
         </button>
@@ -215,42 +289,43 @@ export function Shell({ session, status }: ShellProps) {
             <Icon name="panel" />
           </button>
           <h1 id="title" className="clip" title={active?.title}>
-            {active?.title ?? "Server Debugger"}
+            {active?.title ?? (opening ? "Новый чат" : "Server Debugger")}
           </h1>
+          {active && <Servers key={active.id} chatId={active.id} />}
           <button type="button" className="journal" disabled>
             <Icon name="history" />
             Консоль
           </button>
+          {active && (
+            <button
+              type="button"
+              className="icon-button"
+              disabled={!ready || changing}
+              aria-label="Закрыть чат"
+              title="Закрыть чат"
+              onClick={() => {
+                changeChat("close", active.id).catch(() => setError("Не удалось закрыть чат."));
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          )}
         </header>
         <div id="thread">
           <div id="messages" className="thread-width">
             {status && <p role="status">{status}</p>}
+            {failed && (
+              <button type="button" onClick={retry}>
+                Повторить чтение
+              </button>
+            )}
+            {opening && !active && !failed && <p role="status">Открывается новый чат…</p>}
+            {error && <p role="alert">{error}</p>}
+            {active && <Chat chatId={active.id} />}
           </div>
         </div>
         <footer className="thread-footer thread-width">
-          <div className="composer">
-            <textarea
-              id="draft"
-              rows={1}
-              aria-label="Сообщение"
-              placeholder="Напишите сообщение…"
-              disabled
-            />
-            <div className="compose-actions">
-              <button type="button" className="results" title="Результаты чата" disabled>
-                @result
-              </button>
-              <button
-                type="button"
-                className="send"
-                aria-label="Отправить"
-                title="Отправить (Enter)"
-                disabled
-              >
-                <Icon name="up" />
-              </button>
-            </div>
-          </div>
+          <Composer key={active?.id} chatId={active?.id ?? ""} />
         </footer>
       </main>
 

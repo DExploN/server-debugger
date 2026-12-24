@@ -3,12 +3,16 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Dialog } from "../../src/renderer/ui/Dialog";
 import { Shell } from "../../src/renderer/workbench/Shell";
+import type { SessionView } from "../../src/contracts/session";
 import { emptySession } from "../fixtures/ui";
 
+let session: SessionView;
 let mount: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
+  session = emptySession;
+  vi.stubGlobal("ide", { snapshot: async () => session, onChange: () => () => {} });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -35,8 +39,9 @@ function button(name: string) {
 }
 
 test("keyboard shell and modal focus", async () => {
-  act(() => root.render(<Shell session={emptySession} />));
-  for (const name of ["Новый чат", "Плагины", "Консоль", "Отправить", "@result"]) {
+  await act(async () => root.render(<Shell />));
+  expect(button("Новый чат").disabled).toBe(false);
+  for (const name of ["Плагины", "Консоль", "Отправить", "@result"]) {
     expect(button(name).disabled).toBe(true);
   }
   expect(button("Список чатов").getAttribute("aria-controls")).toBe("sidebar");
@@ -80,11 +85,11 @@ test("closing a dialog can restore focus when its opener was removed", async () 
   expect(document.activeElement).toBe(button("Вернуться"));
 });
 
-test("chat selection uses identity when titles are identical", () => {
+test("chat selection uses identity when titles are identical", async () => {
   const title = "<strong>Расследование</strong>";
   const chats = ["a", "b"].map((id) => ({ id, title, serverIds: [], containerRequests: [] }));
-  const session = { ...emptySession, chats };
-  act(() => root.render(<Shell session={session} />));
+  session = { ...emptySession, chats };
+  await act(async () => root.render(<Shell />));
   const rows = document.querySelectorAll<HTMLButtonElement>("#chats button");
   expect(rows).toHaveLength(2);
   expect(rows[0]?.getAttribute("aria-current")).toBe("true");
