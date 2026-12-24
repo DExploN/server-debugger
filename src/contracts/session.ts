@@ -8,6 +8,7 @@ import { isAgentSessionView } from "./agent";
 import type { AgentActions, AgentSessionView } from "./agent";
 import type { DevelopmentActions, StudioActions } from "./development";
 import { isCompareProposal, type CompareProposal, type FileActions } from "./files";
+import type { ResultActions } from "./results";
 
 export const sessionVersion = 1;
 
@@ -25,6 +26,11 @@ export const sessionChannels = {
   closeChat: "session:closeChat:v1",
   connectDb: "session:connectDb:v1",
   submitSql: "session:submitSql:v1",
+  listResults: "session:listResults:v1",
+  readResultPage: "session:readResultPage:v1",
+  previewCells: "session:previewCells:v1",
+  discardPreview: "session:discardPreview:v1",
+  shareCells: "session:shareCells:v1",
   sendMessage: "session:sendMessage:v1",
   interrupt: "session:interrupt:v1",
   resume: "session:resume:v1",
@@ -99,7 +105,13 @@ export interface SessionView {
 }
 
 export interface Ide
-  extends AgentActions, DevelopmentActions, StudioActions, ApprovalActions, FileActions {
+  extends
+    AgentActions,
+    DevelopmentActions,
+    StudioActions,
+    ApprovalActions,
+    FileActions,
+    ResultActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   openChat(title: string): Promise<string>;

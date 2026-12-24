@@ -61,7 +61,13 @@ interface StoredResult {
   readonly rows: readonly StoredRow[];
   readonly bytes: number;
   readonly cells: number;
-  readonly previews: Map<PreviewId, Omit<ResultPreview, "kind" | "id">>;
+  readonly previews: Map<
+    PreviewId,
+    {
+      projection: Omit<ResultPreview, "kind" | "id">;
+      owner: object | undefined;
+    }
+  >;
 }
 
 interface ResultOptions {
@@ -179,7 +185,8 @@ export function createResults(
     throw new Error("Invalid result limits");
   }
 
-  const results = new Map<ResultId, StoredResult & { readonly scope: Scope }>();
+  type OwnedResult = StoredResult & { readonly scope: Scope };
+  const results = new Map<ResultId, OwnedResult>();
   const registeredScopes = new WeakSet<Scope>();
 
   function usage(at: number) {
@@ -253,12 +260,17 @@ export function createResults(
     return id;
   }
 
-  function load(scope: Scope, id: ResultId, readAt = now()): StoredResult | undefined {
+  function load(scope: Scope, id: ResultId, readAt = now()): OwnedResult | undefined {
     if (!session.current(scope)) return;
     const result = results.get(id);
     if (result?.scope !== scope) return;
     if (readAt < result.expiresAt) return result;
     results.delete(id);
+  }
+
+  function operatorScope(id: ResultId): Scope | undefined {
+    const entry = results.get(id);
+    return entry && load(entry.scope, id)?.scope;
   }
 
   function reference(scope: Scope, id: ResultId) {
@@ -281,15 +293,9 @@ export function createResults(
     return register(scope, { ...source, previews: new Map() }, at);
   }
 
-  function project(
-    rows: readonly StoredRow[],
-    columnIndexes: readonly number[],
-    offset = 0,
-    limit = maxRows,
-  ) {
-    const end = offset + Math.min(limit, maxRows);
-    let truncated = rows.length > end;
-    const projectedRows = rows.slice(offset, end).map(({ id, cells }) => ({
+  function project(rows: readonly StoredRow[], columnIndexes: readonly number[]) {
+    let truncated = rows.length > maxRows;
+    const projectedRows = rows.slice(0, maxRows).map(({ id, cells }) => ({
       id,
       cells: columnIndexes.map((index) => {
         const cell = cells[index];
@@ -310,6 +316,7 @@ export function createResults(
       !Number.isSafeInteger(limit) ||
       limit < 1 ||
       typeof search !== "string" ||
+      search.length > 1024 ||
       !Array.isArray(columnIds) ||
       new Set(columnIds).size !== columnIds.length
     ) {
@@ -328,12 +335,15 @@ export function createResults(
           cells.some((cell) => cell.kind !== "secret" && cell.value.includes(search)),
         )
       : result.rows;
-    const projection = project(rows, indexes, offset, limit);
+    const end = offset + Math.min(limit, maxRows);
+    const projection = project(rows.slice(offset, end), indexes);
     return {
       kind: "page",
       columns,
       ...projection,
-      truncated: result.truncated || projection.truncated,
+      matches: rows.length,
+      truncated:
+        result.truncated || projection.truncated || (op.limit === undefined && rows.length > end),
     };
   }
 
@@ -345,8 +355,10 @@ export function createResults(
     }
     const incomplete = result.truncated ? { truncated: true as const } : {};
     switch (op?.kind) {
-      case "operator":
-        return page(result, op);
+      case "operator": {
+        const view = page(result, op);
+        return load(scope, id) === result ? view : denied();
+      }
       case "agent":
       case "plugin": {
         if (op.kind === "agent") {
@@ -416,6 +428,7 @@ export function createResults(
     scope: Scope,
     id: ResultId,
     selection: ResultSelection,
+    owner?: object,
   ): ResultPreview | ResultDenied {
     const rowSelection = selection?.rowIds;
     const columnSelection = selection?.columnIds;
@@ -449,45 +462,76 @@ export function createResults(
       if (!row) return denied();
       selected.push(row);
     }
-    if (
-      !selected.slice(0, maxRows).some(({ cells }) =>
-        indexes.some((index) => {
-          const cell = cells[index];
-          return cell && cell.kind !== "secret";
-        }),
-      )
-    ) {
-      return denied();
-    }
     const stored = usage(previewedAt);
     if (results.get(id) !== result) return denied();
     if (stored.previews >= maxPreviews) throw new ResultLimitError();
     const { rows, truncated } = project(selected, indexes);
-    const projection = {
+    const projected = {
       columnIds,
       rows: rows.map(({ cells }) => cells),
       truncated: result.truncated || truncated,
     };
+    const projection = owner ? capResultData({ kind: "data", ...projected }, 24 * 1024) : projected;
+    const hasValues = selected
+      .slice(0, projection.rows.length)
+      .some(({ cells }) => indexes.some((index) => cells[index]?.kind !== "secret"));
+    if (!hasValues || load(scope, id) !== result) return denied();
     const previewId = `${id}${previewSeparator}${++nextPreviewId}`;
-    result.previews.set(previewId, projection);
+    result.previews.set(previewId, {
+      owner,
+      projection: {
+        columnIds: projection.columnIds,
+        rows: projection.rows,
+        truncated: projection.truncated,
+      },
+    });
     return {
       kind: "preview",
       id: previewId,
-      columnIds: [...columnIds],
+      columnIds: [...projection.columnIds],
       rows: projection.rows.map((cells) => [...cells]),
-      truncated,
+      truncated: projection.truncated,
     };
   }
 
-  function release(scope: Scope, id: PreviewId, comment: string): ResultDisclosure | ResultDenied {
+  function previewResultId(id: PreviewId): ResultId {
+    return id.slice(0, Math.max(0, id.lastIndexOf(previewSeparator)));
+  }
+
+  function previewScope(id: PreviewId, owner: object): Scope | undefined {
+    const resultId = previewResultId(id);
+    const scope = operatorScope(resultId);
+    if (scope && results.get(resultId)?.previews.get(id)?.owner === owner) return scope;
+  }
+
+  function discardPreview(id: PreviewId, owner: object) {
+    if (previewScope(id, owner)) results.get(previewResultId(id))?.previews.delete(id);
+  }
+
+  function discardPreviews(owner: object) {
+    for (const { previews } of results.values()) {
+      for (const [id, preview] of previews) {
+        if (preview.owner === owner) previews.delete(id);
+      }
+    }
+  }
+
+  function selectionCurrent(scope: Scope, id: PreviewId): boolean {
+    return load(scope, previewResultId(id)) !== undefined;
+  }
+
+  function release(
+    scope: Scope,
+    id: PreviewId,
+    comment: string,
+    owner?: object,
+  ): ResultDisclosure | ResultDenied {
     if (typeof id !== "string" || typeof comment !== "string") return denied();
-    const separator = id.lastIndexOf(previewSeparator);
-    if (separator < 0) return denied();
-    const result = load(scope, id.slice(0, separator));
+    const result = load(scope, previewResultId(id));
     const pending = result?.previews;
     if (!pending) return denied();
-    const projection = pending.get(id);
-    if (!projection) return denied();
+    const preview = pending.get(id);
+    if (!preview || preview.owner !== owner) return denied();
     const cleaned = comment
       .replace(/\r\n?/g, "\n")
       .replace(/\p{Cc}/gu, (character) =>
@@ -495,8 +539,21 @@ export function createResults(
       )
       .trim();
     pending.delete(id);
-    return { kind: "disclosure", ...projection, comment: cleaned };
+    return { kind: "disclosure", ...preview.projection, comment: cleaned };
   }
 
-  return { save, read, reference, saveReference, filterRows, preview, release };
+  return {
+    save,
+    read,
+    reference,
+    saveReference,
+    filterRows,
+    preview,
+    release,
+    operatorScope,
+    previewScope,
+    discardPreview,
+    discardPreviews,
+    selectionCurrent,
+  };
 }

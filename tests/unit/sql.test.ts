@@ -4,6 +4,50 @@ import type { Plan } from "../../src/domain/action";
 import { gate } from "../fixtures/gate";
 import { destination, sqlFixture } from "../fixtures/sql";
 
+test("SQL settlement survives reply revocation and ignores conflicting reuse", async () => {
+  const driver = gate();
+  const settled = vi.fn();
+  const f = await sqlFixture(
+    () => ({
+      async execute() {
+        await driver.wait();
+        return { columns: [], rows: [] };
+      },
+    }),
+    undefined,
+    settled,
+  );
+  const connectionId = await f.connectDb(f.login);
+  const toolId = "sql-exec";
+  const revision = f.catalog.describe(f.owner, toolId)!.revision;
+  let live = true;
+  const run = (sql: string) =>
+    f.queries.query(
+      f.owner,
+      {
+        toolId,
+        revision,
+        key: f.key(f.owner, "update"),
+        args: { connectionId, sql },
+      },
+      { guard: { current: () => live, subscribe: () => () => {} } },
+    );
+  const answer = run("UPDATE inventory SET available = 1");
+  const prompt = await f.prompt(0);
+  expect(await run("UPDATE inventory SET available = 2")).toEqual({
+    status: "denied",
+    code: "ID_REUSED",
+  });
+  expect(settled).not.toHaveBeenCalled();
+  f.approval.decide(prompt.id, { kind: "allow" });
+  await driver.entered;
+  live = false;
+  driver.release();
+  expect(await answer).toEqual({ status: "denied" });
+  expect(settled).toHaveBeenCalledExactlyOnceWith(f.owner, expect.any(String), { status: "ok" });
+  expect(await f.audit.entries({})).toMatchObject([{ status: "ok" }]);
+});
+
 test("no SQL before fresh decision", async () => {
   const execute = vi.fn(async () => ({ columns: [], rows: [] }));
   const f = await sqlFixture(() => ({ execute }));

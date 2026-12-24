@@ -8,6 +8,80 @@ import { leakSites } from "../fixtures/leaks";
 
 type Sources = Table["rows"][number]["cells"][number]["sources"];
 
+test("a byte-limited preview cannot disclose only secret placeholders", ({ onTestFinished }) => {
+  const session = createSession([]);
+  onTestFinished(() => session.close());
+  const scope = session.scope(session.openChat("A"));
+  const results = createResults(session);
+  const columnIds = [0, 1, 2, 3, 4, 5];
+  const id = results.save(
+    scope,
+    {
+      columns: columnIds.map((id) => ({ id, heading: "column" })),
+      rows: [
+        { id: 0, cells: columnIds.map(() => ({ value: "secret", sources: ["secret"] })) },
+        { id: 1, cells: columnIds.map(() => ({ value: "x".repeat(4096), sources: ["private"] })) },
+      ],
+    },
+    "private",
+  );
+  expect(results.preview(scope, id, { rowIds: [0, 1], columnIds }, {})).toEqual({
+    kind: "denied",
+    code: "DENIED",
+  });
+});
+
+test("an operator page is denied if the result expires during the read", ({ onTestFinished }) => {
+  const session = createSession([]);
+  onTestFinished(() => session.close());
+  const scope = session.scope(session.openChat("A"));
+  let tick = 0;
+  const results = createResults(session, { now: () => tick++, ttlMs: 2 });
+  const id = results.save(scope, table([["match"]], [["private"]]), "private");
+  expect(results.read(scope, id, { kind: "operator", search: "match", limit: 1 })).toEqual({
+    kind: "denied",
+    code: "DENIED",
+  });
+});
+
+test("window previews are bounded and can only be consumed by their document", ({
+  onTestFinished,
+}) => {
+  const session = createSession([]);
+  onTestFinished(() => session.close());
+  const scope = session.scope(session.openChat("A"));
+  const results = createResults(session);
+  const value = "x".repeat(4096);
+  const id = results.save(
+    scope,
+    table(
+      Array.from({ length: 6 }, () => [value]),
+      [["private"]],
+    ),
+    "private",
+  );
+  const document = {};
+  const preview = results.preview(
+    scope,
+    id,
+    { rowIds: [0, 1, 2, 3, 4, 5], columnIds: [0] },
+    document,
+  );
+  if (preview.kind !== "preview") throw new Error("Expected a bounded preview");
+  expect(preview.rows).toEqual(Array.from({ length: 5 }, () => [value]));
+  expect(preview.truncated).toBe(true);
+  expect(results.release(scope, preview.id, "", {})).toEqual({ kind: "denied", code: "DENIED" });
+  expect(results.release(scope, preview.id, " note ", document)).toMatchObject({
+    rows: preview.rows,
+    truncated: true,
+    comment: "note",
+  });
+  expect(results.release(scope, preview.id, "", document)).toEqual({
+    kind: "denied",
+    code: "DENIED",
+  });
+});
+
 function table(values: string[][], sources: Sources[]): Table {
   return {
     columns: sources.map((_, id) => ({ id, heading: "Value" })),

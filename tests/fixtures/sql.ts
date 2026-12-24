@@ -30,7 +30,11 @@ export const password = "synthetic-db-password-20";
 export const privateRow = "synthetic-private-row-20";
 export const secretRow = "synthetic-secret-row-20";
 
-export async function sqlFixture(factory: DriverFactory, open?: () => Promise<void>) {
+export async function sqlFixture(
+  factory: DriverFactory,
+  open?: () => Promise<void>,
+  settled?: Parameters<typeof createSqlQueries>[0]["settled"],
+) {
   const directory = await mkdtemp(join(tmpdir(), "server-debugger-sql-"));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const session = createSession(targets, "sql-session");
@@ -112,6 +116,7 @@ export async function sqlFixture(factory: DriverFactory, open?: () => Promise<vo
     authorizeReplay: (scope, key) =>
       scope.sessionId === key.sessionId && scope.chatId === key.chatId && key.dialogId === "dialog",
     maxPending: 8,
+    ...(settled && { settled }),
   });
   const invoke = createToolInvoker(
     catalog,

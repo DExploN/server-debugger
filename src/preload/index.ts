@@ -25,6 +25,15 @@ import {
   sessionVersion,
 } from "../contracts/session";
 import type { Ide } from "../contracts/session";
+import {
+  isPageQuery,
+  isResultId,
+  isResultNote,
+  isResultPage,
+  isResultPreview,
+  isResultSelection,
+  isResultSummaries,
+} from "../contracts/results";
 
 const subscribers = new Set<() => void>();
 let generation = 0;
@@ -92,6 +101,8 @@ type MutationChannel = (typeof sessionChannels)[
   | "replyFields"
   | "changePair"
   | "closeChat"
+  | "discardPreview"
+  | "shareCells"
   | "interrupt"
   | "requestChange"];
 type BoundChannel =
@@ -109,6 +120,9 @@ type BoundChannel =
       | "readDraft"
       | "updateDraft"
       | "developPrompt"
+      | "listResults"
+      | "readResultPage"
+      | "previewCells"
       | "startDevelopment"
       | "publishDraftRevision"
       | "publishDraft"]
@@ -139,6 +153,13 @@ async function mutate(channel: MutationChannel, fields: Record<string, unknown>)
   }
   if (hasFields(reply, "ok") && reply.ok === true) return;
   if (
+    channel === sessionChannels.shareCells &&
+    hasFields(reply, "ok", "code") &&
+    reply.ok === false &&
+    reply.code === "STALE"
+  )
+    throw new Error("STALE");
+  if (
     hasFields(reply, "ok", "code") &&
     reply.ok === false &&
     reply.code === "DENIED" &&
@@ -155,13 +176,21 @@ async function readAgent<T>(
   validate: (value: unknown) => value is T,
   fields?: Record<string, unknown>,
 ): Promise<T> {
+  let reply: unknown;
   try {
-    const reply = await invokeBound(channel, fields);
+    reply = await invokeBound(channel, fields);
     if (hasFields(reply, "ok", "value") && reply.ok === true && validate(reply.value))
       return reply.value;
   } catch {
     // Electron errors are private to preload.
   }
+  if (
+    channel === sessionChannels.readResultPage &&
+    hasFields(reply, "ok", "code") &&
+    reply.ok === false &&
+    reply.code === "DENIED"
+  )
+    throw new Error("DENIED");
   throw new Error("Unable to handle the agent command");
 }
 
@@ -266,6 +295,28 @@ const ide: Ide = {
   },
   async listChats() {
     return readAgent(sessionChannels.listChats, isChatList);
+  },
+  async listResults(chatId) {
+    if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat");
+    return readAgent(sessionChannels.listResults, isResultSummaries, { chatId });
+  },
+  async readResultPage(chatId, id, query) {
+    if (!isSessionIdentifier(chatId) || !isResultId(id) || !isPageQuery(query))
+      throw new TypeError("Invalid result page");
+    return readAgent(sessionChannels.readResultPage, isResultPage, { chatId, id, query });
+  },
+  async previewCells(id, pick) {
+    if (!isResultId(id) || !isResultSelection(pick))
+      throw new TypeError("Invalid result selection");
+    return readAgent(sessionChannels.previewCells, isResultPreview, { id, pick });
+  },
+  async discardPreview(previewId) {
+    if (!isResultId(previewId)) throw new TypeError("Invalid preview ID");
+    await mutate(sessionChannels.discardPreview, { previewId });
+  },
+  async shareCells(previewId, note) {
+    if (!isResultId(previewId) || !isResultNote(note)) throw new TypeError("Invalid disclosure");
+    await mutate(sessionChannels.shareCells, { previewId, note });
   },
   async snapshot() {
     try {

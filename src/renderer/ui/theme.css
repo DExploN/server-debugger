@@ -527,3 +527,35 @@ svg {
 .sql-form fieldset > div {
   margin-block: 0.5rem;
 }
+.result-list {
+  overflow: auto;
+  max-height: 55vh;
+}
+
+.result-table {
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.result-table table {
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 100%;
+  width: max-content;
+}
+
+.result-table th,
+.result-table td {
+  padding: 0.35rem 0.65rem;
+  max-width: 32rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.result-table th {
+  position: sticky;
+  top: 0;
+  background: Canvas;
+  color: CanvasText;
+}

@@ -3,6 +3,7 @@ import { useId, useRef, useState } from "react";
 import type { SqlPrompt, SqlResultCard } from "../../../contracts/approval";
 import { isDbError } from "../../../contracts/database";
 import { ide } from "../../platform/ide";
+import { Picker } from "../results/public";
 import { dbErrorText, engineName } from "./Login";
 import { Review } from "./Review";
 
@@ -18,9 +19,43 @@ const completed = {
   agent: "Передано агенту",
 };
 
+function ResultTable({
+  item,
+  id,
+  chatId,
+  disabled,
+  shareCells,
+}: {
+  item: SqlResultCard;
+  id: string;
+  chatId: string;
+  disabled: boolean;
+  shareCells?: typeof ide.shareCells | undefined;
+}) {
+  const [visible, setVisible] = useState(item.delivery !== "save");
+  return (
+    <>
+      <button type="button" aria-expanded={visible} onClick={() => setVisible(!visible)}>
+        {visible ? "Скрыть таблицу" : "Открыть таблицу"}
+      </button>
+      {visible && (
+        <Picker
+          chatId={chatId}
+          id={id}
+          agent={item.delivery === "agent"}
+          disabled={disabled}
+          shareCells={shareCells}
+        />
+      )}
+    </>
+  );
+}
+
 export function QueryCard({
   item,
   disabled,
+  shareDisabled,
+  shareCells,
   chatId,
   connections = [],
   onDevelop,
@@ -28,6 +63,8 @@ export function QueryCard({
   item: SqlPrompt | SqlResultCard;
   disabled?: boolean | undefined;
   onDevelop?(this: void, id: string): Promise<void>;
+  shareDisabled?: boolean;
+  shareCells?: typeof ide.shareCells;
   chatId?: string;
   connections?: readonly DbConnectionView[];
 }) {
@@ -79,6 +116,16 @@ export function QueryCard({
       </p>
       {item.kind === "sql-result" && item.issue && <p role="alert">{issues[item.issue]}</p>}
       {item.kind === "sql-result" && isDbError(item.reason) && <p>{dbErrorText[item.reason]}</p>}
+      {item.kind === "sql-result" && item.resultId && chatId && (
+        <ResultTable
+          key={item.resultId}
+          item={item}
+          id={item.resultId}
+          chatId={chatId}
+          disabled={Boolean(disabled || shareDisabled)}
+          shareCells={shareCells}
+        />
+      )}
       {item.kind === "sql" ? (
         <div className="approval-actions">
           <button

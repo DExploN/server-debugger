@@ -1,4 +1,5 @@
 import type { AgentMessage, AgentSessionView, AgentTurn, TurnId } from "../../contracts/agent.js";
+import type { ResultDisclosure } from "../../contracts/results.js";
 import type { ChatId, Scope, Session } from "../session.js";
 
 export type AgentEvent = { threadId: string } & (
@@ -253,48 +254,55 @@ export function createAgentSessions(
     return link;
   }
 
+  async function send(scope: Scope, text: string, authorized: () => boolean) {
+    const { chatId } = scope;
+    if (
+      !authorized() ||
+      scope.signal.revoked ||
+      !canSend(chatId) ||
+      typeof text !== "string" ||
+      text.length > maxMessageLength ||
+      !text.trim()
+    )
+      throw new Error("Message denied");
+    const chat = get(scope);
+    if (
+      chat.busy ||
+      (chat.thread && chat.availability !== "connected") ||
+      [...chat.turns.values()].some(({ status }) => status === "inProgress")
+    )
+      throw new Error("Chat unavailable");
+    chat.busy = true;
+    try {
+      chat.buffered = { events: [], textLength: 0 };
+      const link = chat.link ?? (await connect(chat, scope, authorized));
+      const live = () => canSend(chatId) && !scope.signal.revoked && chat.link === link;
+      if (!authorized() || !live()) throw new Error("Chat unavailable");
+      const turn = await link.port.startTurn(text, () => authorized() && live());
+      if (!live() || !chat.buffered || chat.turns.has(turn.id)) throw new Error("Turn unavailable");
+      chat.partial ||= turn.partial === true;
+      // Early messages must reconcile before applying a terminal RPC result.
+      mergeTurn(chat, { ...turn, status: "inProgress" });
+      for (const event of chat.buffered.events) apply(chat, event, turn.id);
+      mergeTurn(chat, turn);
+      return turn.id;
+    } finally {
+      chat.buffered = undefined;
+      chat.busy = false;
+      desktop.invalidate();
+    }
+  }
+
   return {
     snapshot,
     async listChats() {
       return desktop.snapshot().chats.map(({ id, title }) => ({ id, title }));
     },
     async sendMessage(chatId: ChatId, text: string, authorized = () => true) {
-      const scope = desktop.scope(chatId);
-      if (
-        !authorized() ||
-        !canSend(chatId) ||
-        typeof text !== "string" ||
-        text.length > maxMessageLength ||
-        !text.trim()
-      )
-        throw new Error("Message denied");
-      const chat = get(scope);
-      if (
-        chat.busy ||
-        (chat.thread && chat.availability !== "connected") ||
-        [...chat.turns.values()].some(({ status }) => status === "inProgress")
-      )
-        throw new Error("Chat unavailable");
-      chat.busy = true;
-      try {
-        chat.buffered = { events: [], textLength: 0 };
-        const link = chat.link ?? (await connect(chat, scope, authorized));
-        const live = () => canSend(chatId) && !scope.signal.revoked && chat.link === link;
-        if (!authorized() || !live()) throw new Error("Chat unavailable");
-        const turn = await link.port.startTurn(text, () => authorized() && live());
-        if (!live() || !chat.buffered || chat.turns.has(turn.id))
-          throw new Error("Turn unavailable");
-        chat.partial ||= turn.partial === true;
-        // Early messages must reconcile before applying a terminal RPC result.
-        mergeTurn(chat, { ...turn, status: "inProgress" });
-        for (const event of chat.buffered.events) apply(chat, event, turn.id);
-        mergeTurn(chat, turn);
-        return turn.id;
-      } finally {
-        chat.buffered = undefined;
-        chat.busy = false;
-        desktop.invalidate();
-      }
+      return send(desktop.scope(chatId), text, authorized);
+    },
+    sendSelection(scope: Scope, selection: ResultDisclosure, authorized: () => boolean) {
+      return send(scope, JSON.stringify(selection), authorized);
     },
     async interrupt(chatId: ChatId, turnId: TurnId, authorized = () => true) {
       const scope = desktop.scope(chatId);

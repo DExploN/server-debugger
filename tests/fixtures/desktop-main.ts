@@ -40,9 +40,10 @@ function snapshot(): SessionView {
     }),
     chats: current.chats.map((chat) => {
       const databases = sql.connections.views(chat.id);
+      const agent = history?.chatId === chat.id ? history : sql.agent.snapshot(chat.id);
       return {
         ...chat,
-        ...(history?.chatId === chat.id && { agent: history }),
+        ...(agent && { agent }),
         ...(databases.length && { databases }),
       };
     }),
@@ -130,6 +131,8 @@ app
       comparisons: approvals.comparison.comparisons,
       connectDb: sql.connectDb,
       submitSql: sql.submitSql,
+      agent: sql.agent,
+      results: sql.results,
       readSession: async () => {
         firstRead.resolve();
         if (liveAudit) entries = await approvals.entries();

@@ -15,6 +15,10 @@ import { readPluginManifest } from "../../src/host/plugins/read";
 import type { createWorkbenchApproval } from "../../src/main/approval";
 import { createSqlSubmission } from "../../src/main/sql";
 import { targets } from "./session";
+import { columns, rows } from "./orders-locks";
+import { createAgentSessions } from "../../src/application/agent/session";
+import { createResultActions } from "../../src/main/results";
+import { gate } from "./gate";
 
 export async function desktopSql(
   session: Session,
@@ -36,6 +40,47 @@ export async function desktopSql(
   }));
   const starts: { serverId: string; database: string; sql: string }[] = [];
   const replies = new Map<string, { chatId: string; text: string }>();
+  const deliveries: { chatId: string; threadId: string; text: string }[] = [];
+  let shareFixtures = false;
+  let resultTime = 0;
+  let holdTurn: { gate: ReturnType<typeof gate>; dropReply: boolean } | undefined;
+  const agent = createAgentSessions(
+    session,
+    (scope) => {
+      const closed = Promise.withResolvers<void>();
+      const threadId = `thread-${scope.chatId}`;
+      return Promise.resolve({
+        threadId,
+        ephemeral: true,
+        closed: closed.promise,
+        close() {
+          closed.resolve();
+          return Promise.resolve();
+        },
+        onEvent() {
+          return () => {};
+        },
+        interrupt() {
+          return Promise.resolve();
+        },
+        async startTurn(text, authorized) {
+          if (!authorized()) throw new Error("Fixture turn denied");
+          const id = `turn-${deliveries.length + 1}`;
+          deliveries.push({ chatId: scope.chatId, threadId, text });
+          const held = holdTurn;
+          await held?.gate.wait();
+          if (held?.dropReply) throw new Error("Fixture lost the turn reply");
+          return {
+            id,
+            status: "completed",
+            messages: [{ id: `${id}-user`, role: "user", text, complete: true }],
+          };
+        },
+      });
+    },
+    (chatId) =>
+      session.snapshot().chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0),
+  );
   const connections = createConnections(session, (_scope, { database }) => {
     if (database === "offline")
       return Promise.reject(Object.assign(new Error("fixture"), { code: "TUNNEL" }));
@@ -58,6 +103,29 @@ export async function desktopSql(
           starts.push({ serverId, database, sql });
           if (sql === "SELECT fixture_error")
             return Promise.reject(new DbExecutionFailure("error", "QUERY"));
+          if (shareFixtures && sql.includes("pg_stat_activity")) {
+            return Promise.resolve({
+              columns: columns.map((heading, id) => ({ id, heading })),
+              rows: rows.map((row, id) => ({
+                id,
+                cells: row.map((value) => ({ value, sources: ["public"] })),
+              })),
+            });
+          }
+          if (shareFixtures && sql === "SELECT 43") {
+            return Promise.resolve({
+              columns: ["answer", "label", "answer"].map((heading, id) => ({ id, heading })),
+              rows: [
+                {
+                  id: 0,
+                  cells: ["first", "middle", "last"].map((value) => ({
+                    value,
+                    sources: ["public"],
+                  })),
+                },
+              ],
+            });
+          }
           return Promise.resolve({
             columns: [
               { id: 1, heading: "answer" },
@@ -88,7 +156,9 @@ export async function desktopSql(
       return { chat: "fixture", target: action.targetIds[0] ?? "", ...(text && { text }) };
     },
   });
-  const results = createResults(session);
+  const results = createResults(session, { now: () => resultTime });
+  const actions = createResultActions(session, results, prompts, agent);
+  let lastPreview: string | undefined;
   const queries = createSqlQueries({
     results,
     session,
@@ -99,20 +169,80 @@ export async function desktopSql(
     approval: prompts.approval,
     authorizeReplay: (scope, key) =>
       scope.sessionId === key.sessionId && scope.chatId === key.chatId,
-    settled: prompts.settleSql,
+    settled: (scope, key, reply) => prompts.settleSql(scope, key, reply, results.reference),
   });
   return {
     connectDb,
     connections,
+    agent,
+    results: {
+      ...actions,
+      previewCells(...args: Parameters<typeof actions.previewCells>) {
+        const preview = actions.previewCells(...args);
+        lastPreview = preview?.id;
+        return preview;
+      },
+    },
     submitSql: createSqlSubmission(session, connections, queries),
     controls: {
+      lastPreview: () => lastPreview,
+      async denyQueries(chatId: string, connectionId: string, count: number) {
+        const scope = session.scope(chatId);
+        for (let i = 0; i < count; i++) {
+          await queries.submitSql(
+            scope,
+            {
+              profileId: "fixture",
+              sessionId: scope.sessionId,
+              chatId,
+              dialogId: chatId,
+              turnId: "denials",
+              callId: String(i),
+            },
+            { connectionId, sql: "SELECT 42", delivery: "private" },
+            {
+              onPublished() {
+                const prompt = prompts
+                  .snapshot(session.snapshot().chats)
+                  .find(({ id }) => id === chatId)
+                  ?.prompts?.find(({ kind }) => kind === "sql");
+                if (!prompt) throw new Error("Missing rejection fixture prompt");
+                prompts.replyPrompt(prompt.id, { kind: "deny" });
+              },
+            },
+          );
+        }
+      },
+      enableShareFixtures() {
+        shareFixtures = true;
+      },
+      expireResults() {
+        resultTime += 15 * 60_000;
+        session.invalidate();
+      },
+      holdNextTurn() {
+        holdTurn = { gate: gate(), dropReply: false };
+      },
+      releaseTurn(dropReply = false) {
+        if (holdTurn) {
+          holdTurn.dropReply = dropReply;
+          holdTurn.gate.release();
+        }
+        holdTurn = undefined;
+      },
       fillResults(chatId: string) {
         const scope = session.scope(chatId);
         for (let index = 0; index < 64; index++) {
           results.save(scope, { columns: [], rows: [] }, "private");
         }
       },
-      start(chatId: string, connectionId: string, callId: string, toolId: string) {
+      start(
+        chatId: string,
+        connectionId: string,
+        callId: string,
+        toolId: string,
+        sql = "SELECT 42",
+      ) {
         const scope = session.scope(chatId);
         const tool = catalog.describe(scope, toolId);
         if (!tool) throw new Error("Missing SQL tool");
@@ -124,8 +254,7 @@ export async function desktopSql(
             tool: "execute_tool",
             toolId,
             revision: tool.revision,
-            args:
-              toolId === "postgres-locks" ? { connectionId } : { connectionId, sql: "SELECT 42" },
+            args: toolId === "postgres-locks" ? { connectionId } : { connectionId, sql },
           },
           {
             current: () => session.current(scope),
@@ -141,6 +270,7 @@ export async function desktopSql(
       async report() {
         return {
           starts,
+          deliveries,
           developments,
           replies: Object.fromEntries(replies),
           entries: await audit.entries({}),

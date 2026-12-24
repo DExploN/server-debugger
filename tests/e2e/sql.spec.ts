@@ -144,8 +144,9 @@ test("manual login clears secrets and a revised query goes to the selected conne
   await login.getByRole("button", { name: "Подключиться" }).click();
   await expect(login).toHaveCount(0);
   const prod = await connect(page, chat, "prod");
-  const stage = await page.getByRole("combobox").inputValue();
-  expect(stage).toMatch(/^db:/);
+  const activeConnection = page.getByRole("combobox");
+  await expect(activeConnection).toHaveValue(/^db:/);
+  const stage = await activeConnection.inputValue();
   await page.getByRole("button", { name: "Other", exact: true }).click();
   await page.getByRole("button", { name: "Manual", exact: true }).click();
   await expect(page.getByLabel("SQL-запрос", { exact: true })).toHaveValue("SELECT 42");

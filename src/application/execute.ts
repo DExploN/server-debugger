@@ -317,7 +317,7 @@ export function createExecution(ports: ExecutionPorts) {
         });
         return {
           ...reply,
-          ...(plan.action.kind === "sql" && ports.settled && { operatorResultId: id }),
+          ...(plan.action.kind === "sql" && request.onSettled && { operatorResultId: id }),
           ...(result.kind !== "denied" && result.kind !== "page" && { result }),
         };
       }
@@ -495,8 +495,15 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    const { utilityVersion, guard, pluginRecipient, editCommand, filePreview, onPublished } =
-      request;
+    const {
+      utilityVersion,
+      guard,
+      pluginRecipient,
+      editCommand,
+      filePreview,
+      onPublished,
+      onSettled,
+    } = request;
     const current = () => authorized(scope, key) && (guard?.current() ?? true);
     if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
@@ -529,6 +536,7 @@ export function createExecution(ports: ExecutionPorts) {
               ...(editCommand && { editCommand }),
               ...(filePreview && { filePreview }),
               ...(onPublished && { onPublished }),
+              ...(onSettled && { onSettled }),
               ...(pluginRecipient && { pluginRecipient }),
             },
             { key: id, fingerprint },
@@ -539,7 +547,7 @@ export function createExecution(ports: ExecutionPorts) {
         )
         .catch((): ActionReply => auditIo)
         .then((answer) => {
-          ports.settled?.(scope, key, answer);
+          onSettled?.(answer);
           return answer;
         })
         .finally(() => pending.delete(id));

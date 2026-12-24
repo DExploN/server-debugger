@@ -2,6 +2,7 @@ import type { Resolution } from "../application/approval";
 import { createApproval } from "../application/approval";
 import type { FormPorts } from "../application/plugins/forms";
 import type { ActionReply } from "../application/ports";
+import { classifiedSqlText } from "../application/audit-fields";
 import { isDbError } from "../contracts/database";
 import type { Scope, Session } from "../application/session";
 import type {
@@ -14,6 +15,7 @@ import type {
 } from "../contracts/approval";
 import type { FormValues } from "../contracts/sdk";
 import type { SessionView } from "../contracts/session";
+import type { ResultSummary, ResultView } from "../contracts/results";
 import { containerCommandText, containerRestartId, nginxLogsId } from "../domain/container";
 import type { Template } from "../domain/action";
 
@@ -94,6 +96,13 @@ export function createWorkbenchApproval(
     { chatId: string; view: Published; cancel(): void; reply?: (values: unknown) => boolean }
   >();
   const sqlCards = new Map<string, { scope: Scope; view: SqlPrompt | SqlResultCard }>();
+  const sqlResults = new Map<
+    string,
+    ResultSummary & {
+      scope: Scope;
+      agentData?: Extract<ResultView, { kind: "data" }>;
+    }
+  >();
   const templates = new Map<string, string>();
   let nextDocument = 0;
   let document: { documentId: number; routeRevision: number } | undefined;
@@ -211,7 +220,19 @@ export function createWorkbenchApproval(
         return views.length ? { ...chat, prompts: views } : chat;
       });
     },
-    settleSql(this: void, scope: Scope, key: string, reply: ActionReply) {
+    *sqlResults(scope: Scope) {
+      if (!session.current(scope)) return;
+      for (const { scope: owner, ...result } of sqlResults.values()) {
+        if (owner === scope) yield result;
+      }
+    },
+    settleSql(
+      this: void,
+      scope: Scope,
+      key: string,
+      reply: ActionReply,
+      current: (scope: Scope, id: string) => unknown,
+    ) {
       const card = sqlCards.get(key);
       if (card?.scope !== scope || card.view.kind !== "sql" || !session.current(scope)) return;
       const {
@@ -239,6 +260,21 @@ export function createWorkbenchApproval(
         scope,
         view: { ...view, kind: "sql-result", status, reason, resultId, issue },
       });
+      if (resultId && current(scope, resultId)) {
+        for (const [id, { scope }] of sqlResults) {
+          if (!current(scope, id)) sqlResults.delete(id);
+        }
+        sqlResults.set(resultId, {
+          id: resultId,
+          scope,
+          serverId: view.serverId,
+          mode: view.delivery,
+          sql: classifiedSqlText(view.sql)?.value ?? "",
+          ...(view.delivery === "agent" &&
+            reply.status !== "denied" &&
+            reply.result?.kind === "data" && { agentData: reply.result }),
+        });
+      }
       const finished = [...sqlCards].filter(([, entry]) => entry.view.kind === "sql-result");
       if (finished.length > 32 && finished[0]) sqlCards.delete(finished[0][0]);
       session.invalidate();

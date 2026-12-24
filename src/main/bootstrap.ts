@@ -16,6 +16,7 @@ import { createAgentSessions } from "../application/agent/session";
 import { createDevelopment } from "../application/agent/development";
 import { createDiagnosticCatalog } from "../application/agent/diagnostic-catalog";
 import { createSqlQueries } from "../application/db/query";
+import { createResults } from "../application/results";
 import { isSqlTool } from "../application/plugins/catalog";
 import { createSqlSubmission } from "./sql";
 import { createConnections } from "../application/db/connections";
@@ -44,6 +45,7 @@ import {
 import { createTunnelAdapter } from "../host/ssh/tunnel";
 import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
+import { createResultActions } from "./results";
 import { openWindow, prepareDesktop } from "./window";
 
 async function loadTargetRegistry(directory: string): Promise<{
@@ -238,13 +240,15 @@ async function startDesktop() {
       drivers: { postgres, clickhouse, mysql, mariadb: mysql },
       connections,
     });
+  const results = createResults(session);
   const sql =
     connections &&
     createSqlQueries({
       ...execution,
       catalog,
       connections,
-      settled: prompts.settleSql,
+      results,
+      settled: (scope, key, reply) => prompts.settleSql(scope, key, reply, results.reference),
     });
   const submitSql = connections && sql && createSqlSubmission(session, connections, sql);
   const invokeTool = files ? files.invoke : createToolInvoker(catalog, execute);
@@ -290,6 +294,7 @@ async function startDesktop() {
       ...(submitSql && { submitSql }),
       agent,
       approval: prompts,
+      results: createResultActions(session, results, prompts, agent),
       ...(comparisons && { comparisons }),
       ...(development && { development }),
       ...(drafts && { studio: drafts }),

@@ -1,6 +1,7 @@
 import type { ConnectionId } from "../../contracts/database";
 import type { ToolCall } from "../../contracts/plugin";
 import type { Mode } from "../../contracts/results";
+import { utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
 import { createExecution } from "../execute";
 import { hasFields } from "../fields";
@@ -60,7 +61,10 @@ function isOperatorSql(input: unknown): input is OperatorSql {
 
 function capReply(reply: ActionReply, maxBytes: number): ActionReply {
   if (reply.status === "denied" || reply.result?.kind !== "data") return reply;
-  return { ...reply, result: capResultData(reply.result, maxBytes) };
+  const { operatorResultId: _id, result, ...delivery } = reply;
+  // Reserve the tool response envelope before fitting complete table rows.
+  const envelope = utf8Size(JSON.stringify(delivery)) + ',"result":'.length;
+  return { ...reply, result: capResultData(result, Math.min(maxBytes, sqlResultLimit - envelope)) };
 }
 
 export function createSqlQueries({
@@ -68,7 +72,7 @@ export function createSqlQueries({
   connections,
   settled,
   ...ports
-}: Omit<ExecutionPorts, "executor" | "prepareAction" | "settled"> & {
+}: Omit<ExecutionPorts, "executor" | "prepareAction"> & {
   catalog: Pick<ReturnType<typeof createCatalog>, "describe" | "actionGuard">;
   connections: Pick<ReturnType<typeof createConnections>, "owns" | "target" | "driver">;
   settled?(this: void, scope: Scope, key: string, reply: ActionReply): void;
@@ -76,10 +80,6 @@ export function createSqlQueries({
   const reviewKey = (key: ActionKey) => ports.audit.fingerprint("sql-review", key);
   const execute = createExecution({
     ...ports,
-    ...(settled && {
-      settled: (scope: Scope, key: ActionKey, reply: ActionReply) =>
-        settled(scope, reviewKey(key), reply),
-    }),
     executor: {
       start() {
         throw new Error("Expected a prepared database connection");
@@ -198,15 +198,22 @@ export function createSqlQueries({
     if (postgresOnly && connections.target(scope, input.connectionId).engine !== "postgres")
       return invalid;
     const identity = { ...key, actionId };
-    const reply = await execute(scope, {
-      key: identity,
-      utilityVersion: version,
-      input,
-      ...options,
-    });
+    const reply = capReply(
+      await execute(scope, {
+        key: identity,
+        utilityVersion: version,
+        input,
+        ...options,
+        ...(settled && {
+          onSettled: (answer: ActionReply) =>
+            settled(scope, reviewKey(identity), capReply(answer, budget)),
+        }),
+      }),
+      budget,
+    );
     if (reply.status === "denied") return reply;
     const { operatorResultId: _id, ...delivery } = reply;
-    return capReply(delivery, budget);
+    return delivery;
   }
 
   return {

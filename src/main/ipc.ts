@@ -37,6 +37,8 @@ import {
 import type { createAgentSessions } from "../application/agent/session";
 import type { createDevelopment } from "../application/agent/development";
 import type { Session } from "../application/session";
+import { isPageQuery, isResultId, isResultNote, isResultSelection } from "../contracts/results";
+import type { createResultActions } from "./results";
 import {
   hasFields,
   isServerSelection,
@@ -58,7 +60,8 @@ interface Services {
     input: SqlSubmission,
     current: () => boolean,
   ): Promise<void>;
-  agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot">;
+  agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
+  results?: ReturnType<typeof createResultActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
   studio?: Pick<
@@ -99,6 +102,7 @@ export function registerIpc({
   submitSql,
   agent,
   studio,
+  results,
   development,
   approval,
   comparisons,
@@ -132,9 +136,10 @@ export function registerIpc({
   }
 
   function revoke() {
-    const confirmed = binding?.confirmed;
+    const previous = binding;
     binding = undefined;
-    if (confirmed) {
+    if (previous?.confirmed) {
+      results?.discardPreviews(previous);
       comparisons?.bind(false);
       approval?.bind(false);
       actions.cancelContainerRequests?.();
@@ -251,7 +256,7 @@ export function registerIpc({
 
   function serviceAction<S, K extends string, T>(
     service: S | undefined,
-    run: (service: S, value: Record<K, unknown>, current: () => boolean) => Promise<T>,
+    run: (service: S, value: Record<K, unknown>, current: () => boolean, grant: Binding) => T,
     ...fields: K[]
   ) {
     return withBinding(
@@ -259,7 +264,8 @@ export function registerIpc({
         if (!service) return denied;
         const current = () => authorize(grant, frame);
         try {
-          const result = await run(service, value, current);
+          const pending = run(service, value, current, grant);
+          const result = pending instanceof Promise ? await pending : pending;
           return current() ? result : denied;
         } catch {
           return denied;
@@ -417,6 +423,53 @@ export function registerIpc({
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
     }, "chatId"),
+    [sessionChannels.listResults]: serviceAction(
+      results,
+      (service, { chatId }) =>
+        isSessionIdentifier(chatId) ? { ok: true, value: service.listResults(chatId) } : denied,
+      "chatId",
+    ),
+    [sessionChannels.readResultPage]: serviceAction(
+      results,
+      (service, { chatId, id, query }) => {
+        if (!isSessionIdentifier(chatId) || !isResultId(id) || !isPageQuery(query)) return denied;
+        const value = service.readResultPage(chatId, id, query);
+        return value ? { ok: true, value } : denied;
+      },
+      "chatId",
+      "id",
+      "query",
+    ),
+    [sessionChannels.previewCells]: serviceAction(
+      results,
+      (service, { id, pick }, _current, grant) => {
+        if (!isResultId(id) || !isResultSelection(pick)) return denied;
+        const value = service.previewCells(id, pick, grant);
+        return value ? { ok: true, value } : denied;
+      },
+      "id",
+      "pick",
+    ),
+    [sessionChannels.discardPreview]: serviceAction(
+      results,
+      (service, { previewId }, _current, grant) => {
+        if (!isResultId(previewId)) return denied;
+        service.discardPreview(previewId, grant);
+        return accepted;
+      },
+      "previewId",
+    ),
+    [sessionChannels.shareCells]: serviceAction(
+      results,
+      async (service, { previewId, note }, current, grant) => {
+        if (!isResultId(previewId) || !isResultNote(note)) return denied;
+        return (await service.shareCells(previewId, note, grant, current))
+          ? accepted
+          : { ok: false, code: "STALE" };
+      },
+      "previewId",
+      "note",
+    ),
     [sessionChannels.sendMessage]: serviceAction(
       agent,
       async (service, { chatId, text }, current) => {
@@ -678,6 +731,7 @@ export function attachSession(
       | "connectDb"
       | "submitSql"
       | "agent"
+      | "results"
       | "development"
       | "studio"
       | "approval"
@@ -694,6 +748,7 @@ export function attachSession(
     ...(overrides?.submitSql && { submitSql: overrides.submitSql }),
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.studio && { studio: overrides.studio }),
+    ...(overrides?.results && { results: overrides.results }),
     ...(overrides?.development && { development: overrides.development }),
     ...(overrides?.approval && { approval: overrides.approval }),
     ...(overrides?.comparisons && { comparisons: overrides.comparisons }),

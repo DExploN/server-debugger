@@ -21,8 +21,11 @@ export function Chat({
   const {
     chat,
     actions,
+    draft,
     ready,
     servers,
+    shareStatus,
+    turn,
     sqlDraft: { open: manual, connectionId, sql },
   } = useChat(chatId);
   const store = useChatStore();
@@ -32,6 +35,13 @@ export function Chat({
   const busy = useRef(false);
   const serverIds = chat?.serverIds ?? [];
   const available = chat?.databases ?? [];
+  const shareDisabled =
+    !ready ||
+    !serverIds.length ||
+    Boolean(turn || draft.pending) ||
+    shareStatus === "pending" ||
+    chat?.agent?.availability === "unavailable" ||
+    (chat?.agent?.availability === "disconnected" && chat.agent.turns.length > 0);
   const canSubmit = ready && isSql(sql) && available.some(({ id }) => id === connectionId);
   async function propose() {
     if (!canSubmit || busy.current) return;
@@ -76,6 +86,8 @@ export function Chat({
             key={prompt.kind === "sql" ? prompt.key : prompt.id}
             item={prompt}
             disabled={!ready}
+            shareDisabled={shareDisabled}
+            shareCells={(previewId, note) => store.shareCells(chatId, previewId, note)}
             chatId={chatId}
             connections={available}
             {...(onDevelop && { onDevelop })}
