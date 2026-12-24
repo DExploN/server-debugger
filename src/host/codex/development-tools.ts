@@ -41,7 +41,6 @@ Message shapes by capability (args are scalar strings, numbers or booleans):
 - ssh: {op:"ssh",toolId,args} for an approved SSH template
 - ssh-proposal: {op:"proposeSsh",target,command} for a command requiring operator review
 - files: {op:"readFile",target,path}, {op:"compare",from:{serverId,path},to:{serverId,path}}, {op:"writeFile",diffId}
-- sql: {op:"query",connectionId,sql}
 - pipeline (also requires files): {op:"runPipeline",args}
 - form / editor: {op:"form"|"editor",schema:{title,fields:[{id,label,type,privacy,required}]}}
 - table: {op:"table",resultId}

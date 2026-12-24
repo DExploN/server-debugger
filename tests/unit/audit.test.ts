@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, test as base } from "vitest";
 import type { AuditOptions } from "../../src/application/audit-types";
-import { createResults } from "../../src/application/results";
 import { createSession, type Scope } from "../../src/application/session";
 import type { Table } from "../../src/contracts/results";
 import type { Action, Plan } from "../../src/domain/action";
@@ -40,13 +39,7 @@ const sftp: Action = {
   source,
 };
 
-const sql: Action = {
-  kind: "sql",
-  targetIds: [prod.id],
-  resources: [{ kind: "database", targetId: prod.id, connectionId: "fixture-db" }],
-  connectionId: "fixture-db",
-  text: "SELECT value FROM fixture",
-};
+const privateCommand = "echo reviewed";
 
 const table: Table = {
   columns: [{ id: 1, heading: "HEADER_PASSWORD" }],
@@ -74,7 +67,6 @@ function describe({ action }: Plan, chat: string): AuditDetails {
     target: action.targetIds[0] === stage.id ? stage.alias : prod.alias,
     ...(kind === "ssh" &&
       action.command.kind === "text" && { text: publicText(action.command.text) }),
-    ...(kind === "sql" && { dbms: "postgres", database: "fixture", text: publicText(action.text) }),
     ...(kind === "sftp" && {
       paths: [action.source.path, ...(action.destination ? [action.destination.path] : [])].map(
         publicText,
@@ -133,17 +125,19 @@ test("dispatch order survives reversed completion", async ({ profile }) => {
     ...describe(input, input.scope === a ? "A" : "B"),
     ...(input.action.kind === "ssh" ? { stdin: publicText("permitted input") } : {}),
   }));
-  const [query, transfer, command] = await Promise.all([
-    audit.prepare(plan(a, "sql", sql, "private")),
+  const [privateCall, transfer, command] = await Promise.all([
+    audit.prepare(
+      plan(a, "private", { ...ssh, command: { kind: "text", text: privateCommand } }, "private"),
+    ),
     audit.prepare(plan(b, "sftp", sftp)),
     audit.prepare(plan(a, "ssh")),
   ]);
   const rawIntent = await readFile(file(a, prod.id), "utf8");
   expect(rawIntent.length).toBeGreaterThan(0);
   expect(await audit.entries({})).toEqual([]);
-  expect([audit.sent(command), audit.sent(transfer), audit.sent(query)]).toEqual([1, 2, 3]);
+  expect([audit.sent(command), audit.sent(transfer), audit.sent(privateCall)]).toEqual([1, 2, 3]);
 
-  await audit.finish(query, { status: "ok", table });
+  await audit.finish(privateCall, { status: "ok", table });
   await audit.finish(transfer, { status: "ok" });
   await audit.finish(command, {
     status: "error",
@@ -161,14 +155,14 @@ test("dispatch order survives reversed completion", async ({ profile }) => {
   expect(leakSites({ rawIntent, rawFiles, restored }, ["PRIVATE_ROW", "HEADER_PASSWORD"])).toEqual(
     [],
   );
-  expect(rawFiles[0]).toContain(sql.text);
+  expect(rawFiles[0]).toContain(privateCommand);
   expect(rawFiles[0]).not.toContain(source.path);
   expect(rawFiles[1]).toContain(source.path);
-  expect(rawFiles[1]).not.toContain(sql.text);
+  expect(rawFiles[1]).not.toContain(privateCommand);
   expect(restored.map(({ seq, type }) => [seq, type])).toEqual([
     [1, "SSH"],
     [2, "SFTP"],
-    [3, "SQL"],
+    [3, "SSH"],
   ]);
   expect(restored[0]).toMatchObject({
     version: 1,
@@ -194,11 +188,9 @@ test("dispatch order survives reversed completion", async ({ profile }) => {
     paths: [source.path],
   });
   expect(restored[2]).toMatchObject({
-    dbms: "postgres",
-    database: "fixture",
-    text: sql.text,
-    mode: "private",
-    rowCount: 2,
+    type: "SSH",
+    text: privateCommand,
+    status: "ok",
   });
   expect(await reopened.entries({ chatId: a.chatId, serverId: prod.id })).toEqual([
     restored[0],
@@ -208,7 +200,7 @@ test("dispatch order survives reversed completion", async ({ profile }) => {
   expect(await reopened.entries({ chatId: b.chatId, serverId: prod.id })).toEqual([]);
   expect(await reopened.unresolved()).toEqual([]);
   expect(await reopened.entries({})).toEqual(restored);
-  expect(leakSites({ restored }, [command.key, transfer.key, query.key])).toEqual([]);
+  expect(leakSites({ restored }, [command.key, transfer.key, privateCall.key])).toEqual([]);
 });
 
 test("rejecting a send consumes its number and leaves an unknown result distinct from cancellation", async ({
@@ -541,9 +533,7 @@ test("mixed and unclassified fields are hidden before persistence", async ({ pro
   expect(restored).toMatchObject([{ seq: 1, status: "error" }]);
 });
 
-test("unclassified SSH and SQL text and SFTP paths stay out of the journal", async ({
-  profile,
-}) => {
+test("unclassified SSH text and SFTP paths stay out of the journal", async ({ profile }) => {
   const { a, b, file, open } = fixture(profile);
   const audit = await open((input) => ({
     chat: input.scope === a ? "A" : "B",
@@ -552,7 +542,6 @@ test("unclassified SSH and SQL text and SFTP paths stay out of the journal", asy
   const hiddenSource = { ...source, path: "/fixture/UNCLASSIFIED_SFTP_PATH" };
   const operations = [
     plan(a, "ssh", { ...ssh, command: { kind: "text", text: "echo UNCLASSIFIED_SSH_TEXT" } }),
-    plan(a, "sql", { ...sql, text: "SELECT 'UNCLASSIFIED_SQL_TEXT'" }),
     plan(b, "sftp", { ...sftp, source: hiddenSource, resources: [hiddenSource] }),
   ];
   for (const operation of operations) {
@@ -567,13 +556,9 @@ test("unclassified SSH and SQL text and SFTP paths stay out of the journal", asy
     readFile(file(b, stage.id), "utf8"),
   ]);
   expect(
-    leakSites({ rawFiles, restored }, [
-      "UNCLASSIFIED_SSH_TEXT",
-      "UNCLASSIFIED_SQL_TEXT",
-      "UNCLASSIFIED_SFTP_PATH",
-    ]),
+    leakSites({ rawFiles, restored }, ["UNCLASSIFIED_SSH_TEXT", "UNCLASSIFIED_SFTP_PATH"]),
   ).toEqual([]);
-  expect(restored.map(({ type }) => type)).toEqual(["SSH", "SQL", "SFTP"]);
+  expect(restored.map(({ type }) => type)).toEqual(["SSH", "SFTP"]);
 });
 
 test("public output truncates at the configured UTF-8 byte limit", async ({ profile }) => {
@@ -596,29 +581,3 @@ test("public output truncates at the configured UTF-8 byte limit", async ({ prof
     { seq: 3, stdout: "ok", truncated: true },
   ]);
 });
-
-test.for(["private", "save"] as const)(
-  "%s audit keeps only the row count through selective release",
-  async (mode, { profile }) => {
-    const { a, file, open, session } = fixture(profile);
-    const audit = await open();
-    const intent = await audit.prepare(plan(a, "query", sql, mode));
-    audit.sent(intent);
-    await audit.finish(intent, { status: "ok", table });
-    const path = file(a, prod.id);
-    const before = await readFile(path, "utf8");
-
-    const results = createResults(session);
-    const result = results.save(a, table, mode);
-    const selected = results.preview(a, result, { rowIds: [1], columnIds: [1] });
-    if (selected.kind !== "preview") throw new Error("Expected a selection preview");
-    const released = results.release(a, selected.id, "share one cell");
-    expect(released).toMatchObject({ kind: "disclosure", rows: [["PRIVATE_ROW_SELECTED"]] });
-
-    const restored = await (await open()).entries({});
-    const after = await readFile(path, "utf8");
-    expect(leakSites({ before, after, restored }, ["PRIVATE_ROW", "HEADER_PASSWORD"])).toEqual([]);
-    expect(after).toBe(before);
-    expect(restored).toMatchObject([{ type: "SQL", mode, rowCount: 2 }]);
-  },
-);

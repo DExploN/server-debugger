@@ -1,4 +1,3 @@
-import type { DbError } from "./db/driver";
 import type { AuditEntry, AuditFilter } from "../contracts/audit";
 import type { Table } from "../contracts/results";
 import type { Effect, Plan } from "../domain/action";
@@ -10,10 +9,10 @@ interface ClassifiedText {
 }
 
 export type Outcome =
-  | { readonly status: "notSent"; readonly reason?: "SPAWN" | "CANCELLED" | DbError }
+  | { readonly status: "notSent"; readonly reason?: "SPAWN" | "CANCELLED" | "PERMISSION" }
   | {
       readonly status: AuditEntry["status"];
-      readonly reason?: "TIMEOUT" | "CANCELLED" | "STATUS_LOST" | DbError;
+      readonly reason?: "TIMEOUT" | "CANCELLED" | "STATUS_LOST" | "PERMISSION";
       readonly truncated?: true;
       readonly stdout?: ClassifiedText;
       readonly stderr?: ClassifiedText;
@@ -63,8 +62,6 @@ interface AuditDescription {
   /** Display metadata supplied by the host. */
   readonly chat: string;
   readonly target: string;
-  readonly dbms?: string;
-  readonly database?: string;
   readonly text?: ClassifiedText;
   readonly paths?: readonly ClassifiedText[];
   readonly headers?: ClassifiedText;

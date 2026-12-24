@@ -1,19 +1,8 @@
-import { clickhouseExtraCases, databaseCases } from "../environment/db/cases.mjs";
-import { mysqlExtraCases } from "../environment/db/mysql-cases.mjs";
-
 const repeated = (file, names, variants = ["default"]) =>
   variants.flatMap((variant) =>
     names.map((name) => [`tests/integration/${file}.test.ts`, name, variant]),
   );
-const sql = (engine, extra = []) =>
-  [...databaseCases, ...extra, "observer", "downLive", "down"].flatMap((variant) =>
-    repeated("database", [`${engine} reader over tunnel: ${variant}`], [variant]),
-  );
 const ready = repeated("ssh-ready", ["runner separates marked SSH actions from readiness probes"]);
-const locks = repeated("postgres-locks", [
-  "postgres-locks proposes private diagnostics for the observed pair",
-]);
-
 export const integrationCases = {
   environment: repeated("environment", [
     "runner has isolated writable directories and read-only workspace inputs",
@@ -78,13 +67,6 @@ export const integrationCases = {
       "append",
     ],
   ),
-  tunnel: repeated("tunnel", ["only via allowed jump"], ["allowed", "down"]),
-  "db-postgres": sql("postgres"),
-  "db-mysql": sql("mysql", Object.keys(mysqlExtraCases)),
-  "db-mariadb": sql("mariadb", Object.keys(mysqlExtraCases)),
-  "db-pair": repeated("mysql-pair", ["same port different databases"]),
-  "db-clickhouse": sql("clickhouse", clickhouseExtraCases),
-  "db-locks": locks,
   "plugin-stop": repeated(
     "plugin-stop",
     ["stopping a compiled SDK invocation before and after the write barrier"],

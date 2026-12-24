@@ -1,13 +1,9 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { isIPv4 } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { runExecCases, runPluginStopCases } from "./break-ssh.mjs";
-import { preparePostgres, runPostgresCases, runPostgresLocks, stopPostgres } from "./db.mjs";
-import { prepareClickhouse, runClickhouseCases } from "./db/clickhouse.mjs";
-import { observeMysqlPair, prepareMysql, runMysqlCases, verifyMysqlPair } from "./db/mysql.mjs";
 import { cleanupRun } from "./cleanup.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import {
@@ -21,12 +17,11 @@ import { runPipelineCases } from "./pipeline.mjs";
 import { runSessionCases } from "./session-cases.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
-import { databaseForwarding, prepareSsh, refuseDatabaseForward } from "./ssh.mjs";
+import { prepareSsh } from "./ssh.mjs";
 import { runSftpCases, sftpMarker } from "./sftp.mjs";
 import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
 export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
-const databasePorts = { postgres: 5432, clickhouse: 8123, mysql: 3306, mariadb: 3306 };
 const runner = "test-runner";
 const markerPath = "/output/environment.ok";
 const timeout = 30_000;
@@ -67,16 +62,7 @@ export function createRuntime(root, engine, controller, signal) {
   const inspect = async (kind, ids) =>
     JSON.parse(await docker([kind, "inspect", ...ids], { timeout, signal }));
 
-  async function test(
-    scope,
-    testCase,
-    files,
-    environment = [],
-    nodeOptions = [],
-    protectedMarker,
-    input,
-    lockPrefix,
-  ) {
+  async function test(scope, testCase, files, environment = [], nodeOptions = [], protectedMarker) {
     const started = performance.now();
     const report = (phase, code = "TEST") =>
       Object.assign(new Error(code), {
@@ -98,34 +84,19 @@ export function createRuntime(root, engine, controller, signal) {
           "-T",
           ...environment.flatMap((value) => ["-e", value]),
           runner,
-          ...(input === undefined
-            ? []
-            : [
-                "sh",
-                "-ec",
-                lockPrefix
-                  ? 'IFS= read -r SD_DB_PASSWORD; export SD_DB_PASSWORD; status=0; timeout -k 2 45 "$@" 2>&1 || status=$?; touch "$SD_DB_LOCK_PREFIX.stopped"; exit "$status"'
-                  : 'IFS= read -r SD_DB_PASSWORD; IFS= read -r SD_DB_SECOND_PASSWORD || true; export SD_DB_PASSWORD SD_DB_SECOND_PASSWORD; exec "$@" 2>&1',
-                "sh",
-              ]),
           "node",
           ...nodeOptions,
           "--test",
           "--test-reporter=tap",
           ...files,
         ],
-        { timeout: 60_000, signal: lockPrefix ? undefined : signal, input },
+        { timeout: 60_000, signal },
       );
     } catch (error) {
       const stdout = typeof error?.stdout === "string" ? error.stdout : "";
       const stderr = typeof error?.stderr === "string" ? error.stderr : "";
       const phase = /^TAP version /m.test(stdout) ? "tap" : "exec";
-      const disclosed = hasMarker(stdout) || hasMarker(stderr);
-      const dbDisclosure =
-        input === undefined
-          ? undefined
-          : /^ +code: '(DB_(?:REPLY|APPROVAL|AUDIT)_DISCLOSURE)'$/m.exec(stdout)?.[1];
-      throw report(phase, disclosed ? "DISCLOSURE" : (dbDisclosure ?? "TEST"));
+      throw report(phase, hasMarker(stdout) || hasMarker(stderr) ? "DISCLOSURE" : "TEST");
     }
     if (hasMarker(tap)) throw report("tap", "DISCLOSURE");
     const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
@@ -142,9 +113,7 @@ export function createRuntime(root, engine, controller, signal) {
       const variant =
         environment
           .find((value) =>
-            /^SD_(?:(?:SSH_(?:TRUST|EXEC)|SFTP|PIPELINE|DB|TUNNEL)_CASE|PLUGIN_STOP_PHASE)=/.test(
-              value,
-            ),
+            /^(?:SD_(?:SSH_(?:TRUST|EXEC)|SFTP|PIPELINE)_CASE|SD_PLUGIN_STOP_PHASE)=/.test(value),
           )
           ?.split("=")[1] ?? "default";
       const names = [...tap.matchAll(/^ok \d+ - (.+)$/gm)].map((match) => match[1]);
@@ -239,11 +208,6 @@ export function createRuntime(root, engine, controller, signal) {
         "NETWORK",
       );
 
-      if (Object.hasOwn(expected.networks, "back")) {
-        const ip = NetworkSettings.Networks[config.networks.back.name]?.IPAddress;
-        expect(isIPv4(ip ?? ""), "NETWORK");
-        (scope.backIps ??= Object.create(null))[service] = ip;
-      }
       const mounts = Mounts.filter(({ Type }) => Type !== "tmpfs");
       expect(
         mounts.length === (expected.volumes?.length ?? 0) &&
@@ -354,7 +318,7 @@ export function createRuntime(root, engine, controller, signal) {
       }
     },
     async verifyInitial(scope, [scenario]) {
-      const { nodes, databases = [] } = scenarios[scenario];
+      const { nodes } = scenarios[scenario];
       if (scenario === "ssh-trust") {
         const run = { exec: scope.exec };
         await prepareSsh(run, nodes, await prepareTrustServer(run));
@@ -375,48 +339,7 @@ export function createRuntime(root, engine, controller, signal) {
             );
           },
         };
-        const forwarding = (server) => {
-          const engine = databases[servers.indexOf(server)];
-          return engine ? databaseForwarding(`${engine}:${databasePorts[engine]}`) : [];
-        };
-        const { aliases, configPath } = await prepareSsh(run, nodes, forwarding);
-        if (databases[0] === "postgres") {
-          await preparePostgres(
-            run,
-            scope.backIps.postgres,
-            scenario === "tunnel" ? undefined : scope.backIps["server-1"],
-          );
-          if (scenario !== "sessions" && scenario !== "reopen") return;
-        }
-        if (databases[0] === "clickhouse") {
-          scope.clickhousePassword = await prepareClickhouse(
-            run,
-            scope.backIps.clickhouse,
-            scope.backIps["server-1"],
-          );
-          return;
-        }
-        if (databases.length && databases[0] !== "postgres") {
-          scope.mysql = await Promise.all(
-            databases.map((service, index) =>
-              prepareMysql(
-                run,
-                service,
-                servers[index],
-                scope.backIps[service],
-                scope.backIps[servers[index]],
-                databases.length === 2,
-              ),
-            ),
-          );
-          if (scenario === "db-pair") {
-            await Promise.all([
-              refuseDatabaseForward(run, aliases[0], "mariadb:3306"),
-              refuseDatabaseForward(run, aliases[1], "mysql:3306"),
-            ]);
-          }
-          return;
-        }
+        const { aliases, configPath } = await prepareSsh(run, nodes);
         const config = await run.exec(runner, ["cat", configPath]);
         const configuredAliases = [
           ...new Set(
@@ -524,29 +447,6 @@ export function createRuntime(root, engine, controller, signal) {
             sftpMarker,
           ),
         );
-      } else if (scenario === "db-postgres" || scenario === "db-clickhouse") {
-        const engine = scenario === "db-clickhouse" ? "clickhouse" : "postgres";
-        const run = { exec: scope.exec };
-        const runCase = (name, password) =>
-          test(
-            scope,
-            scenario,
-            files,
-            [`SD_DB_CASE=${name}`, `SD_DB_ENGINE=${engine}`],
-            ["--experimental-transform-types"],
-            password,
-            `${password}\n`,
-          );
-        if (engine === "clickhouse") {
-          await runClickhouseCases(
-            run,
-            scope.backIps.clickhouse,
-            scope.clickhousePassword,
-            runCase,
-          );
-        } else {
-          await runPostgresCases(run, scope.backIps.postgres, runCase);
-        }
       } else if (scenario === "sessions" || scenario === "reopen") {
         const run = {
           ...scope.ssh.run,
@@ -569,58 +469,6 @@ export function createRuntime(root, engine, controller, signal) {
           scope.sessionMarker = evidence.marker;
           scope.probeClient = evidence.probe;
         }
-      } else if (scenario === "db-locks") {
-        // Keep database cleanup commands available when the test is interrupted.
-        const run = { exec: (service, args, options) => exec(scope, service, args, options) };
-        await runPostgresLocks(
-          run,
-          ({ waiter, blocker }, password, prefix) =>
-            test(
-              scope,
-              scenario,
-              files,
-              [`SD_DB_WAITER=${waiter}`, `SD_DB_BLOCKER=${blocker}`, `SD_DB_LOCK_PREFIX=${prefix}`],
-              ["--experimental-transform-types"],
-              password,
-              `${password}\n`,
-              prefix,
-            ),
-          signal,
-        );
-      } else if (scenario === "db-mysql" || scenario === "db-mariadb") {
-        const [db] = scope.mysql;
-        await runMysqlCases({ exec: scope.exec }, db, (name, password) =>
-          test(
-            scope,
-            scenario,
-            files,
-            [`SD_DB_CASE=${name}`, `SD_DB_ENGINE=${db.service}`],
-            ["--experimental-transform-types"],
-            password,
-            `${password}\n`,
-          ),
-        );
-      } else if (scenario === "db-pair") {
-        const [mysql, maria] = scope.mysql;
-        const checks = await Promise.allSettled([
-          test(
-            scope,
-            scenario,
-            files,
-            [],
-            ["--experimental-transform-types"],
-            [mysql.password, maria.password],
-            `${mysql.password}\n${maria.password}\n`,
-          ),
-          observeMysqlPair({ exec: scope.exec }, scope.mysql),
-        ]);
-        for (const check of checks) if (check.status === "rejected") throw check.reason;
-        await verifyMysqlPair(scope.mysql);
-      } else if (scenario === "tunnel") {
-        const flags = ["--experimental-transform-types"];
-        await test(scope, scenario, files, ["SD_TUNNEL_CASE=allowed"], flags);
-        await stopPostgres({ exec: scope.exec }, scope.backIps.postgres);
-        await test(scope, scenario, files, ["SD_TUNNEL_CASE=down"], flags);
       } else if (scenario === "pipeline") {
         await runPipelineCases(scope.ssh.run, (environment) =>
           test(
@@ -648,11 +496,7 @@ export function createRuntime(root, engine, controller, signal) {
     },
     async compare(scope, [scenario]) {
       if (scenario === "sessions" || scenario === "reopen") return scope.sessionMarker;
-      if (
-        scenarios[scenario].databases ||
-        ["ssh-trust", "ssh-exec", "sftp", "pipeline", "plugin-stop"].includes(scenario)
-      )
-        return;
+      if (["ssh-trust", "ssh-exec", "sftp", "pipeline", "plugin-stop"].includes(scenario)) return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);
         return;

@@ -59,13 +59,6 @@ export interface ResultDisclosure extends Projection {
   comment: string;
 }
 
-export interface PageQuery {
-  search: string;
-  offset: number;
-  limit: number;
-  audience?: "agent";
-}
-
 export interface ResultPage {
   kind: "page";
   columns: Column[];
@@ -73,24 +66,6 @@ export interface ResultPage {
   matches: number;
   truncated: boolean;
 }
-
-export interface ResultSummary {
-  id: ResultId;
-  serverId: string;
-  mode: Mode;
-  sql: string;
-}
-
-export interface ResultActions {
-  listResults(chatId: string): Promise<ResultSummary[]>;
-  readResultPage(chatId: string, id: ResultId, query: PageQuery): Promise<ResultPage>;
-  previewCells(id: ResultId, pick: ResultSelection): Promise<ResultPreview>;
-  discardPreview(previewId: PreviewId): Promise<void>;
-  shareCells(previewId: PreviewId, note: string): Promise<void>;
-}
-
-export const maxResultSearch = 1024;
-export const maxResultNote = 1024;
 
 function isPosition(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -102,44 +77,6 @@ function isText(value: unknown): value is string {
 
 export function isResultId(value: unknown): value is string {
   return isText(value) && value.length > 0 && value.length <= 256;
-}
-
-export function isPageQuery(value: unknown): value is PageQuery {
-  return (
-    (hasFields(value, "search", "offset", "limit") ||
-      (hasFields(value, "search", "offset", "limit", "audience") && value.audience === "agent")) &&
-    isText(value.search) &&
-    value.search.length <= maxResultSearch &&
-    isPosition(value.offset) &&
-    isPosition(value.limit) &&
-    value.limit >= 1 &&
-    value.limit <= 100
-  );
-}
-
-export function isResultSelection(value: unknown): value is ResultSelection {
-  return (
-    hasFields(value, "rowIds", "columnIds") &&
-    isArrayOf(value.rowIds, isPosition, 100_000) &&
-    isArrayOf(value.columnIds, isPosition, 100_000)
-  );
-}
-
-export function isResultNote(value: unknown): value is string {
-  return isText(value) && value.length <= maxResultNote;
-}
-
-export function isResultSummaries(value: unknown): value is ResultSummary[] {
-  return isArrayOf(
-    value,
-    (item): item is ResultSummary =>
-      hasFields(item, "id", "serverId", "mode", "sql") &&
-      isResultId(item.id) &&
-      isResultId(item.serverId) &&
-      isText(item.sql) &&
-      (item.mode === "agent" || item.mode === "private" || item.mode === "save"),
-    64,
-  );
 }
 
 function isColumn(value: unknown): value is Column {

@@ -19,7 +19,6 @@ services:
     command: ["sleep", "infinity"]
     networks:
       - front
-      - back
 
   server-2:
     image: server-debugger-ssh:local
@@ -30,58 +29,8 @@ services:
     networks:
       - front
 
-  postgres:
-    image: server-debugger-postgres:18.2-local
-    pull_policy: never
-    entrypoint: ["sleep"]
-    command: ["infinity"]
-    profiles:
-      - postgres
-    tmpfs:
-      - /var/lib/postgresql
-    networks:
-      - back
-
-  clickhouse:
-    image: server-debugger-clickhouse:26.2.4-local
-    pull_policy: never
-    entrypoint: ["sleep"]
-    command: ["infinity"]
-    profiles:
-      - clickhouse
-    tmpfs:
-      - /var/lib/clickhouse
-    networks:
-      - back
-
-  mysql:
-    image: server-debugger-mysql:8.4-local
-    pull_policy: never
-    entrypoint: ["sleep"]
-    command: ["infinity"]
-    profiles:
-      - mysql
-    tmpfs:
-      - /var/lib/mysql
-    networks:
-      - back
-
-  mariadb:
-    image: server-debugger-mariadb:11.4-local
-    pull_policy: never
-    entrypoint: ["sleep"]
-    command: ["infinity"]
-    profiles:
-      - mariadb
-    tmpfs:
-      - /var/lib/mysql
-    networks:
-      - back
-
 networks:
   front:
-    internal: true
-  back:
     internal: true
 
 volumes:

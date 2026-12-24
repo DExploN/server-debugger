@@ -56,33 +56,13 @@ function conflictKeys({ action, effect }: Plan, store: AuditStore): Intent["reso
     ];
   }
   const resources = action.resources.filter(
-    (item) =>
-      effect === "read" ||
-      action.kind === "sftp" ||
-      item.kind === "database" ||
-      item.access === "write",
+    (item) => effect === "read" || action.kind === "sftp" || item.access === "write",
   );
   if (effect === "unknown" || (effect === "write" && !resources.length)) return null;
   return [
     ...new Set(
       resources.map((item) =>
-        store.fingerprint(
-          JSON.stringify([
-            "resource",
-            item.kind,
-            item.targetId,
-            item.kind === "file"
-              ? item.path
-              : action.kind === "sql" && action.destination
-                ? [
-                    action.destination.engine,
-                    action.destination.service,
-                    action.destination.port,
-                    action.destination.database,
-                  ]
-                : item.connectionId,
-          ]),
-        ),
+        store.fingerprint(JSON.stringify(["resource", item.kind, item.targetId, item.path])),
       ),
     ),
   ].sort();

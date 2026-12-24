@@ -303,29 +303,35 @@ test.each<[string, (plan: Plan) => Plan]>([
   [
     "arguments",
     (plan) => {
-      if (plan.action.kind !== "sql") throw new Error("Expected SQL");
-      return { ...plan, action: { ...plan.action, text: "SELECT 2" } };
+      if (plan.action.kind !== "ssh") throw new Error("Expected SSH");
+      return {
+        ...plan,
+        action: { ...plan.action, command: { kind: "text", text: "echo revised" } },
+      };
     },
   ],
 ])("binds an unused ticket to the reviewed %s", async (_field, change) => {
   const { approval, plan, nextPrompt } = setup();
-  const sql: Plan = {
-    ...plan("hostname"),
+  const original = plan("echo original");
+  const reviewed: Plan = {
+    ...original,
     action: {
-      kind: "sql",
+      ...original.action,
       targetIds: [stage.id, prod.id],
-      resources: targets.map(({ id }) => ({ kind: "database", targetId: id, connectionId: "db" })),
-      connectionId: "db",
-      text: "SELECT 1",
+      resources: targets.map(({ id }) => ({
+        kind: "file",
+        targetId: id,
+        path: "/logs/file",
+        access: "read",
+      })),
     },
-    effect: "read",
   };
-  const proposed = approval.propose(sql);
+  const proposed = approval.propose(reviewed);
   const prompt = await nextPrompt();
   expect(prompt).toMatchObject({
-    text: "SELECT 1",
+    text: "echo original",
     targetIds: [stage.id, prod.id],
-    effect: "read",
+    effect: "unknown",
     delivery: "agent",
   });
   approval.decide(prompt.id, { kind: "allow" });
@@ -414,15 +420,6 @@ test("limits pending approvals and invalidates expired buttons and tickets", asy
 const file = <Access extends "read" | "write">(path: string, access: Access) =>
   ({ kind: "file", targetId: stage.id, path, access }) as const;
 
-const sqlAction = (connectionId: string) =>
-  ({
-    kind: "sql",
-    targetIds: [stage.id],
-    resources: [{ kind: "database", targetId: stage.id, connectionId }],
-    connectionId,
-    text: "SELECT 1",
-  }) as const satisfies Action;
-
 const sftpAction = (destinationPath: string) => {
   const source = file("/source", "read");
   const destination = file(destinationPath, "write");
@@ -435,17 +432,16 @@ const sftpAction = (destinationPath: string) => {
   } as const satisfies Action;
 };
 
-test.each([
-  [sqlAction("db1"), sqlAction("db2")],
-  [sftpAction("/one"), sftpAction("/two")],
-])("shows changed parameters after a $kind edit", async (before, after) => {
+test("shows changed parameters after an SFTP edit", async () => {
+  const before = sftpAction("/one");
+  const after = sftpAction("/two");
   const { approval, plan, nextPrompt } = setup(undefined, {
     revise: (original, input) => (input === "change" ? { ...original, action: after } : undefined),
   });
   const proposed = approval.propose({
     ...plan("unused"),
     action: before,
-    effect: before.kind === "sftp" ? "write" : "read",
+    effect: "write",
   });
   const first = await nextPrompt();
   expect(first.action).toEqual(before);

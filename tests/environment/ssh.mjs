@@ -67,44 +67,10 @@ Host ${aliases.join(" ")}
       "/usr/sbin/sshd",
       "-f",
       "/etc/ssh/server-debugger-sshd_config",
-      ...(typeof serverOptions === "function" ? serverOptions(service) : serverOptions),
+      ...serverOptions,
     ]);
   }
   return { aliases, configPath };
-}
-
-export const databaseForwarding = (destination) => [
-  "-o",
-  "DisableForwarding=no",
-  "-o",
-  "AllowTcpForwarding=local",
-  "-o",
-  `PermitOpen=${destination}`,
-  "-o",
-  "PermitListen=none",
-  "-o",
-  "AllowStreamLocalForwarding=no",
-  "-o",
-  "AllowAgentForwarding=no",
-  "-o",
-  "X11Forwarding=no",
-];
-
-export async function refuseDatabaseForward(run, alias, destination) {
-  const result = await run.exec(runner, [
-    "sh",
-    "-ec",
-    `if output=$(timeout 5 /usr/bin/ssh -F "$1" -T -S none -W "$2" -- "$3" </dev/null 2>&1); then
-       exit 1
-     fi
-     case "$output" in *"administratively prohibited"*) printf '%s\n' denied;; *) exit 1;; esac`,
-    "sh",
-    configPath,
-    destination,
-    alias,
-  ]);
-  if (result !== "denied\n")
-    throw new Error("Expected the SSH server to refuse database forwarding");
 }
 
 export async function reachable(run, source, host, port) {

@@ -40,7 +40,6 @@ const extensions = new Set([
   ".md",
   ".mjs",
   ".sh",
-  ".sql",
   ".toml",
   ".ts",
   ".tsx",
@@ -48,11 +47,7 @@ const extensions = new Set([
   ".yaml",
   ".yml",
 ]);
-const sourceExceptions = new Set([
-  join("tests", "environment", ".dockerignore"),
-  join("src", "host", "db", "credentials.ts"),
-  join("tests", "contracts", "credentials.test.ts"),
-]);
+const sourceExceptions = new Set([join("tests", "environment", ".dockerignore")]);
 const blockedName =
   /(?:^\.|^(?:node_modules|home|users|private|profile|profiles|dist|output|coverage)$|(?:^|[._-])(?:secrets?|credentials?|passwords?|tokens?|key(?:s|files)?)(?:[._-]|$)|^id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-]|$)|^authorized_keys$|\.(?:key|pem|pfx|p12|ppk|env|sock|kdbx)$)/i;
 // oxlint-disable-next-line no-control-regex -- Reject control characters and Compose interpolation in paths.

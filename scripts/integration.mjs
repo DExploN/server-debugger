@@ -6,7 +6,7 @@ import { checkEngine, createEngineController, readEngine } from "../tests/enviro
 import { createRuntime, images } from "../tests/environment/runtime.mjs";
 import { sftpCases } from "../tests/environment/sftp.mjs";
 import { scenarios } from "../tests/environment/scenarios.mjs";
-import { databaseImages, validateTopology } from "../tests/environment/topology.mjs";
+import { validateTopology } from "../tests/environment/topology.mjs";
 
 function reportFor(selected) {
   return {
@@ -48,10 +48,7 @@ export function createRun({
         return report;
       }
 
-      await checkEngine(engine, controller, [
-        ...images,
-        ...(scenarios[selection[0]].databases ?? []).map((engine) => databaseImages[engine]),
-      ]);
+      await checkEngine(engine, controller, images);
       signal?.throwIfAborted();
       const directory = mkdtempSync("/tmp/server-debugger-run-");
       scope = { runId: report.runId, directory, composeFile: join(directory, "compose.json") };
@@ -113,16 +110,6 @@ export function createRun({
       report.stage = "complete";
     } catch (error) {
       report.error = signal?.aborted ? "INTERRUPTED" : safeCode(error, report.stage.toUpperCase());
-      if (
-        selection[0] === "db-locks" &&
-        error instanceof AggregateError &&
-        error.code === "DB_LOCK_CHECK_CLEANUP"
-      ) {
-        report.lockFailure = {
-          check: safeCode(error.check, "DB_LOCK_CHECK"),
-          cleanup: error.cleanup.map((failure) => safeCode(failure, "DB_LOCK_CLEANUP")),
-        };
-      }
       if (
         report.stage === "test" &&
         ["exec", "tap"].includes(error?.testPhase) &&

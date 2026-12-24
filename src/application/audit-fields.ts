@@ -15,12 +15,6 @@ export function publicValue(field: ClassifiedText | undefined): string | undefin
   return undefined;
 }
 
-export function classifiedSqlText(sql: string): ClassifiedText | undefined {
-  if (["SELECT 42", "SELECT 42;", "SELECT 43", "SELECT 43;"].includes(sql)) {
-    return { value: sql, sources: ["public"] };
-  }
-}
-
 function limitFields(maxBytes: number) {
   let truncated = false;
   return {
@@ -45,12 +39,7 @@ export const safeIntent: SafeIntent = (plan, options) => {
   const fields = limitFields(options.maxValueBytes);
   const chat = typeof details.chat === "string" ? details.chat : "";
   const target = typeof details.target === "string" ? details.target : "";
-  const classified = publicValue(details.text);
-  const text = fields.clip(
-    action.kind === "sql" && classified !== undefined && /--|\/\*|#/.test(classified)
-      ? undefined
-      : classified,
-  );
+  const text = fields.clip(publicValue(details.text));
   const common = { chat, target, ...(text !== undefined && { text }) };
 
   switch (action.kind) {
@@ -87,18 +76,6 @@ export const safeIntent: SafeIntent = (plan, options) => {
         truncated: fields.truncated,
       };
     }
-    case "sql": {
-      const dbms = fields.clip(details.dbms ?? action.destination?.engine);
-      const database = fields.clip(details.database ?? action.destination?.database);
-      return {
-        ...common,
-        type: "SQL",
-        mode: plan.delivery,
-        ...(dbms !== undefined && { dbms }),
-        ...(database !== undefined && { database }),
-        truncated: fields.truncated,
-      };
-    }
   }
 };
 
@@ -113,14 +90,12 @@ export const safeOutcome: SafeOutcome = (intent, outcome, options) => {
   const stderr = fields.clip(showOutput ? publicValue(outcome.stderr) : undefined);
   const error = fields.clip(showOutput ? publicValue(outcome.errorText) : undefined);
   const code = intent.fields.type === "SSH" ? outcome.code : undefined;
-  const rowCount = intent.fields.type === "SQL" ? outcome.table?.rows.length : undefined;
   return {
     status,
     ...(stdout !== undefined && { stdout }),
     ...(stderr !== undefined && { stderr }),
     ...(error !== undefined && { error }),
     ...(code !== undefined && Number.isSafeInteger(code) && { code }),
-    ...(rowCount !== undefined && { rowCount }),
     truncated: outcome.truncated === true || fields.truncated,
   };
 };

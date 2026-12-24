@@ -1,10 +1,4 @@
 import type { PipelineLimits, Stage } from "./pipeline";
-interface DbDestination {
-  readonly engine: string;
-  readonly database: string;
-  readonly service: string;
-  readonly port: number;
-}
 
 export type Effect = "read" | "write" | "unknown";
 
@@ -85,13 +79,7 @@ type FileResource<Access extends "read" | "write" = "read" | "write"> = {
   readonly access: Access;
 };
 
-export type Resource =
-  | FileResource
-  | {
-      readonly kind: "database";
-      readonly targetId: string;
-      readonly connectionId: string;
-    };
+export type Resource = FileResource;
 
 type Command =
   | {
@@ -124,16 +112,6 @@ export type Action = {
       readonly kind: "sftp";
       readonly source: FileResource<"read">;
       readonly destination?: FileResource<"write">;
-    }
-  | {
-      readonly kind: "sql";
-      readonly connectionId: string;
-      readonly text: string;
-      readonly destination?: DbDestination;
-      readonly reviewKey?: string;
-      readonly locks?: true;
-      readonly retarget?: true;
-      readonly note?: string;
     }
   | { readonly kind: "chain"; readonly steps: readonly Action[] }
   | {

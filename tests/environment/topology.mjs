@@ -5,29 +5,6 @@ import { isDeepStrictEqual } from "node:util";
 import { workspaceMounts } from "./inputs.mjs";
 import { scenarios } from "./scenarios.mjs";
 
-export const databaseImages = {
-  postgres: "server-debugger-postgres:18.2-local",
-  clickhouse: "server-debugger-clickhouse:26.2.4-local",
-  mysql: "server-debugger-mysql:8.4-local",
-  mariadb: "server-debugger-mariadb:11.4-local",
-};
-
-const databaseTmpfs = {
-  postgres: "/var/lib/postgresql",
-  clickhouse: "/var/lib/clickhouse",
-  mysql: "/var/lib/mysql",
-  mariadb: "/var/lib/mysql",
-};
-
-const networksByService = {
-  "test-runner": ["front"],
-  "server-1": ["front", "back"],
-  "server-2": ["front"],
-  postgres: ["back"],
-  clickhouse: ["back"],
-  mysql: ["back"],
-  mariadb: ["back"],
-};
 const volumeTargets = { home: "/home/node", output: "/output" };
 const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
   type: "volume",
@@ -72,8 +49,7 @@ export function topology(selection) {
   );
   const services = ["test-runner", "server-1"];
   if (selection.some((scenario) => scenarios[scenario].nodes === 2)) services.push("server-2");
-  services.push(...new Set(selection.flatMap((scenario) => scenarios[scenario].databases ?? [])));
-  return { services, networks: ["front", "back"] };
+  return { services, networks: ["front"] };
 }
 
 export function resolveCompose(selection, projectName = "sd-config", root = process.cwd()) {
@@ -96,12 +72,8 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
     "-",
   ];
   if (services.includes("server-2")) args.push("--profile", "two");
-  for (const service of services) {
-    if (Object.hasOwn(databaseImages, service)) args.push("--profile", service);
-  }
   args.push("config", "--no-env-resolution", "--format", "json");
   const overrides = { "test-runner": { volumes: workspaceMounts(cwd) } };
-  if (selection.includes("db-pair")) overrides["server-2"] = { networks: ["front", "back"] };
   if (selection.some((scenario) => initScenarios.includes(scenario)))
     overrides["server-1"] = { init: true };
   const paths = selection.includes("paths");
@@ -214,14 +186,10 @@ export function validateTopology(config, selection, root = process.cwd()) {
   }
   for (const service of services) {
     const actual = configured[service];
-    const expectedNetworks =
-      service === "server-2" && selection.includes("db-pair")
-        ? ["front", "back"]
-        : networksByService[service];
     requirePolicy(
       !Object.hasOwn(actual, "network_mode") &&
         isRecord(actual.networks) &&
-        expectedNetworks.every((network) => actual.networks[network] === null),
+        actual.networks.front === null,
       "NETWORK",
       service,
     );
@@ -241,41 +209,28 @@ export function validateTopology(config, selection, root = process.cwd()) {
       service,
     );
     requirePolicy(
-      Object.keys(actual.networks).every((network) => expectedNetworks.includes(network)),
+      Object.keys(actual.networks).every((network) => networks.includes(network)),
       "EXTRA_NETWORK",
       service,
     );
     const { networks: _networks, volumes: _volumes, ...options } = actual;
     requirePolicy(
-      isDeepStrictEqual(
-        options,
-        Object.hasOwn(databaseImages, service)
-          ? {
-              command: ["infinity"],
-              entrypoint: ["sleep"],
-              image: databaseImages[service],
-              pull_policy: "never",
-              profiles: [service],
-              tmpfs: [databaseTmpfs[service]],
-            }
-          : {
-              command: ["sleep", "infinity"],
-              entrypoint: null,
-              image:
-                service === "test-runner"
-                  ? "server-debugger-integration:local"
-                  : "server-debugger-ssh:local",
-              pull_policy: "never",
-              ...(service === "test-runner"
-                ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
-                : {}),
-              ...(service === "server-2" ? { profiles: ["two"] } : {}),
-              ...(service === "server-1" &&
-              selection.some((scenario) => initScenarios.includes(scenario))
-                ? { init: true }
-                : {}),
-            },
-      ),
+      isDeepStrictEqual(options, {
+        command: ["sleep", "infinity"],
+        entrypoint: null,
+        image:
+          service === "test-runner"
+            ? "server-debugger-integration:local"
+            : "server-debugger-ssh:local",
+        pull_policy: "never",
+        ...(service === "test-runner"
+          ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }
+          : {}),
+        ...(service === "server-2" ? { profiles: ["two"] } : {}),
+        ...(service === "server-1" && selection.some((scenario) => initScenarios.includes(scenario))
+          ? { init: true }
+          : {}),
+      }),
       "CONFIG",
       `unexpected service options for ${service}`,
     );

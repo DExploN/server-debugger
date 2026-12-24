@@ -1,7 +1,0 @@
-FROM mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
-
-ARG RUNNER_UID
-ARG RUNNER_GID
-
-RUN test "$RUNNER_UID" -gt 0 && test "$RUNNER_GID" -gt 0
-USER ${RUNNER_UID}:${RUNNER_GID}

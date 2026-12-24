@@ -1,5 +1,4 @@
 import { ChildProcess } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
 import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +14,7 @@ import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { createSshCommands, createSshHostname } from "../../src/host/ssh/hostname";
-import { createTargetResolver, loadDbTargets, loadSshProfile } from "../../src/host/ssh/target";
+import { createTargetResolver, loadSshProfile } from "../../src/host/ssh/target";
 
 const target = { id: "server-1", alias: "test-prod" };
 const test = base.extend<{ directory: string }>({
@@ -27,35 +26,6 @@ const test = base.extend<{ directory: string }>({
       await rm(directory, { recursive: true, force: true });
     }
   },
-});
-
-test("trusted database targets accept a MySQL public key and require a usable service", async ({
-  directory,
-}) => {
-  const file = join(directory, "databases.json");
-  const profile = { directory, configFile: "config", targets: [target] };
-  const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const entry = {
-    engine: "mysql",
-    serverId: target.id,
-    database: "shop",
-    service: "test-mysql",
-    port: 3306,
-    mysqlServerPublicKey: publicKey.export({ format: "pem", type: "spki" }),
-  };
-  const writeTargets = (entries: unknown[]) =>
-    writeFile(file, JSON.stringify(entries), { mode: 0o600 });
-  await writeTargets([entry]);
-  await expect(loadDbTargets(profile)).resolves.toEqual([entry]);
-  for (const invalid of [
-    { ...entry, service: "test_mysql" },
-    { ...entry, service: "a".repeat(254) },
-    { ...entry, engine: "postgres" },
-    { ...entry, mysqlServerPublicKey: "invalid" },
-  ]) {
-    await writeTargets([invalid]);
-    await expect(loadDbTargets(profile)).rejects.toThrow();
-  }
 });
 
 async function fixture(directory: string, config: string) {

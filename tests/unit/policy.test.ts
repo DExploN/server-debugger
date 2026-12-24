@@ -265,13 +265,6 @@ test("template approval is independent", async () => {
       evaluate(plan(nested), facts),
     ]).toEqual(["auto", "confirm", "confirm", "deny", "deny"]);
 
-    const select = {
-      kind: "sql",
-      targetIds: [stage.id],
-      resources: [{ kind: "database", targetId: stage.id, connectionId: "fixture-db" }],
-      connectionId: "fixture-db",
-      text: "SELECT 1",
-    } as const satisfies Action;
     const restart = {
       ...reading,
       containerId: "nginx",
@@ -315,7 +308,6 @@ test("template approval is independent", async () => {
     expect(evaluate(plan(textCommand("/fixture/bin/report"), "unknown"), closedResources)).toBe(
       "warnOnce",
     );
-    expect(evaluate(plan(select), facts)).toBe("confirm");
     expect(evaluate(plan(restart, "write"), facts)).toBe("confirm");
     const download = {
       kind: "sftp",

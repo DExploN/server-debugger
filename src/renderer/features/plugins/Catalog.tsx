@@ -5,7 +5,6 @@ import { ide } from "../../platform/ide";
 const titles: Readonly<Record<string, string>> = {
   "Nginx logs": "Журнал nginx",
   "Compare nginx configurations": "Сравнение конфигураций nginx",
-  "PostgreSQL locks": "Блокировки PostgreSQL",
 };
 
 export function Catalog({ onOpen }: { onOpen(this: void, draft: Draft): void }) {

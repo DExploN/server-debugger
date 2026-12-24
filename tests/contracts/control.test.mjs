@@ -4,8 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createRun, run as runIntegration, runCli } from "../../scripts/integration.mjs";
-import { lockFailure } from "../environment/db/locks.mjs";
-import { observationError } from "../environment/db/observe.mjs";
 import { createRuntime } from "../environment/runtime.mjs";
 
 const localEngine = { endpoint: "unix:///project/docker.sock", id: "test-engine" };
@@ -23,7 +21,7 @@ function resolvedCompose(name) {
   return {
     name,
     services: {
-      "server-1": service(serverImage, { front: null, back: null }),
+      "server-1": service(serverImage, { front: null }),
       "test-runner": {
         ...service(runnerImage, { front: null }),
         environment: { SD_OUT: "/output" },
@@ -36,7 +34,6 @@ function resolvedCompose(name) {
     },
     networks: {
       front: { name: `${name}_front`, ipam: {}, internal: true },
-      back: { name: `${name}_back`, ipam: {}, internal: true },
     },
     volumes: { home: { name: `${name}_home` }, output: { name: `${name}_output` } },
   };
@@ -56,19 +53,8 @@ function fakeRun(root, options = {}) {
     cleanupRegisteredBeforeCreate: false,
   };
   let cleanup;
-  function resolveCompose(selection, projectName) {
+  function resolveCompose(_selection, projectName) {
     const config = resolvedCompose(projectName);
-    if (selection[0] === "db-locks") {
-      config.services.postgres = {
-        image: "server-debugger-postgres:18.2-local",
-        networks: { back: null },
-        pull_policy: "never",
-        entrypoint: ["sleep"],
-        command: ["infinity"],
-        profiles: ["postgres"],
-        tmpfs: ["/var/lib/postgresql"],
-      };
-    }
     if (options.extraMount) {
       config.services["test-runner"].volumes.push({
         type: "bind",
@@ -139,6 +125,15 @@ await test("fail closed and preserve both failures", { timeout: 5000 }, async (t
       "ENGINE",
     ],
     ["unknown", {}, ["unknown"], "SERVICES"],
+    ...[
+      "tunnel",
+      "db-postgres",
+      "db-clickhouse",
+      "db-locks",
+      "db-mysql",
+      "db-mariadb",
+      "db-pair",
+    ].map((scenario) => [scenario, {}, [scenario], "SERVICES"]),
     ["empty", {}, [], "SERVICES"],
     ["image", { missingImage: serverImage }, selection, "IMAGE"],
     ["mount", { extraMount: true }, selection, "MOUNT"],
@@ -152,6 +147,10 @@ await test("fail closed and preserve both failures", { timeout: 5000 }, async (t
     assert.equal(report.exitCode, 1, name);
     assert.deepEqual(calls.mutations, [], name);
     if (["remote", "endpoint"].includes(name)) assert.deepEqual(calls.connections, [], name);
+    if (code === "SERVICES") {
+      assert.deepEqual(calls.connections, [], name);
+      assert.deepEqual(calls.images, [], name);
+    }
     if (name === "image") assert.ok(calls.images.includes(serverImage));
     if (name === "identity") assert.deepEqual(calls.connections, [localEngine.endpoint]);
   }
@@ -271,19 +270,4 @@ await test("reject a resolver image that differs from the prepared ID", async (t
     },
   });
   await assert.rejects(runtime.prepare({}, ["environment"]), { code: "IMAGE" });
-});
-
-await test("JSON retains PostgreSQL setup and close errors independently", async (t) => {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "server-debugger-lock-report-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const directory of ["src", "scripts", "tests"]) mkdirSync(join(root, directory));
-  const { run } = fakeRun(root, {
-    testFailure() {
-      throw lockFailure(observationError("DB_LOCK_PID"), [observationError("DB_CLOSE_PROBE")]);
-    },
-  });
-  const report = JSON.parse(JSON.stringify(await run(["db-locks"])));
-  assert.equal(report.stage, "test");
-  assert.equal(report.error, "DB_LOCK_CHECK_CLEANUP");
-  assert.deepEqual(report.lockFailure, { check: "DB_LOCK_PID", cleanup: ["DB_CLOSE_PROBE"] });
 });

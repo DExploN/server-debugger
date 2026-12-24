@@ -19,15 +19,15 @@ export function fixture(fault) {
   }
   return {
     runId,
-    expected: { integration: ["db-mysql"], unit: cases },
+    expected: { integration: ["ready-one"], unit: cases },
     run(step) {
       const receipt = { runId, step, exitCode: 0 };
       switch (step) {
         case "integration":
           return {
             ...receipt,
-            expected: ["db-mysql"],
-            cases: fault === "engine" ? [] : [{ id: "db-mysql", status: "pass" }],
+            expected: ["ready-one"],
+            cases: fault === "engine" ? [] : [{ id: "ready-one", status: "pass" }],
           };
         case "unit":
           return {

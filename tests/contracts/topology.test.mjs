@@ -39,11 +39,10 @@ await test("no host reachability", () => {
   assert.throws(() => validateTopology(twoActual, one), /\bSERVICES\b/);
 
   for (const config of [singleActual, twoActual]) {
-    assert.deepEqual(Object.keys(config.networks).sort(), ["back", "front"]);
-    assert.equal(config.networks.back.internal, true);
+    assert.deepEqual(Object.keys(config.networks).sort(), ["front"]);
     assert.equal(config.networks.front.internal, true);
     assert.deepEqual(Object.keys(config.services["test-runner"].networks), ["front"]);
-    assert.deepEqual(Object.keys(config.services["server-1"].networks).sort(), ["back", "front"]);
+    assert.deepEqual(Object.keys(config.services["server-1"].networks).sort(), ["front"]);
     assert.deepEqual(config.services["server-1"].volumes ?? [], []);
   }
   assert.deepEqual(Object.keys(twoActual.services["server-2"].networks), ["front"]);
@@ -190,7 +189,7 @@ await test("workspace mounts expose only allowlisted regular files for reading",
     "package.json",
     "src/nested/main.ts",
     "scripts/run.mjs",
-    "tests/fixtures/example.sql",
+    "tests/fixtures/example.json",
     "plugins/example.ts",
   ];
   const ignored = [
@@ -277,63 +276,6 @@ for (const directory of ["plugins/nested", "src/nested"]) {
         return true;
       },
     );
-  });
-}
-
-for (const [scenario, engine, port] of [
-  ["tunnel", "postgres", 5432],
-  ["db-postgres", "postgres", 5432],
-  ["db-locks", "postgres", 5432],
-  ["db-clickhouse", "clickhouse", 8123],
-]) {
-  await test(`${engine} attaches only to the internal back network in ${scenario}`, () => {
-    const selection = [scenario];
-    const config = resolveCompose(selection);
-    assert.deepEqual(Object.keys(config.services).sort(), [engine, "server-1", "test-runner"]);
-    assert.deepEqual(config.services[engine].networks, { back: null });
-    assert.equal(config.networks.back.internal, true);
-    assert.doesNotThrow(() => validateTopology(config, selection));
-    assert.throws(() => validateTopology(config, ["ready-one"]), { code: "SERVICES" });
-
-    const published = structuredClone(config);
-    published.services[engine].ports = [{ target: port, published: String(port) }];
-    assert.throws(() => validateTopology(published, selection), { code: "PORT" });
-    const exposed = structuredClone(config);
-    exposed.services[engine].networks.front = null;
-    assert.throws(() => validateTopology(exposed, selection), { code: "EXTRA_NETWORK" });
-  });
-}
-
-for (const [scenario, engines] of Object.entries({
-  "db-mysql": ["mysql"],
-  "db-mariadb": ["mariadb"],
-  "db-pair": ["mysql", "mariadb"],
-})) {
-  await test(`${scenario} permits exactly the selected database services on the back network`, () => {
-    const config = resolveCompose([scenario]);
-    const paired = engines.length === 2;
-    assert.deepEqual(
-      Object.keys(config.services).sort(),
-      [...engines, "server-1", ...(paired ? ["server-2"] : []), "test-runner"].sort(),
-    );
-    assert.deepEqual(config.services["test-runner"].networks, { front: null });
-    assert.deepEqual(config.services["server-1"].networks, { front: null, back: null });
-    if (paired) assert.deepEqual(config.services["server-2"].networks, { front: null, back: null });
-    validateTopology(config, [scenario]);
-
-    for (const engine of engines) {
-      assert.deepEqual(config.services[engine].networks, { back: null });
-      const exposed = structuredClone(config);
-      exposed.services[engine].networks.front = null;
-      assert.throws(() => validateTopology(exposed, [scenario]), { code: "EXTRA_NETWORK" });
-      const published = structuredClone(config);
-      published.services[engine].ports = [{ target: 3306, published: "3306" }];
-      assert.throws(() => validateTopology(published, [scenario]), { code: "PORT" });
-    }
-    const extra = structuredClone(config);
-    const unrelated = paired ? "postgres" : scenario === "db-mysql" ? "mariadb" : "mysql";
-    extra.services[unrelated] = resolveCompose([`db-${unrelated}`]).services[unrelated];
-    assert.throws(() => validateTopology(extra, [scenario]), { code: "SERVICES" });
   });
 }
 

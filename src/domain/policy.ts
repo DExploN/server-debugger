@@ -27,14 +27,8 @@ function absolutePath(path: string): boolean {
 }
 
 function sameResource(left: Resource, right: Resource): boolean {
-  if (left.targetId !== right.targetId) return false;
-  if (left.kind === "file" && right.kind === "file") {
-    return left.path === right.path && left.access === right.access;
-  }
   return (
-    left.kind === "database" &&
-    right.kind === "database" &&
-    left.connectionId === right.connectionId
+    left.targetId === right.targetId && left.path === right.path && left.access === right.access
   );
 }
 
@@ -298,10 +292,9 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
   for (const resource of action.resources) {
     if (
       !action.targetIds.includes(resource.targetId) ||
-      (resource.kind === "file" &&
-        (!absolutePath(resource.path) ||
-          (resource.access !== "read" && resource.access !== "write"))) ||
-      (resource.kind === "database" && !resource.connectionId)
+      resource.kind !== "file" ||
+      !absolutePath(resource.path) ||
+      (resource.access !== "read" && resource.access !== "write")
     ) {
       return "deny";
     }
@@ -309,7 +302,6 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
     if (access === "deny") return "deny";
     if (access !== "allow") {
       if (
-        resource.kind === "file" &&
         resource.access === "write" &&
         action.kind === "ssh" &&
         action.redirect?.destination?.path === resource.path
@@ -318,7 +310,7 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
       }
       verdict = "warnOnce";
     }
-    if (resource.kind === "file" && resource.access === "write") {
+    if (resource.access === "write") {
       verdict = stricter(verdict, "confirm");
     }
   }
@@ -338,17 +330,6 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
       if (effect !== "write") return "deny";
       if (action.destination.access !== "write" || !declared(action.destination)) return "deny";
       return stricter(verdict, "confirm");
-    case "sql":
-      if (
-        !action.text.trim() ||
-        action.text.includes("\0") ||
-        !action.targetIds.every((targetId) =>
-          declared({ kind: "database", targetId, connectionId: action.connectionId }),
-        )
-      ) {
-        return "deny";
-      }
-      return stricter(verdict, "confirm");
     case "compare":
       if (
         action.left.access !== "read" ||
@@ -363,7 +344,6 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
       if (action.steps.length === 0) return "deny";
       for (const step of action.steps) {
         if (
-          step.kind === "sql" ||
           step.targetIds.some((target) => !action.targetIds.includes(target)) ||
           step.resources.some((resource) => !declared(resource))
         ) {

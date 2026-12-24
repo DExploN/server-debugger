@@ -3,13 +3,5 @@
   "pnpm": "10.24.0",
   "openssh": "1:9.2p1-2+deb12u10",
   "runner": "server-debugger-integration:local",
-  "server": "server-debugger-ssh:local",
-  "postgres": "server-debugger-postgres:18.2-local",
-  "postgresVersion": "18.2",
-  "clickhouse": "server-debugger-clickhouse:26.2.4-local",
-  "clickhouseVersion": "26.2.4.23",
-  "mysql": "server-debugger-mysql:8.4-local",
-  "mysqlVersion": "8.4.13",
-  "mariadb": "server-debugger-mariadb:11.4-local",
-  "mariadbVersion": "11.4.14"
+  "server": "server-debugger-ssh:local"
 }

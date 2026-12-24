@@ -82,9 +82,6 @@ function* missingContainers(action: Action, facts: Facts): Iterable<[string, str
 
 function sameTransport(original: Action, revised: Action): boolean {
   if (original.kind !== revised.kind) return false;
-  if (original.kind === "sql" && revised.kind === "sql") {
-    return original.retarget === true || original.connectionId === revised.connectionId;
-  }
   if (original.kind !== "chain" || revised.kind !== "chain") return true;
   return (
     original.steps.length === revised.steps.length &&
@@ -296,7 +293,6 @@ export function createExecution(ports: ExecutionPorts) {
       const reply = {
         status,
         ...(reason !== undefined && { reason }),
-        ...(plan.action.kind === "sql" && plan.action.note && { note: plan.action.note }),
       };
       if (status === "notSent") return reply;
       if (status === "unknown") {
@@ -315,15 +311,11 @@ export function createExecution(ports: ExecutionPorts) {
           if (error instanceof ResultLimitError) return { ...reply, code: "RESULT_LIMIT" };
           throw error;
         }
-        if (plan.action.kind === "sql" && plan.delivery === "private" && canDeliver()) {
-          ports.publishOperatorResult?.(scope, id);
-        }
         const result = results.read(scope, id, {
           kind: request.pluginRecipient ? "plugin" : "agent",
         });
         return {
           ...reply,
-          ...(plan.action.kind === "sql" && request.onSettled && { operatorResultId: id }),
           ...(result.kind !== "denied" && result.kind !== "page" && { result }),
         };
       }
@@ -355,7 +347,7 @@ export function createExecution(ports: ExecutionPorts) {
         const unresolved = await audit.unresolved();
         if (!ownsPlan(plan) || !permitsMutation(plan, unresolved)) return denied;
       }
-      if (plan.action.kind !== "ssh" && plan.action.kind !== "sql") {
+      if (plan.action.kind !== "ssh") {
         return dispatchApproved(candidate);
       }
 

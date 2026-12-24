@@ -1,5 +1,0 @@
-FROM clickhouse/clickhouse-server:26.2.4@sha256:51beb66e790213a53ddacacf133d3067106f5aa0c446c5b40b9b0c3ae0cd39fc
-
-ARG RUNNER_UID
-ARG RUNNER_GID
-USER ${RUNNER_UID}:${RUNNER_GID}

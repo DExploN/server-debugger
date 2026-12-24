@@ -219,11 +219,7 @@ function describeCommand(
 function describeAction(action: Action): ApprovalAction {
   const common = {
     targetIds: [...action.targetIds],
-    resources: action.resources.map((resource) =>
-      resource.kind === "file"
-        ? describeFile(resource)
-        : { kind: resource.kind, targetId: resource.targetId, connectionId: resource.connectionId },
-    ),
+    resources: action.resources.map(describeFile),
   };
   const { kind } = action;
   switch (kind) {
@@ -255,18 +251,6 @@ function describeAction(action: Action): ApprovalAction {
           ? {}
           : { destination: describeFile(action.destination) }),
       };
-    case "sql":
-      return {
-        ...common,
-        kind,
-        connectionId: action.connectionId,
-        text: action.text,
-        ...(action.destination && { destination: { ...action.destination } }),
-        ...(action.reviewKey && { reviewKey: action.reviewKey }),
-        ...(action.locks && { locks: true }),
-        ...(action.retarget && { retarget: true }),
-        ...(action.note && { note: action.note }),
-      };
     case "chain":
       return { ...common, kind, steps: action.steps.map(describeAction) };
     case "compare":
@@ -281,11 +265,7 @@ function describeAction(action: Action): ApprovalAction {
 
 function describe(id: string, { scope, action, effect, delivery }: Plan, verdict: Verdict) {
   const text =
-    action.kind === "sql"
-      ? action.text
-      : action.kind === "ssh" && action.command.kind === "text"
-        ? action.command.text
-        : undefined;
+    action.kind === "ssh" && action.command.kind === "text" ? action.command.text : undefined;
   return {
     id,
     chatId: scope.chatId,
@@ -550,13 +530,10 @@ export function createApproval(ports: ApprovalPorts) {
     const current = () =>
       pending.get(id) === waiting && isCurrent(review) && evaluateReview(review) === verdict;
     if (
-      !(
-        action.kind === "sql" ||
-        (action.kind === "ssh" &&
-          action.command.kind === "text" &&
-          !action.redirect &&
-          action.targetIds.length === 1)
-      ) ||
+      action.kind !== "ssh" ||
+      action.command.kind !== "text" ||
+      action.redirect ||
+      action.targetIds.length !== 1 ||
       !current()
     )
       throw new Error("DENIED");

@@ -62,8 +62,6 @@ export type ActionReply =
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;
       readonly comparison?: SdkComparison;
-      readonly note?: string;
-      readonly operatorResultId?: ResultId;
     };
 
 export interface ActualAction {

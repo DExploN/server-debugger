@@ -1,7 +1,6 @@
 import { hasFields, isArrayOf } from "./shape";
 import type { FormSpec, FormValues } from "./sdk";
 import type { ToolSpec } from "./plugin";
-import type { DbDestination } from "./database";
 import { isDiffLines, isFileRef, type FilePair, type FilePreview } from "./files";
 
 type FileResource<Access extends "read" | "write" = "read" | "write"> = {
@@ -11,13 +10,7 @@ type FileResource<Access extends "read" | "write" = "read" | "write"> = {
   readonly access: Access;
 };
 
-type Resource =
-  | FileResource
-  | {
-      readonly kind: "database";
-      readonly targetId: string;
-      readonly connectionId: string;
-    };
+type Resource = FileResource;
 
 type TemplateArgument =
   | string
@@ -69,16 +62,6 @@ export type ApprovalAction = {
       readonly kind: "sftp";
       readonly source: FileResource<"read">;
       readonly destination?: FileResource<"write">;
-    }
-  | {
-      readonly kind: "sql";
-      readonly connectionId: string;
-      readonly text: string;
-      readonly destination?: DbDestination;
-      readonly reviewKey?: string;
-      readonly locks?: true;
-      readonly retarget?: true;
-      readonly note?: string;
     }
   | { readonly kind: "chain"; readonly steps: readonly ApprovalAction[] }
   | {
