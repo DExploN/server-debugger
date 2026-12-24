@@ -85,7 +85,7 @@ export async function stopPostgres(run, ip) {
 
 const psql = ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-h", "/tmp"];
 
-async function prepareReader(run, signal) {
+export async function prepareReader(run, signal) {
   const fixture = await readFile(new URL("./db/postgres.sql", import.meta.url), "utf8");
   signal?.throwIfAborted();
   await run.exec(service, [...psql, "-d", "postgres"], { input: fixture });

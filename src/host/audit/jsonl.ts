@@ -395,7 +395,10 @@ interface Partition {
   readonly complete: number;
 }
 
-type JsonlOptions = AuditOptions & { readonly maxJournalBytes?: number };
+type JsonlOptions = AuditOptions & {
+  readonly maxJournalBytes?: number;
+  readonly writeLine?: (this: void, file: FileHandle, line: string) => Promise<void>;
+};
 
 // shortcut: one trusted writer owns the profile, coordinate across processes before sharing it.
 export async function openAudit(profile: string, options: JsonlOptions) {
@@ -534,7 +537,8 @@ export async function openAudit(profile: string, options: JsonlOptions) {
               const complete = known?.complete ?? 0;
               if (complete < info.size) await file.truncate(complete);
               try {
-                await file.writeFile(line);
+                if (options.writeLine) await options.writeLine(file, line);
+                else await file.writeFile(line);
                 await file.sync();
               } catch (error) {
                 await file.truncate(complete);

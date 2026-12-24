@@ -96,7 +96,11 @@ export function createRun({
       report.stage = "compare";
       const marker = await controller.compare(scope, selection);
       signal?.throwIfAborted();
-      await onReady?.({ runId: scope.runId, exec: scope.exec });
+      await onReady?.({
+        runId: scope.runId,
+        exec: scope.exec,
+        ...(scope.probeClient && { probeClient: scope.probeClient }),
+      });
       signal?.throwIfAborted();
       report.completed = completed;
       if (marker !== undefined) report.marker = marker;

@@ -18,6 +18,7 @@ import {
   pathsProtectedMarker,
 } from "./observe.mjs";
 import { runPipelineCases } from "./pipeline.mjs";
+import { runSessionCases } from "./session-cases.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
 import { databaseForwarding, prepareSsh, refuseDatabaseForward } from "./ssh.mjs";
@@ -372,7 +373,7 @@ export function createRuntime(root, engine, controller, signal) {
             scope.backIps.postgres,
             scenario === "tunnel" ? undefined : scope.backIps["server-1"],
           );
-          return;
+          if (scenario !== "sessions" && scenario !== "reopen") return;
         }
         if (databases[0] === "clickhouse") {
           scope.clickhousePassword = await prepareClickhouse(
@@ -382,7 +383,7 @@ export function createRuntime(root, engine, controller, signal) {
           );
           return;
         }
-        if (databases.length) {
+        if (databases.length && databases[0] !== "postgres") {
           scope.mysql = await Promise.all(
             databases.map((service, index) =>
               prepareMysql(
@@ -533,6 +534,30 @@ export function createRuntime(root, engine, controller, signal) {
         } else {
           await runPostgresCases(run, scope.backIps.postgres, runCase);
         }
+      } else if (scenario === "sessions" || scenario === "reopen") {
+        const run = {
+          ...scope.ssh.run,
+          exec:
+            scenario === "reopen"
+              ? (service, args, options) => exec(scope, service, args, options)
+              : scope.exec,
+        };
+        const sessionTest = (environment, { password, privateCells = [], lockPrefix } = {}) =>
+          test(
+            scope,
+            scenario,
+            lockPrefix ? scenarios["db-locks"].tests : files,
+            environment,
+            ["--experimental-transform-types"],
+            password === undefined ? undefined : [password, ...privateCells],
+            password === undefined ? undefined : `${password}\n`,
+            lockPrefix,
+          );
+        const evidence = await runSessionCases(run, scenario, sessionTest, signal);
+        if (evidence) {
+          scope.sessionMarker = evidence.marker;
+          scope.probeClient = evidence.probe;
+        }
       } else if (scenario === "db-locks") {
         // Keep database cleanup commands available when the test is interrupted.
         const run = { exec: (service, args, options) => exec(scope, service, args, options) };
@@ -611,6 +636,7 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope, [scenario]) {
+      if (scenario === "sessions" || scenario === "reopen") return scope.sessionMarker;
       if (
         scenarios[scenario].databases ||
         ["ssh-trust", "ssh-exec", "sftp", "pipeline", "plugin-stop"].includes(scenario)

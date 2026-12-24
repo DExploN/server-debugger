@@ -84,3 +84,23 @@ export async function checkEvidence(run, initialProtected) {
     }
   }
 }
+
+export async function observeSessionWrites(run, service, markers) {
+  assert.ok(servers.slice(0, run.nodes).includes(service));
+  assert.ok(markers.every((marker) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(marker)));
+  const output = await run.exec(service, [
+    "sh",
+    "-ec",
+    `for marker do
+      starts="/home/tester/fixtures/.starts/$marker"
+      file="/home/tester/work/$marker"
+      test -f "$file"
+      printf '%s\n' "$marker"
+      if test -f "$starts"; then sed 's/^/start:/' "$starts"; fi
+      sed 's/^/write:/' "$file"
+    done`,
+    "sh",
+    ...markers,
+  ]);
+  return output.trimEnd().split("\n");
+}

@@ -1,4 +1,14 @@
 export const scenarios = {
+  sessions: {
+    nodes: 2,
+    databases: ["postgres"],
+    tests: ["tests/integration/sessions.test.ts"],
+  },
+  reopen: {
+    nodes: 2,
+    databases: ["postgres"],
+    tests: ["tests/integration/reopen.test.ts"],
+  },
   environment: { tests: ["tests/integration/environment.test.ts"] },
   "ready-one": { nodes: 1, tests: ["tests/integration/ssh-ready.test.ts"] },
   "ready-two": { nodes: 2, tests: ["tests/integration/ssh-ready.test.ts"] },

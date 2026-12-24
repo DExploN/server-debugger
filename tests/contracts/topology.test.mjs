@@ -336,3 +336,21 @@ for (const [scenario, engines] of Object.entries({
     assert.throws(() => validateTopology(extra, [scenario]), { code: "SERVICES" });
   });
 }
+
+for (const scenario of ["sessions", "reopen"]) {
+  await test(`${scenario} gives only prod a route to PostgreSQL`, () => {
+    const selection = [scenario];
+    const config = resolveCompose(selection);
+    assert.doesNotThrow(() => validateTopology(config, selection));
+    assert.deepEqual(Object.keys(config.services).sort(), [
+      "postgres",
+      "server-1",
+      "server-2",
+      "test-runner",
+    ]);
+    assert.deepEqual(config.services.postgres.networks, { back: null });
+    assert.deepEqual(config.services["server-1"].networks, { back: null, front: null });
+    assert.deepEqual(config.services["server-2"].networks, { front: null });
+    assert.deepEqual(config.services["test-runner"].networks, { front: null });
+  });
+}
