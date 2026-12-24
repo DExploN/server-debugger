@@ -559,3 +559,25 @@ svg {
   background: Canvas;
   color: CanvasText;
 }
+
+.console-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.console-log {
+  height: 49vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.5rem;
+}
+
+.console-log pre {
+  margin-block: 0.25rem;
+  white-space: pre-wrap;
+}
+
+.console-log article + article {
+  margin-top: 1rem;
+}

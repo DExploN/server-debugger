@@ -173,6 +173,7 @@ export async function desktopSql(
   });
   return {
     connectDb,
+    entries: () => audit.entries({}),
     connections,
     agent,
     results: {

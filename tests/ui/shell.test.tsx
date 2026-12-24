@@ -41,7 +41,7 @@ function button(name: string) {
 test("keyboard shell and modal focus", async () => {
   await act(async () => root.render(<Shell />));
   expect(button("Новый чат").disabled).toBe(false);
-  for (const name of ["Консоль", "Отправить", "@result"]) {
+  for (const name of ["Отправить", "@result"]) {
     expect(button(name).disabled).toBe(true);
   }
   expect(button("Список чатов").getAttribute("aria-controls")).toBe("sidebar");

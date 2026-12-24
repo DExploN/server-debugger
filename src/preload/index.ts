@@ -1,3 +1,10 @@
+import {
+  isArchiveLoad,
+  isArchiveName,
+  isAuditEntries,
+  isAuditFilter,
+  isLogSource,
+} from "../contracts/audit";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
 import { isDbError, isDbLogin, isSqlSubmission } from "../contracts/database";
@@ -120,6 +127,9 @@ type BoundChannel =
       | "readDraft"
       | "updateDraft"
       | "developPrompt"
+      | "auditEntries"
+      | "loadArchive"
+      | "exportLog"
       | "listResults"
       | "readResultPage"
       | "previewCells"
@@ -211,6 +221,16 @@ ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
 });
 
 const ide: Ide = {
+  auditEntries() {
+    return readAgent(sessionChannels.auditEntries, isAuditEntries);
+  },
+  loadArchive() {
+    return readAgent(sessionChannels.loadArchive, isArchiveLoad);
+  },
+  exportLog(source, filter) {
+    if (!isLogSource(source) || !isAuditFilter(filter)) throw new Error("INVALID");
+    return readAgent(sessionChannels.exportLog, isArchiveName, { source, filter });
+  },
   async changePair(id, from, to) {
     if (!isSessionIdentifier(id) || !isFileRef(from) || !isFileRef(to))
       throw new TypeError("Invalid file pair");

@@ -1,3 +1,5 @@
+import { readFile, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, type Page, type ElectronApplication } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
 import type { Mode } from "../../src/contracts/results";
@@ -64,6 +66,7 @@ async function query(
 
 test("shares exact cells once with the originating chat through the desktop bridge", async ({
   desktop,
+  profile,
 }) => {
   const page = await desktop.firstWindow();
   await desktop.evaluate(({ BrowserWindow }) => {
@@ -240,6 +243,41 @@ test("shares exact cells once with the originating chat through the desktop brid
   expect(replies.private?.text).toContain('"kind":"status"');
   expect(leakSites({ tool: replies.private, journal: entries }, rows.flat())).toEqual([]);
   expect(leakSites({ agent: deliveries }, ["billing-worker", "00:00:58", "4361"])).toEqual([]);
+
+  const source = { kind: "live" } as const;
+  const filter = { chatId: a, serverId: "stage" };
+  const name = await page.evaluate(({ source, filter }) => window.ide.exportLog(source, filter), {
+    source,
+    filter,
+  });
+  const path = join(profile, "archives", name);
+  const liveFile = await readFile(path);
+  expect(liveFile.at(-1)).toBe(10);
+  expect(
+    liveFile
+      .toString()
+      .trimEnd()
+      .split("\n")
+      .map((line) => {
+        const { mode, rowCount } = JSON.parse(line) as { mode: string; rowCount: number };
+        return [mode, rowCount];
+      }),
+  ).toEqual([
+    ["private", rows.length],
+    ["save", 1],
+    ["agent", 1],
+  ]);
+  await desktop.evaluate((_, path) => desktopTest.pickArchive(path), path);
+  const archive = await page.evaluate(() => window.ide.loadArchive());
+  expect(Boolean(archive)).toBe(true);
+  await unlink(path);
+  const archiveFile = await page.evaluate(
+    ({ id, filter }) => window.ide.exportLog({ kind: "archive", id }, filter),
+    { id: archive!.id, filter },
+  );
+  const replayFile = await readFile(join(profile, "archives", archiveFile));
+  expect(leakSites({ liveFile, replayFile }, rows.flat())).toEqual([]);
+  expect(replayFile.equals(liveFile)).toBe(true);
 
   const peerConnection = await page.evaluate(
     (chatId) =>

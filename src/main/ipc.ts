@@ -1,3 +1,5 @@
+import { isAuditFilter, isLogSource } from "../contracts/audit";
+import type { createArchiveActions } from "./archive";
 import type { createPluginWorkspace } from "../host/plugins/workspace";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
@@ -61,6 +63,7 @@ interface Services {
     current: () => boolean,
   ): Promise<void>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
+  archives?: ReturnType<typeof createArchiveActions>;
   results?: ReturnType<typeof createResultActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
@@ -102,6 +105,7 @@ export function registerIpc({
   submitSql,
   agent,
   studio,
+  archives,
   results,
   development,
   approval,
@@ -139,6 +143,7 @@ export function registerIpc({
     const previous = binding;
     binding = undefined;
     if (previous?.confirmed) {
+      archives?.release(previous);
       results?.discardPreviews(previous);
       comparisons?.bind(false);
       approval?.bind(false);
@@ -423,6 +428,26 @@ export function registerIpc({
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
     }, "chatId"),
+    [sessionChannels.auditEntries]: serviceAction(archives, async (service) => ({
+      ok: true,
+      value: await service.entries(),
+    })),
+    [sessionChannels.loadArchive]: serviceAction(
+      archives,
+      async (service, _value, current, grant) => ({
+        ok: true,
+        value: await service.load(grant, current),
+      }),
+    ),
+    [sessionChannels.exportLog]: serviceAction(
+      archives,
+      async (service, { source, filter }, current, grant) =>
+        isLogSource(source) && isAuditFilter(filter)
+          ? { ok: true, value: await service.exportLog(grant, source, filter, current) }
+          : denied,
+      "source",
+      "filter",
+    ),
     [sessionChannels.listResults]: serviceAction(
       results,
       (service, { chatId }) =>
@@ -731,6 +756,7 @@ export function attachSession(
       | "connectDb"
       | "submitSql"
       | "agent"
+      | "archives"
       | "results"
       | "development"
       | "studio"
@@ -748,6 +774,7 @@ export function attachSession(
     ...(overrides?.submitSql && { submitSql: overrides.submitSql }),
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.studio && { studio: overrides.studio }),
+    ...(overrides?.archives && { archives: overrides.archives }),
     ...(overrides?.results && { results: overrides.results }),
     ...(overrides?.development && { development: overrides.development }),
     ...(overrides?.approval && { approval: overrides.approval }),

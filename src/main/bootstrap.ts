@@ -10,6 +10,7 @@ import {
   createFileTools,
   createToolInvoker,
 } from "../application/plugins/invoke";
+import { createArchiveActions } from "./archive";
 import { classifiedSqlText } from "../application/audit-fields";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
@@ -294,6 +295,9 @@ async function startDesktop() {
       ...(submitSql && { submitSql }),
       agent,
       approval: prompts,
+      archives: createArchiveActions(win, app.getPath("userData"), (filter) =>
+        audit.entries(filter),
+      ),
       results: createResultActions(session, results, prompts, agent),
       ...(comparisons && { comparisons }),
       ...(development && { development }),

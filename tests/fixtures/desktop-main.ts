@@ -8,6 +8,7 @@ import type { AuditEntry } from "../../src/contracts/audit";
 import type { AgentSessionView } from "../../src/contracts/agent";
 import type { SessionView } from "../../src/contracts/session";
 import { chatActions } from "../../src/main/chat-actions";
+import { createArchiveActions } from "../../src/main/archive";
 import { attachSession } from "../../src/main/ipc";
 import { openWindow, prepareDesktop } from "../../src/main/window";
 import { targets } from "./session";
@@ -26,6 +27,7 @@ let history: AgentSessionView | undefined;
 let approvals: Awaited<ReturnType<typeof desktopApproval>>;
 let sql: Awaited<ReturnType<typeof desktopSql>>;
 let liveAudit = false;
+let archivePath: string | undefined;
 let studio: Awaited<ReturnType<typeof desktopStudio>>;
 
 function snapshot(): SessionView {
@@ -51,6 +53,10 @@ function snapshot(): SessionView {
 }
 
 const controls = {
+  pickArchive(path: string) {
+    archivePath = path;
+  },
+  archiveActivity: () => Promise.all([approvals.controls.report(), sql.controls.report()]),
   studio: () => studio.controls,
   comparison() {
     liveAudit = true;
@@ -133,6 +139,16 @@ app
       submitSql: sql.submitSql,
       agent: sql.agent,
       results: sql.results,
+      archives: createArchiveActions(
+        win,
+        app.getPath("userData"),
+        async () => [...(entries ?? []), ...(await sql.entries())],
+        async () => {
+          const path = archivePath;
+          archivePath = undefined;
+          return path;
+        },
+      ),
       readSession: async () => {
         firstRead.resolve();
         if (liveAudit) entries = await approvals.entries();

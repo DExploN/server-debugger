@@ -1,4 +1,5 @@
 import type { Draft } from "../../contracts/development";
+import { Console } from "../features/console/public";
 import { Catalog, Studio } from "../features/plugins/public";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionView, TargetRegistryReason } from "../../contracts/session";
@@ -43,6 +44,7 @@ function Workbench() {
   const [narrow, setNarrow] = useState(() => window.matchMedia(narrowViewport).matches);
   const [wideSidebar, setWideSidebar] = useState(true);
   const [drawer, setDrawer] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [pluginView, setPluginView] = useState<"catalog" | Draft>();
@@ -349,7 +351,13 @@ function Workbench() {
                 : (active?.title ?? (opening ? "Новый чат" : "Server Debugger"))}
           </h1>
           {!pluginView && active && <Servers key={active.id} chatId={active.id} />}
-          <button type="button" className="journal" hidden={Boolean(pluginView)} disabled>
+          <button
+            type="button"
+            className="journal"
+            hidden={Boolean(pluginView)}
+            disabled={!ready}
+            onClick={() => setConsoleOpen(true)}
+          >
             <Icon name="history" />
             Консоль
           </button>
@@ -421,6 +429,9 @@ function Workbench() {
         </footer>
       </main>
 
+      {consoleOpen && (
+        <Console {...(active && { chatId: active.id })} onClose={() => setConsoleOpen(false)} />
+      )}
       {searchOpen && (
         <Dialog
           title="Поиск по чатам"

@@ -28,7 +28,7 @@ function machineId(id: string, chat = false): string {
   return id;
 }
 
-function fdPath(directory: FileHandle, name = ""): string {
+export function fdPath(directory: FileHandle, name = ""): string {
   // Linux resolves the next component from the already verified directory descriptor.
   return `/proc/self/fd/${directory.fd}${name ? "/" + name : ""}`;
 }
@@ -37,7 +37,7 @@ function sameFile(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-async function directoryAt<T>(
+export async function directoryAt<T>(
   parent: FileHandle,
   name: string,
   kind: "ancestor" | "private" | "create",
@@ -70,7 +70,7 @@ async function directoryAt<T>(
   }
 }
 
-async function inProfile<T>(
+export async function inProfile<T>(
   profile: string,
   visit: (directory: FileHandle, info: Stats) => Promise<T>,
 ): Promise<T> {

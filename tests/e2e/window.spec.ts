@@ -29,6 +29,7 @@ test("exposes only the session bridge and blocks reading a file outside the docu
   });
   expect(bridge).toEqual({
     methods: [
+      "auditEntries",
       "changePair",
       "closeChat",
       "compareFiles",
@@ -38,10 +39,12 @@ test("exposes only the session bridge and blocks reading a file outside the docu
       "developPrompt",
       "discardPreview",
       "editPlugin",
+      "exportLog",
       "interrupt",
       "listChats",
       "listPlugins",
       "listResults",
+      "loadArchive",
       "onChange",
       "openChat",
       "previewCells",
