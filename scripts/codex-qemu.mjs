@@ -17,12 +17,22 @@ if (
 ) {
   throw new Error("Expected project-local QEMU image and pnpm cache names");
 }
-const image = runner + "-case";
+const verificationId = process.env.SD_VERIFY_RUN;
+if (verificationId && !/^[a-f0-9-]{36}$/.test(verificationId))
+  throw new Error("Invalid verification ID");
+const image = verificationId ? `server-debugger-codex:verify-${verificationId}` : runner + "-case";
 
 const scratch = mkdtempSync(join(tmpdir(), "sd-codex-qemu-"));
+const env = { PATH: "/usr/bin:/bin", HOME: scratch, DOCKER_BUILDKIT: "1" };
+function docker(...args) {
+  execFileSync("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
+    env,
+    stdio: "inherit",
+  });
+}
+let built = false;
 try {
   const input = join(scratch, "input");
-  const env = { PATH: "/usr/bin:/bin", HOME: scratch, DOCKER_BUILDKIT: "1" };
   execFileSync(
     process.execPath,
     [
@@ -45,13 +55,9 @@ try {
     writeFileSync(target, contents, { flag: "wx" });
   });
   writeFileSync(join(input, "Dockerfile"), `FROM ${runner}\nCOPY . /workspace/\n`, { flag: "wx" });
-  function docker(...args) {
-    execFileSync("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
-      env,
-      stdio: "inherit",
-    });
-  }
+  docker("image", "inspect", "--format={{.Id}}", runner);
   docker("build", "--network=none", "--builder", "default", "-t", image, input);
+  built = true;
   docker(
     "run",
     "--rm",
@@ -59,6 +65,7 @@ try {
     "--network=none",
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
+    ...(verificationId ? ["--label", `server-debugger.verify=${verificationId}`] : []),
     `--user=${uid}:${gid}`,
     "--env",
     `SD_QEMU_RUNNER_USER=${uid}:${gid}`,
@@ -74,5 +81,9 @@ try {
     "pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/home/node/tmp && sh tests/environment/codex-qemu.sh",
   );
 } finally {
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    if (built && verificationId) docker("image", "rm", image);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }

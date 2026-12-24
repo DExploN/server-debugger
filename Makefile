@@ -30,6 +30,7 @@ store_mount := --mount type=volume,source=$(PNPM_CACHE),target=/home/node/tmp --
 tmpfs_options := rw,exec,mode=0700,uid=$(RUNNER_UID),gid=$(RUNNER_GID)
 build_user := --build-arg RUNNER_UID=$(RUNNER_UID) --build-arg RUNNER_GID=$(RUNNER_GID)
 offline_run := run --rm --pull=never --network=none
+comma := ,
 
 define input_controller
 	for dir in scripts tests tests/environment; do \
@@ -150,18 +151,23 @@ check-images:
 		echo 'Integration image IDs, lockfile or pin manifest changed. Run make prepare-integration.' >&2; exit 1; \
 	fi
 
-check-desktop: export CHECK_COMMAND = pnpm build && pnpm test:e2e
+check-desktop: export CHECK_COMMAND = pnpm build && pnpm test:e2e --project=desktop
 check-desktop:
 	$(MAKE) check RUNNER_IMAGE=$(DESKTOP_IMAGE) CHECK_DESKTOP=1
 
 # Xvfb signals readiness to xvfb-run, which must run below PID 1.
 check:
 	@set -eu; $(docker_home); $(input_controller); \
-	stage "$$cli_home/workspace"; \
-	$(if $(filter 1,$(CHECK_DESKTOP)),stage "$$cli_home/workspace" mockups/index.html mockups/chat.html mockups/audit.js;) \
-	$(docker_cli) $(offline_run) $(if $(filter 1,$(CHECK_DESKTOP)),--init) $(store_mount) --env CHECK_COMMAND \
+	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" package.json pnpm-lock.yaml playwright.config.ts tests/e2e/artifact.spec.ts tests/e2e/desktop-fixture.ts; mkdir "$$cli_home/workspace/node_modules",stage "$$cli_home/workspace"); \
+	$(if $(CHECK_ARTIFACT),,$(if $(filter 1,$(CHECK_DESKTOP)),stage "$$cli_home/workspace" mockups/index.html mockups/chat.html mockups/audit.js;)) \
+	$(if $(filter 1,$(CHECK_DOCS)),git ls-files -z --cached --others --exclude-standard -- README.md AGENTS.md ':(glob)docs/**/*.md' ':(glob).agents/**/*.md' | xargs -0 -r env -u NODE_OPTIONS -u NODE_PATH node scripts/prepare-inputs.mjs "$$cli_home/workspace"; stage "$$cli_home/workspace" Makefile mockups/index.html mockups/chat.html mockups/audit.js tests/environment/sshd_config;) \
+	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" scripts/test-e2e.mjs scripts/verify.mjs scripts/build-outputs.mjs;) \
+	$(docker_cli) $(offline_run) --user $(RUNNER_UID):$(RUNNER_GID) $(if $(filter 1,$(CHECK_DESKTOP)),--init) $(store_mount) --env CHECK_COMMAND \
+		$(if $(CHECK_VERIFY_ID),--label "server-debugger.verify=$(CHECK_VERIFY_ID)") \
 		--mount "type=bind,source=$$cli_home/workspace,target=/workspace,readonly,bind-recursive=disabled" \
-		--tmpfs /workspace/node_modules:$(tmpfs_options) --tmpfs /home/node/out:$(tmpfs_options) \
+		--tmpfs /workspace/node_modules:$(tmpfs_options) \
+		$(if $(CHECK_OUTPUT),--mount "type=bind$(comma)source=$(CHECK_OUTPUT)$(comma)target=/home/node/out$(comma)bind-recursive=disabled",--tmpfs /home/node/out:$(tmpfs_options)) \
+		$(if $(CHECK_ARTIFACT),--mount "type=bind$(comma)source=$(CHECK_ARTIFACT)$(comma)target=/opt/server-debugger$(comma)readonly$(comma)bind-recursive=disabled") \
 		$(RUNNER_IMAGE) sh -ec 'pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/home/node/tmp && exec $(if $(filter 1,$(CHECK_DESKTOP)),xvfb-run -a env SD_E2E_CONTAINER=1 )sh -ec "$$CHECK_COMMAND"'
 
 check-topology:

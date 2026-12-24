@@ -76,7 +76,7 @@ function checkImports(
   visit(source);
 }
 
-export async function buildPlugin(input: SourceSet): Promise<Bundle> {
+export async function buildPlugin(input: SourceSet, compilerRoot?: string): Promise<Bundle> {
   if (Object.keys(input).some((key) => key !== "entry" && key !== "files"))
     throw new BuildError("INVALID_SOURCE");
   const entries = Object.entries(input.files);
@@ -98,9 +98,10 @@ export async function buildPlugin(input: SourceSet): Promise<Bundle> {
   const entry = sourceRoot + input.entry;
   if (!files.has(entry)) throw new BuildError("INVALID_SOURCE");
 
-  // The trusted checkout owns the compiler even when the application bundle is in SD_OUT.
-  const requireCompiler = createRequire(join(process.cwd(), "package.json"));
-  const compiler = requireCompiler.resolve("typescript");
+  const requireCompiler = createRequire(join(compilerRoot ?? process.cwd(), "package.json"));
+  const compiler = requireCompiler.resolve(
+    compilerRoot ? join(compilerRoot, "node_modules/typescript") : "typescript",
+  );
   const ts = requireCompiler(compiler) as typeof import("typescript");
 
   for (const [path, code] of files) {

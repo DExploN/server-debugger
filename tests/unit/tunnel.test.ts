@@ -173,26 +173,29 @@ test.each([
   { trusted: false, exit: 255, reason: "TUNNEL" },
   { trusted: true, exit: 255, reason: "FORWARD_DENIED" },
   { trusted: true, exit: 255, reason: "TUNNEL" },
-])("rejects mixed channel diagnostics (private log = $trusted, exit = $exit)", async (mode) => {
-  const { scope, options } = fixture();
-  const open = createTunnelAdapter({
-    ...options,
-    spawn: (_file, args, settings) =>
-      fakeSsh(
-        `const lines = ${JSON.stringify(confirmation + (mode.trusted && mode.reason === "TUNNEL" ? "" : refusal))};
+])(
+  "rejects mixed channel diagnostics (private log = $trusted, exit = $exit, reason = $reason)",
+  async (mode) => {
+    const { scope, options } = fixture();
+    const open = createTunnelAdapter({
+      ...options,
+      spawn: (_file, args, settings) =>
+        fakeSsh(
+          `const lines = ${JSON.stringify(confirmation + (mode.trusted && mode.reason === "TUNNEL" ? "" : refusal))};
        if (${mode.trusted}) require('node:fs').appendFileSync(process.argv[1], lines);
        else require('node:fs').writeSync(2, lines);
        process.exit(${mode.exit});`,
-        args,
-        settings,
-      ),
-  });
-  try {
-    await expect(open(scope, target)).rejects.toMatchObject({ reason: mode.reason });
-  } finally {
-    await options.session.close();
-  }
-});
+          args,
+          settings,
+        ),
+    });
+    try {
+      await expect(open(scope, target)).rejects.toMatchObject({ reason: mode.reason });
+    } finally {
+      await options.session.close();
+    }
+  },
+);
 
 test.each(["launch failure", "manual close"])(
   "closeChat waits for release after %s",

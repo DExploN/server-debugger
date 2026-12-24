@@ -192,6 +192,7 @@ export function createPluginWorkspace({
   catalog,
   installer,
   runPlugin,
+  build,
   beforeManifest,
   beginInstall,
   states = () => new Map(),
@@ -201,6 +202,7 @@ export function createPluginWorkspace({
   catalog: ReturnType<typeof createCatalog>;
   installer: string;
   runPlugin?: RunPlugin;
+  build?: Parameters<typeof preparePlugin>[2];
   beforeManifest?: () => Promise<void>;
   beginInstall: ReturnType<typeof watchPlugins>["beginInstall"];
   states?: ReturnType<typeof watchPlugins>["states"];
@@ -617,6 +619,7 @@ export function createPluginWorkspace({
                   limits,
                 );
               }),
+            build,
           );
           if (!authorized()) return { code: "UNAVAILABLE" };
           const finish = beginInstall(id);

@@ -29,6 +29,7 @@ export function createRun({
   controller,
   resolveCompose,
   signal,
+  verificationId,
   registerCleanup = () => () => {},
 }) {
   return async (selection, { onReady } = {}) => {
@@ -54,6 +55,11 @@ export function createRun({
       signal?.throwIfAborted();
       const directory = mkdtempSync("/tmp/server-debugger-run-");
       scope = { runId: report.runId, directory, composeFile: join(directory, "compose.json") };
+      if (verificationId) {
+        scope.testCases = [];
+        report.verificationId = verificationId;
+        report.testCases = scope.testCases;
+      }
       report.stage = "config";
       scope.config = resolveCompose
         ? await resolveCompose(selection, scope.runId)
@@ -194,7 +200,11 @@ async function runWithSignal(selection, signal, options) {
     const root = process.cwd();
     const engine = readEngine(root);
     const controller = createRuntime(root, engine, createEngineController(root), signal);
-    return await createRun({ root, engine, controller, signal })(selection, options);
+    const verificationId = process.env.SD_VERIFY_RUN;
+    return await createRun({ root, engine, controller, signal, verificationId })(
+      selection,
+      options,
+    );
   } catch (error) {
     return {
       ...reportFor(selection),

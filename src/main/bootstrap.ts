@@ -33,6 +33,7 @@ import { mysql } from "../host/db/mysql";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
+import { buildPlugin, type SourceSet } from "../host/plugins/build";
 import { pluginLimits, watchPlugins } from "../host/plugins/watch";
 import { createPluginWorkspace } from "../host/plugins/workspace";
 import { createSshCommands } from "../host/ssh/hostname";
@@ -132,7 +133,9 @@ async function startDesktop() {
       session.invalidate();
     },
   };
-  const pluginNode = process.env.SD_PLUGIN_NODE ?? "/usr/bin/node";
+  const pluginNode = app.isPackaged
+    ? join(process.resourcesPath, "node")
+    : (process.env.SD_PLUGIN_NODE ?? "/usr/bin/node");
   const plugins =
     isAbsolute(pluginNode) &&
     createPluginRuntime({
@@ -141,15 +144,20 @@ async function startDesktop() {
       sandbox: resolve(__dirname, "../workers/sandbox.node"),
     });
   // Launchers keep the trusted checkout as cwd even when the bundle is in SD_OUT.
-  const projectRoot = process.cwd();
-  const launcher = await lstat(join(projectRoot, "scripts", "start-isolated.mjs")).catch(
-    () => undefined,
-  );
+  const projectRoot = app.isPackaged ? (process.env.SD_PLUGIN_PROJECT ?? "") : process.cwd();
+  const sourceRoot = await lstat(
+    app.isPackaged ? projectRoot : join(projectRoot, "scripts", "start-isolated.mjs"),
+  ).catch(() => undefined);
+  const build = app.isPackaged
+    ? (input: SourceSet) => buildPlugin(input, app.getAppPath())
+    : buildPlugin;
   const watcher =
-    launcher?.isFile() &&
+    isAbsolute(projectRoot) &&
+    (app.isPackaged ? sourceRoot?.isDirectory() : sourceRoot?.isFile()) &&
     watchPlugins({
       projectRoot,
       catalog,
+      build,
       ...(plugins && { runPlugin: plugins.runPlugin }),
       report: (id, reason) =>
         console.warn(id ? `Plugin ${id}: ${reason}` : `Plugin catalog: ${reason}`),
@@ -162,6 +170,7 @@ async function startDesktop() {
       projectRoot,
       stateRoot: app.getPath("userData"),
       catalog,
+      build,
       installer: resolve(__dirname, "../workers/plugin-install"),
       beginInstall: watcher.beginInstall,
       states: watcher.states,

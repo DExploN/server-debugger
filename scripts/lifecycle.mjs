@@ -403,6 +403,7 @@ if (fs.existsSync(marker) && fs.statSync(marker).size > 0) {
         prepared[runnerImage],
         "node",
         "--test",
+        "--test-reporter=tap",
         "--test-isolation=none",
         "/workspace/lifecycle.test.mjs",
       ],

@@ -137,6 +137,7 @@ async function main() {
       prepared[runnerImage],
       "node",
       "--test",
+      "--test-reporter=tap",
       "--test-isolation=none",
       "/workspace/ssh-ready.test.mjs",
     ],

@@ -138,6 +138,19 @@ export function createRuntime(root, engine, controller, signal) {
       !/^# todo 0$/m.test(tap)
     )
       throw report("tap");
+    if (scope.testCases) {
+      const variant =
+        environment
+          .find((value) =>
+            /^SD_(?:(?:SSH_(?:TRUST|EXEC)|SFTP|PIPELINE|DB|TUNNEL)_CASE|PLUGIN_STOP_PHASE)=/.test(
+              value,
+            ),
+          )
+          ?.split("=")[1] ?? "default";
+      const names = [...tap.matchAll(/^ok \d+ - (.+)$/gm)].map((match) => match[1]);
+      if (files.length !== 1 || names.length !== Number(tests)) throw report("tap");
+      scope.testCases.push(...names.map((name) => [files[0], name, variant]));
+    }
   }
 
   async function verifyTopology(scope) {
