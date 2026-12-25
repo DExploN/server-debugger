@@ -125,13 +125,23 @@ function PrivateLog({ chatId, seq }: { chatId: string; seq: number }) {
     };
   }, [chatId, seq]);
 
-  if (output === undefined) return <p role="status">Загрузка журнала контейнера…</p>;
-  if (output === null) return <p role="status">Журнал контейнера недоступен.</p>;
+  if (output === undefined) return <p role="status">Загрузка вывода…</p>;
+  if (output === null) return <p role="status">Вывод недоступен.</p>;
   return (
     <>
-      <p>Журнал контейнера · только вам</p>
-      {output.stdout && <pre aria-label="Стандартный вывод">{output.stdout}</pre>}
+      <p>{output.command === undefined ? "Журнал контейнера · только вам" : "Вывод SSH"}</p>
+      {output.stdout && (
+        <pre
+          aria-label={
+            output.format === "base64" ? "Стандартный вывод (base64)" : "Стандартный вывод"
+          }
+        >
+          {output.stdout}
+        </pre>
+      )}
       {output.stderr && <pre aria-label="Поток ошибок">{output.stderr}</pre>}
+      {output.error && <pre>{output.error}</pre>}
+      {!output.stdout && !output.stderr && !output.error && <p>Нет вывода.</p>}
       {output.truncated && <p>Вывод усечён.</p>}
     </>
   );

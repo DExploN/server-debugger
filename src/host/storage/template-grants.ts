@@ -95,7 +95,7 @@ function checkDirectory(directory: string, uid: number, privateDirectory = true)
     : (info.uid === uid || info.uid === 0) &&
       ((info.mode & 0o022) === 0 || (info.mode & 0o1000) !== 0);
   if (!info.isDirectory() || !restricted) {
-    throw new Error("Unsafe template grants directory");
+    throw new Error(`Unsafe template grants directory: ${directory}`);
   }
 }
 

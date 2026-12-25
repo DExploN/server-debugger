@@ -208,6 +208,7 @@ export async function desktopApproval(
     serverId = stage.id,
     turnId = "1",
     plugin = false,
+    diagnostic?: true,
   ) {
     const alias = targets.find(({ id }) => id === serverId)?.alias;
     if (!alias) throw new Error("Unknown fixture target");
@@ -247,7 +248,7 @@ export async function desktopApproval(
                 ? { target: alias, container: "nginx" }
                 : { target: alias, command, ...(stdin !== undefined && { stdin }) },
         },
-        plugin ? { pluginRecipient: { owner: {} } } : {},
+        plugin ? { pluginRecipient: { owner: {} } } : diagnostic && { diagnostic },
       );
     }
     const complete = (status: ActionReply["status"]) => {

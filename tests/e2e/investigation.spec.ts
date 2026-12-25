@@ -58,13 +58,27 @@ test("private log lookup follows the original operation and living chat", async 
   const [first, second, unrelated] = (await report()).journal.map(({ seq }) => seq);
   if (first === undefined || second === undefined || unrelated === undefined)
     throw new Error("Missing observed operation numbers");
-  await page
+  const firstAction = page
     .locator(".chat-action")
     .filter({ hasText: "SSH · stage · Выполнено" })
     .first()
-    .locator("summary")
-    .click();
+    .locator("summary");
+  await firstAction.click();
   await expect(page.getByLabel("Стандартный вывод")).toHaveText(privateContainerLog("stage"));
+  await firstAction.click();
+  await desktop.evaluate(
+    (_, id) =>
+      desktopTest
+        .approval()
+        .start(id, "hostname-diagnostic", undefined, undefined, "stage", "1", false, true),
+    chatId,
+  );
+  const hostname = page
+    .locator(".chat-action")
+    .filter({ hasText: "SSH · stage · Выполнено" })
+    .nth(3);
+  await hostname.locator("summary").click();
+  await expect(hostname.getByLabel("Стандартный вывод")).toHaveText("fixture-host");
   const select = (name: string) =>
     page.locator("#chats").getByRole("button", { name, exact: true });
   await select("Другой чат").click();

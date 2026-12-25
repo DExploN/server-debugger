@@ -253,10 +253,7 @@ async function startDesktop() {
           }),
           diagnostics: {
             servers: snapshot.targetImport?.servers ?? [],
-            actions: chatActions(entries, snapshot.chats, (chatId, seq) => {
-              const log = containerLogs.read(chatId, seq);
-              return log !== undefined && log.command === undefined;
-            }),
+            actions: chatActions(entries, snapshot.chats, containerLogs.read),
           },
         };
       },

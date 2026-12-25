@@ -206,11 +206,34 @@ check-topology:
 build:
 	@set -eu; $(input_controller); \
 	local_dir=$$(env -u NODE_OPTIONS -u NODE_PATH node scripts/local-settings.mjs directory); \
-	output=$$(mktemp -d "$$local_dir/server-debugger-build.XXXXXX"); \
+	builds="$$local_dir/builds"; profile="$$local_dir/profile"; \
+	for dir in "$$builds" "$$profile"; do \
+		test ! -L "$$dir" && mkdir -m 700 -p -- "$$dir" && \
+			test "$$(stat -c '%u:%a' -- "$$dir")" = "$$(id -u):700" || \
+			{ echo "Expected a private directory owned by the current user: $$dir" >&2; exit 1; }; \
+	done; \
+	exec 9<"$$builds"; flock -x 9; \
+	output=$$(mktemp -d "$$builds/server-debugger-build.XXXXXX"); \
 	trap 'rm -rf -- "$$output"' EXIT; \
 	$(MAKE) check CHECK_IMAGE=desktop CHECK_OUTPUT="$$output" CHECK_COMMAND='pnpm build && pnpm package:dir'; \
 	test -x "$$output/package/server-debugger"; test -x "$$output/package/start"; \
-	rm -rf -- "$$output/dist"; trap - EXIT; \
+	rm -rf -- "$$output/dist"; \
+	printf '%s\n' '#!/bin/sh' 'set -eu' \
+		'here=$$(CDPATH= cd -- "$$(dirname -- "$$0")" && pwd -P)' \
+		"package=\"\$$here/builds/$${output##*/}/package\"" \
+		'settings=$$(env -u NODE_OPTIONS -u NODE_PATH "$$package/resources/node" "$$here/../scripts/local-settings.mjs" desktop "$$here/..")' \
+		'{ IFS= read -r version; IFS= read -r codex; IFS= read -r project; } <<SETTINGS' \
+		'$$settings' 'SETTINGS' \
+		'export CODEX_VERSION="$${CODEX_VERSION-$${version#*=}}"' \
+		'export SD_CODEX_LOCAL="$${SD_CODEX_LOCAL-$${codex#*=}}"' \
+		'export SD_PLUGIN_PROJECT="$${SD_PLUGIN_PROJECT-$${project#*=}}"' \
+		'export SD_PROFILE="$$here/profile"' 'exec "$$package/start" "$$@"' > "$$output/start"; \
+	chmod 755 "$$output/start"; \
+	trap - EXIT; \
+	if ! mv -Tf -- "$$output/start" "$$local_dir/start"; then rm -rf -- "$$output"; exit 1; fi; \
+	for previous in "$$builds"/server-debugger-build.*; do \
+		if test "$$previous" != "$$output"; then rm -rf -- "$$previous"; fi; \
+	done; \
 	printf '%s\n' "$$output/package"
 
 test-full:

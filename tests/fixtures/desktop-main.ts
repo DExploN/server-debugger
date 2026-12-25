@@ -50,11 +50,7 @@ function snapshot(): SessionView {
     ...(entries && {
       diagnostics: {
         servers: targets.map(({ id, alias }) => ({ id, label: alias })),
-        actions: chatActions(
-          entries,
-          current.chats,
-          (chatId, seq) => approvals.containerLogs.read(chatId, seq) !== undefined,
-        ),
+        actions: chatActions(entries, current.chats, approvals.containerLogs.read),
       },
     }),
     chats: current.chats.map((chat) => {

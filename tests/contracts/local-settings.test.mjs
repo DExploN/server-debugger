@@ -51,6 +51,23 @@ await test("build settings select an exact UID and GID pair without evaluating d
   }
 });
 
+await test("desktop launcher reads current dotenv settings as literal values", (t) => {
+  const root = fixture(t);
+  const file = join(root, ".env");
+  const script = fileURLToPath(new URL("../../scripts/local-settings.mjs", import.meta.url));
+  const read = () =>
+    execFileSync(process.execPath, [script, "desktop", root], { encoding: "utf8" });
+  assert.equal(read(), "CODEX_VERSION=auto\nSD_CODEX_LOCAL=\nSD_PLUGIN_PROJECT=\n");
+  writeFileSync(
+    file,
+    "CODEX_VERSION=0.178.0\nSD_CODEX_LOCAL=/opt/Codex Tools/codex\nSD_PLUGIN_PROJECT=/literal/$(exit 2)\n",
+  );
+  assert.equal(
+    read(),
+    "CODEX_VERSION=0.178.0\nSD_CODEX_LOCAL=/opt/Codex Tools/codex\nSD_PLUGIN_PROJECT=/literal/$(exit 2)\n",
+  );
+});
+
 await test("Codex version selection distinguishes a new image from verified compatibility", async (t) => {
   const root = fixture(t);
   const previous = "0.179.0";

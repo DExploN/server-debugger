@@ -25,7 +25,10 @@ function readSettings(root) {
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024)
         throw new Error("Expected .env to be a small regular file.");
       for (const line of readFileSync(fd, "utf8").split(/\r?\n/)) {
-        const entry = /^\s*(HOST_UID|HOST_GID|CODEX_VERSION)(?=\s|=|$)(.*)$/.exec(line);
+        const entry =
+          /^\s*(HOST_UID|HOST_GID|CODEX_VERSION|SD_CODEX_LOCAL|SD_PLUGIN_PROJECT)(?=\s|=|$)(.*)$/.exec(
+            line,
+          );
         if (!entry) continue;
         const [, key, assignment] = entry;
         if (options.has(key) || !/^\s*=/.test(assignment))
@@ -139,14 +142,20 @@ export function recordCodexCompatibility(directory, version) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [mode, codex] = process.argv.slice(2);
+    const [mode, option] = process.argv.slice(2);
     if (mode === "directory") {
       console.log(localDirectory());
+    } else if (mode === "desktop") {
+      const options = readSettings(option);
+      if (!options.has("CODEX_VERSION")) options.set("CODEX_VERSION", "auto");
+      for (const key of ["CODEX_VERSION", "SD_CODEX_LOCAL", "SD_PLUGIN_PROJECT"]) {
+        console.log(`${key}=${options.get(key) ?? ""}`);
+      }
     } else {
       const settings = localSettings();
       if (mode === "run") settings.requireRunnerUser();
       const values = [settings.tag.replace("-", " ")];
-      if (codex === "codex") {
+      if (option === "codex") {
         const { version, probe, qemu } = await codexSettings(settings);
         announceCodexCompatibility(localDirectory(), version);
         values.push(version, probe, qemu);
