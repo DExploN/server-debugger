@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import type { FileAccess, FileRef, FileTransfer } from "../../application/files";
@@ -47,7 +47,7 @@ async function withSftp<T>(
   target: PinnedTarget,
   signal: Scope["signal"],
   run: (client: Awaited<ReturnType<typeof createSftpProtocol>>) => Promise<T>,
-  onStart?: () => void,
+  onStart?: (child: ChildProcess) => void,
 ): Promise<T> {
   if (signal.revoked) throw new Error("SFTP scope revoked");
   const child = spawn(
@@ -55,7 +55,7 @@ async function withSftp<T>(
     ["-s", ...target.args, "-o", "ClearAllForwardings=yes", "--", target.alias, "sftp"],
     { shell: false, env: target.env, stdio: ["pipe", "pipe", "ignore"] },
   );
-  if (onStart) child.once("spawn", onStart);
+  if (onStart) child.once("spawn", () => onStart(child));
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   const stop = () => {
     child.stdin.destroy();
@@ -297,7 +297,7 @@ export async function transferSftpRead(
 export function createSftp(
   options: Parameters<typeof createTargetResolver>[0] & {
     controlledRoot(serverId: string): string | undefined;
-    readonly onSftpStart?: () => void;
+    readonly onSftpStart?: (child: ChildProcess) => void;
     readonly spawn?: NonNullable<Parameters<typeof resolveResource>[3]>["spawn"];
   },
 ): FileAccess {

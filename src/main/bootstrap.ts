@@ -5,11 +5,7 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
-import {
-  createCompiledPluginInvoker,
-  createFileTools,
-  createToolInvoker,
-} from "../application/plugins/invoke";
+import { createCompiledPluginInvoker, createFileTools } from "../application/plugins/invoke";
 import { createArchiveActions } from "./archive";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
@@ -18,7 +14,6 @@ import { createDiagnosticCatalog } from "../application/agent/diagnostic-catalog
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
-import type { TargetRegistryReason } from "../contracts/session";
 import { isHostnameTemplate } from "../domain/action";
 import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
@@ -28,24 +23,11 @@ import { pluginLimits, watchPlugins } from "../host/plugins/watch";
 import { createPluginWorkspace } from "../host/plugins/workspace";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
-import { loadSshProfile, type SshProfile } from "../host/ssh/target";
+import { observeSshAliases } from "../host/ssh/import";
 import { createContainerLogs } from "./container-logs";
 import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
-
-async function loadTargetRegistry(directory: string): Promise<{
-  profile?: SshProfile;
-  reason?: TargetRegistryReason;
-}> {
-  try {
-    const profile = await loadSshProfile(directory);
-    return profile.targets.length ? { profile } : { reason: "empty-list" };
-  } catch (error) {
-    const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
-    return { reason: missing ? "missing-profile-files" : "invalid-profile" };
-  }
-}
 
 async function startDesktop() {
   prepareDesktop();
@@ -55,19 +37,20 @@ async function startDesktop() {
   }
   await app.whenReady();
   const sessionId = randomUUID();
-  const { profile, reason } = await loadTargetRegistry(app.getPath("userData"));
-  const targets = profile?.targets ?? [];
-  const session = createSession(targets, sessionId);
+  const home = app.getPath("home");
+  const session = createSession({ status: "loading", revision: 0, targets: [] }, sessionId);
   const catalog = createCatalog(parseManifest);
   const templateGrants = await openTemplateGrants(
     join(app.getPath("userData"), "template-grants.json"),
   );
   const sshPath = "/usr/bin/ssh";
-  const targetIds = new Set(targets.map(({ id }) => id));
   function facts(scope: Scope) {
-    const chat = session.snapshot().chats.find(({ id }) => id === scope.chatId);
+    const { chats, targetImport } = session.snapshot();
+    const chat = chats.find(({ id }) => id === scope.chatId);
     return {
-      targetIds,
+      targetIds: new Set(
+        targetImport?.status === "ready" ? targetImport.servers.map(({ id }) => id) : [],
+      ),
       grants: { serverIds: new Set(chat?.serverIds), containerDecisions: new Map() },
       resourceAccess: () => "deny" as const,
       isTemplateAllowed: templateGrants.has,
@@ -162,7 +145,9 @@ async function startDesktop() {
     },
     canDevelop: Boolean(drafts),
   });
-  const ssh = profile && createSshCommands({ profile, sshPath, session, catalog, facts });
+  const aliases = observeSshAliases(home, session.updateTargets);
+  const transport = { system: { aliases }, sshPath, session };
+  const ssh = createSshCommands({ ...transport, catalog, facts });
   const { approval } = prompts;
   const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>
     scope.sessionId === key.sessionId && scope.chatId === key.chatId;
@@ -174,90 +159,71 @@ async function startDesktop() {
     authorizeReplay,
     maxPending: 4,
   };
-  const execute = ssh
-    ? createExecution({ ...ssh, ...execution, publishContainerLog: containerLogs.publish })
-    : () => Promise.resolve({ status: "denied", code: "UNAVAILABLE" } as const);
-  let comparisons: ReturnType<typeof createComparisons> | undefined;
-  const controlledRoots = new Map<string, string>();
-  const controlledRoot = (serverId: string) => controlledRoots.get(serverId);
-  const files =
-    profile &&
-    createFileTools(
-      catalog,
-      execute,
-      {
-        session,
-        audit,
-        facts,
-        id: randomUUID,
-        maxPending: 4,
-        open: createSftp({ profile, sshPath, session, controlledRoot }),
-        approval,
-        authorizeReplay,
-      },
-      () => {},
-      (scope, pair, request, tool) =>
-        comparisons?.offer(scope, pair, request, tool) ?? { status: "denied", code: "UNAVAILABLE" },
-    );
-  if (files)
-    comparisons = createComparisons(
-      session,
-      files,
-      randomUUID,
-      (from, to) => !!controlledRoot(from.serverId) && !!controlledRoot(to.serverId),
-    );
-  const invokeTool = files ? files.invoke : createToolInvoker(catalog, execute);
-  const localCodex = process.env.SD_CODEX_LOCAL;
-  const home = app.getPath("home");
-  const services = {
-    session,
-    codex: createCodexHost(
-      app.getPath("userData"),
-      undefined,
-      createDiagnosticCatalog({
-        session,
-        catalog,
-        forms: prompts.forms,
-        invokeTool,
-        ...(plugins && {
-          run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
-        }),
-      }),
-      localCodex
-        ? { binary: localCodex, home, codexHome: process.env.CODEX_HOME ?? join(home, ".codex") }
-        : undefined,
-    ),
+  const execute = createExecution({
+    ...ssh,
+    ...execution,
+    publishContainerLog: containerLogs.publish,
+  });
+  const files = createFileTools(
     catalog,
-    plugins,
-    ssh,
-    files,
-    audit,
-  };
+    execute,
+    {
+      ...execution,
+      facts,
+      id: randomUUID,
+      open: createSftp({ ...transport, controlledRoot: () => undefined }),
+    },
+    () => {},
+    (scope, pair, request, tool) => comparisons.offer(scope, pair, request, tool),
+  );
+  const comparisons = createComparisons(session, files, randomUUID, () => false);
+  const localCodex = process.env.SD_CODEX_LOCAL;
+  const codex = createCodexHost(
+    app.getPath("userData"),
+    undefined,
+    createDiagnosticCatalog({
+      session,
+      catalog,
+      forms: prompts.forms,
+      invokeTool: files.invoke,
+      ...(plugins && {
+        run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
+      }),
+    }),
+    localCodex
+      ? { binary: localCodex, home, codexHome: process.env.CODEX_HOME ?? join(home, ".codex") }
+      : undefined,
+  );
   const development =
     drafts &&
-    createDevelopment(drafts, services.codex.openDevelopmentThread, (notify, ms) => {
+    createDevelopment(drafts, codex.openDevelopmentThread, (notify, ms) => {
       const timer = setTimeout(notify, ms);
       return () => clearTimeout(timer);
     });
   const win = openWindow();
-  const canSend = (chatId: string) =>
-    session.snapshot().chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0);
-  const agent = createAgentSessions(session, services.codex.openDiagnosticThread, canSend);
-  const servers = targets.map(({ id }) => ({ id, label: id }));
+  win.once("closed", () => aliases.close());
+  const canSend = (chatId: string) => {
+    const { chats, targetImport } = session.snapshot();
+    return (
+      targetImport?.status === "ready" &&
+      chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0)
+    );
+  };
+  const agent = createAgentSessions(session, codex.openDiagnosticThread, canSend);
   let closed: Promise<void> | undefined;
   try {
-    closed = attachSession(win, services.session, {
+    closed = attachSession(win, session, {
       agent,
       readContainerLog: containerLogs.read,
       approval: prompts,
       archives: createArchiveActions(win, app.getPath("userData"), (filter) =>
         audit.entries(filter),
       ),
-      ...(comparisons && { comparisons }),
+      comparisons,
       ...(development && { development }),
       ...(drafts && { studio: drafts }),
       readSession: async () => {
-        const entries = servers.length ? await audit.entries({}) : [];
+        const entries = await audit.entries({});
         const snapshot = session.snapshot();
         return {
           ...snapshot,
@@ -268,18 +234,14 @@ async function startDesktop() {
               ...(current && { agent: current }),
             };
           }),
-          ...(reason
-            ? { targetRegistryReason: reason }
-            : {
-                diagnostics: {
-                  servers,
-                  actions: chatActions(
-                    entries,
-                    snapshot.chats,
-                    (chatId, seq) => containerLogs.read(chatId, seq) !== undefined,
-                  ),
-                },
-              }),
+          diagnostics: {
+            servers: snapshot.targetImport?.servers ?? [],
+            actions: chatActions(
+              entries,
+              snapshot.chats,
+              (chatId, seq) => containerLogs.read(chatId, seq) !== undefined,
+            ),
+          },
         };
       },
     });
@@ -288,17 +250,13 @@ async function startDesktop() {
     if (!win.isDestroyed()) win.destroy();
     await closed?.catch(() => {});
     await Promise.allSettled([
-      services.codex.close(),
-      Promise.all([watcher && watcher.close(), services.plugins && services.plugins.close()]),
+      codex.close(),
+      Promise.all([watcher && watcher.close(), plugins && plugins.close()]),
     ]);
     throw error;
   }
   await closed.catch(() => {});
-  await Promise.all([
-    services.codex.close(),
-    watcher && watcher.close(),
-    services.plugins && services.plugins.close(),
-  ]);
+  await Promise.all([codex.close(), watcher && watcher.close(), plugins && plugins.close()]);
   app.quit();
 }
 

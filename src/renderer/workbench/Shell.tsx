@@ -2,7 +2,7 @@ import type { Draft } from "../../contracts/development";
 import { Console } from "../features/console/public";
 import { Catalog, Studio } from "../features/plugins/public";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { SessionView, TargetRegistryReason } from "../../contracts/session";
+import type { SessionView } from "../../contracts/session";
 import {
   Chat,
   ChatStoreContext,
@@ -15,12 +15,6 @@ import {
 import { ide } from "../platform/ide";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
-
-const registryMessages: Record<TargetRegistryReason, string> = {
-  "missing-profile-files": "В профиле SSH отсутствуют необходимые файлы.",
-  "invalid-profile": "Не удалось загрузить профиль SSH. Проверьте настройки и права доступа.",
-  "empty-list": "В профиле SSH нет серверов.",
-};
 
 const narrowViewport = "(max-width: 800px)";
 
@@ -36,13 +30,16 @@ export function Shell() {
 function Workbench() {
   const { session, ready, failed } = useSession();
   const { retry } = useChatStore();
+  const imported = session?.targetImport;
   const status = failed
     ? "Не удалось прочитать сессию."
-    : session?.targetImport?.status === "unavailable"
+    : imported?.status === "unavailable"
       ? "Не удалось прочитать конфигурацию SSH. Диагностика приостановлена."
-      : session?.targetImport?.status === "loading"
+      : imported?.status === "loading"
         ? "Загружается конфигурация SSH."
-        : session?.targetRegistryReason && registryMessages[session.targetRegistryReason];
+        : imported?.servers.length === 0
+          ? "В конфигурации SSH нет алиасов серверов."
+          : undefined;
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState<string>();
   const [narrow, setNarrow] = useState(() => window.matchMedia(narrowViewport).matches);

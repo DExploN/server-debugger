@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
@@ -123,8 +124,8 @@ await test(
     const audit = await openJournal();
     let onReadPrompt: ((prompt: ApprovalPrompt) => void) | undefined;
     const approval = createApproval({
-      current: () => session.current(scope),
-      binding: () => ({ documentId: 1, routeRevision: scope.generation }),
+      current: session.current,
+      binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
       evaluate: (plan) => evaluate(plan, facts()),
       revise: () => undefined,
       async publish(prompt) {
@@ -158,6 +159,7 @@ await test(
       timeoutMs: 15_000,
     });
     let starts = 0;
+    let observeSftp: ((child: ChildProcess) => void) | undefined;
     let probes = 0;
     let atProbe: { index: number; run: () => void } | undefined;
     const open = createSftp({
@@ -169,8 +171,9 @@ await test(
       },
       sshPath: "/usr/bin/ssh",
       session,
-      onSftpStart: () => {
+      onSftpStart(child) {
         starts++;
+        observeSftp?.(child);
       },
       controlledRoot: (id) => (ids.some((candidate) => candidate === id) ? configRoot : undefined),
     });
@@ -241,6 +244,8 @@ await test(
       if (commandTool.code !== "OK") assert.fail(commandTool.message);
       let card = Promise.withResolvers<ApprovalPrompt>();
       let launches = 0;
+      const holdCommand = "printf ready; exec /usr/bin/sleep 30";
+      const connected = Promise.withResolvers<{ closed: Promise<unknown[]> }>();
       const commandApproval = createApproval({
         current: session.current,
         binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
@@ -258,9 +263,16 @@ await test(
         system,
         classifyOutput: () => ["public"],
         spawn(file, args, options) {
-          assert.deepEqual(args.slice(-3), ["--", "test-prod", "/usr/bin/hostname"]);
+          const child = spawn(file, args, options);
           launches++;
-          return spawn(file, args, options);
+          if (args.at(-1) === holdCommand) {
+            const closed = once(child, "close");
+            const ready = connected;
+            child.stdout!.once("data", () => ready.resolve({ closed }));
+          } else {
+            assert.deepEqual(args.slice(-3), ["--", "test-prod", "/usr/bin/hostname"]);
+          }
+          return child;
         },
       });
       const invoke = createToolInvoker(
@@ -274,7 +286,7 @@ await test(
           authorizeReplay: (caller, key) => caller.chatId === key.chatId,
         }),
       );
-      const command = (caller: Scope, alias: string) =>
+      const command = (caller: Scope, alias: string, text = "/usr/bin/hostname") =>
         invoke(caller, {
           key: {
             profileId: "synthetic",
@@ -286,7 +298,7 @@ await test(
           },
           toolId: commandTool.tool.id,
           revision: commandTool.tool.revision,
-          args: { target: alias, command: "/usr/bin/hostname" },
+          args: { target: alias, command: text },
         });
 
       const other = session.scope(session.openChat("Other"));
@@ -358,6 +370,64 @@ await test(
           ?.serverIds.includes("test-prod"),
         false,
       );
+
+      await writeFile(config, rerouted);
+      await system.aliases.refresh();
+      const selectedTargets = (id: string) =>
+        session.snapshot().chats.find((entry) => entry.id === id)?.serverIds;
+      assert.deepEqual(selectedTargets(chat), [stageConfig.serverId]);
+      const second = session.openChat("Same target");
+      const independent = session.openChat("Independent");
+      session.setServers(chat, ids, session.snapshot().revision);
+      session.setServers(second, [prodConfig.serverId], session.snapshot().revision);
+      session.setServers(independent, [stageConfig.serverId], session.snapshot().revision);
+      const independentScope = session.scope(independent);
+      card = Promise.withResolvers<ApprovalPrompt>();
+      const running = command(session.scope(chat), prodConfig.serverId, holdCommand);
+      const ended = running.then(({ status }) =>
+        assert.fail(`SSH ended before revocation: ${status}`),
+      );
+      commandApproval.decide((await Promise.race([card.promise, ended])).id, { kind: "allow" });
+      const sshClient = await Promise.race([connected.promise, ended]);
+
+      onReadPrompt = undefined;
+      const connectedSftp = Promise.withResolvers<{ closed: Promise<unknown[]> }>();
+      observeSftp = (child) => {
+        const closed = once(child, "close");
+        const stdout = child.stdout!;
+        // Pause after the handshake reply so revocation reaches two open transports.
+        stdout.prependOnceListener("readable", () => {
+          if (stdout.readableLength && child.kill("SIGSTOP")) connectedSftp.resolve({ closed });
+          else connectedSftp.reject(new Error("SFTP closed before revocation"));
+        });
+      };
+      const reading = files.compare(session.scope(second), prodConfig, {
+        serverId: prodConfig.serverId,
+        path: `${configRoot}/private`,
+      });
+      const sftpClient = await Promise.race([
+        connectedSftp.promise,
+        reading.then(({ kind }) => assert.fail(`SFTP ended before revocation: ${kind}`)),
+      ]);
+      observeSftp = undefined;
+      await writeFile(config, removed);
+      await system.aliases.refresh();
+      assert.deepEqual(await Promise.all([sshClient.closed, sftpClient.closed]), [
+        [null, "SIGKILL"],
+        [null, "SIGKILL"],
+      ]);
+      assert.equal((await running).status, "unknown");
+      assert.equal((await reading).kind, "unavailable");
+      assert.ok(session.current(independentScope));
+      await writeFile(config, rerouted);
+      await system.aliases.refresh();
+      assert.deepEqual(
+        [selectedTargets(chat), selectedTargets(second), selectedTargets(independent)],
+        [[stageConfig.serverId], [], [stageConfig.serverId]],
+      );
+      assert.equal((await command(session.scope(second), prodConfig.serverId)).status, "denied");
+      assert.equal(launches, 2);
+      master(["-S", socket, "-O", "check"]);
       return;
     }
 

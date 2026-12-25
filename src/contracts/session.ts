@@ -65,8 +65,6 @@ interface ChatView {
   readonly comparisons?: readonly CompareProposal[];
 }
 
-export type TargetRegistryReason = "missing-profile-files" | "invalid-profile" | "empty-list";
-
 export interface ServerView {
   readonly id: string;
   readonly label: string;
@@ -120,7 +118,6 @@ export interface SessionView {
   readonly chats: readonly ChatView[];
   readonly diagnostics?: DiagnosticsView;
   readonly targetImport?: TargetImportView;
-  readonly targetRegistryReason?: TargetRegistryReason;
 }
 
 export interface Ide
@@ -251,7 +248,7 @@ function isDiagnostics(value: unknown): value is DiagnosticsView {
 
 export function isSessionView(value: unknown): value is SessionView {
   if (value === null || typeof value !== "object") return false;
-  const keys = ["diagnostics", "targetRegistryReason", "targetImport"] as const;
+  const keys = ["diagnostics", "targetImport"] as const;
   return (
     hasFields(
       value,
@@ -262,12 +259,6 @@ export function isSessionView(value: unknown): value is SessionView {
     ) &&
     (!Object.hasOwn(value, "diagnostics") || isDiagnostics(value.diagnostics)) &&
     (!Object.hasOwn(value, "targetImport") || isTargetImport(value.targetImport)) &&
-    (!Object.hasOwn(value, "targetRegistryReason") ||
-      (!Object.hasOwn(value, "diagnostics") &&
-        !Object.hasOwn(value, "targetImport") &&
-        (value.targetRegistryReason === "missing-profile-files" ||
-          value.targetRegistryReason === "invalid-profile" ||
-          value.targetRegistryReason === "empty-list"))) &&
     isSessionIdentifier(value.sessionId) &&
     isSessionRevision(value.revision) &&
     isArrayOf(value.chats, isChat)

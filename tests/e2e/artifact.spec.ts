@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { constants } from "node:fs";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
@@ -86,24 +86,34 @@ test("starts and closes the current portable application from an isolated direct
     expect.stringMatching(/^src\/(?:host|application)\/db\//),
   );
 
+  const env = await privateDesktopEnv(profile);
+  const ssh = join(env.HOME!, ".ssh");
+  await mkdir(ssh, { mode: 0o700 });
+  const config = join(ssh, "config");
+  const sshConfig = "Host Artifact-Test\n    HostName artifact.invalid\n";
+  const oldTargets = JSON.stringify([{ id: "artifact-test", alias: "legacy" }]);
+  const oldConfig = "Host legacy\n    HostName legacy.invalid\n";
+
   const sessions = new Set();
   const measurements = [];
   for (const phase of ["fresh-profile", "same-profile"]) {
+    if (phase === "same-profile") {
+      await writeFile(join(profile, "targets.json"), oldTargets, { mode: 0o600 });
+      await writeFile(join(profile, "config"), oldConfig, { mode: 0o600 });
+    }
     const start = performance.now();
     const desktop = await _electron.launch({
       cwd: project,
       executablePath: join(packagePath, "start"),
       args: [],
       chromiumSandbox: false,
-      env: { ...(await privateDesktopEnv(profile)), SD_PLUGIN_PROJECT: project },
+      env: { ...env, SD_PLUGIN_PROJECT: project },
     });
     const child = desktop.process();
     const exit = once(child, "exit");
     try {
       const page = await desktop.firstWindow();
-      await expect(page.getByRole("status")).toHaveText(
-        "В профиле SSH отсутствуют необходимые файлы.",
-      );
+      await expect(page.getByRole("status")).toHaveText("В конфигурации SSH нет алиасов серверов.");
       expect(
         await desktop.evaluate(({ app }) => ({
           entry: app.getAppPath(),
@@ -116,7 +126,7 @@ test("starts and closes the current portable application from an isolated direct
         packaged: true,
       });
       const initial = await page.evaluate(() => window.ide.snapshot());
-      expect(initial.targetRegistryReason).toBe("missing-profile-files");
+      expect(initial.targetImport).toMatchObject({ status: "ready", servers: [] });
       expect(initial.chats).toEqual([]);
       sessions.add(initial.sessionId);
       expect(await page.evaluate(() => window.ide.listPlugins())).toEqual([
@@ -136,6 +146,23 @@ test("starts and closes the current portable application from an isolated direct
       await expect(
         page.evaluate((id) => window.ide.sendMessage(id, "Синтетический запрос"), chatId),
       ).rejects.toThrow("Unable to handle the agent command");
+      await writeFile(config, sshConfig, { mode: 0o600 });
+      const snapshot = () => page.evaluate(() => window.ide.snapshot());
+      const serverButton = page.getByRole("button", { name: "Серверы", exact: true });
+      await expect(page.getByRole("status")).toHaveCount(0);
+      await serverButton.click();
+      const alias = page.getByRole("checkbox", { name: "Artifact-Test", exact: true });
+      await expect(page.getByRole("checkbox")).toHaveCount(1);
+      await expect(alias).not.toBeChecked();
+      await alias.check();
+      await page.getByRole("button", { name: "Применить", exact: true }).click();
+      expect((await snapshot()).chats[0]?.serverIds).toEqual(["artifact-test"]);
+      expect((await snapshot()).targetImport?.servers).toEqual([
+        { id: "artifact-test", label: "Artifact-Test" },
+      ]);
+      await rm(config);
+      await expect.poll(async () => (await snapshot()).chats[0]?.serverIds).toEqual([]);
+      await expect(input).toHaveValue("Проверка ввода");
       expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("connectDb");
       expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("submitSql");
       const subscribed = await test.step(
@@ -197,6 +224,8 @@ test("starts and closes the current portable application from an isolated direct
     }
   }
   expect(sessions.size).toBe(2);
+  expect(await readFile(join(profile, "targets.json"), "utf8")).toBe(oldTargets);
+  expect(await readFile(join(profile, "config"), "utf8")).toBe(oldConfig);
   await info.attach("startup-observations", {
     contentType: "application/json",
     body: JSON.stringify({ measurements, external }),
