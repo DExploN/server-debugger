@@ -58,7 +58,7 @@ async function withFileRead(
       writeFile(knownHosts, "synthetic host key\n", { mode: 0o600 }),
     ]);
     const catalog = createCatalog(parseManifest);
-    async function register(plugin: "cat" | "ssh-command") {
+    async function register(plugin: "cat" | "ssh-exec") {
       const manifest: unknown = JSON.parse(
         await readFile(new URL(`../../plugins/${plugin}/plugin.json`, import.meta.url), "utf8"),
       );
@@ -67,7 +67,7 @@ async function withFileRead(
       return registered.tool;
     }
     const cat = await register("cat");
-    const sshCommand = await register("ssh-command");
+    const sshCommand = await register("ssh-exec");
     const chat = session.openChat("File reads");
     session.setServers(chat, [target.id]);
     const scope = session.scope(chat);
@@ -157,7 +157,13 @@ async function withFileRead(
         args,
       });
     await run({
-      raw: () => call(sshCommand, { target: target.alias, command: `/usr/bin/cat ${path}` }),
+      raw: () =>
+        call(sshCommand, {
+          target: target.alias,
+          command: `/usr/bin/cat ${path}`,
+          purpose: "Read fixture",
+          details: "cat prints the file",
+        }),
       typed: () => call(cat, { target: target.alias, path: "/outside/it's ; $(literal) | >" }),
       readAudit: () =>
         readFile(join(directory, "logs", scope.sessionId, chat, `${target.id}.jsonl`), "utf8"),

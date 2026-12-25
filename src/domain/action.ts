@@ -121,7 +121,16 @@ type Command =
       readonly template: Template;
       readonly parameters: Readonly<Record<string, unknown>>;
     }
-  | { readonly kind: "text"; readonly text: string; readonly stdin?: string };
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly stdin?: string;
+      readonly proposal?: {
+        readonly target: string;
+        readonly purpose: string;
+        readonly details: string;
+      };
+    };
 
 export type Action = {
   readonly targetIds: readonly string[];

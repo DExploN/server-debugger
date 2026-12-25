@@ -5,7 +5,7 @@ import { onTestFinished, vi } from "vitest";
 import hostname from "../../plugins/hostname/plugin.json";
 import cat from "../../plugins/cat/plugin.json";
 import compare from "../../plugins/nginx-compare/plugin.json";
-import sshCommand from "../../plugins/ssh-command/plugin.json";
+import sshCommand from "../../plugins/ssh-exec/plugin.json";
 import grep from "../../plugins/grep/plugin.json";
 import tail from "../../plugins/tail/plugin.json";
 import { createApproval } from "../../src/application/approval";

@@ -63,9 +63,11 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   const download = core.download(b, "server-2", nginxConfig);
   await allow();
   assert.equal(await download, "proxy_read_timeout 60s;\n");
-  const read = core.agent(a, "ssh-command", "file-marker", {
+  const read = core.agent(a, "ssh-exec", "file-marker", {
     target: "test-prod",
     command: probeFile,
+    purpose: "Check fixture output",
+    details: probeFile,
   });
   await allow();
   const markerReply = await read;
@@ -107,9 +109,11 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   );
   const secretStderr = core.invoke(
     a,
-    core.call(a, "ssh-command", "secret-stderr", {
+    core.call(a, "ssh-exec", "secret-stderr", {
       target: "test-prod",
       command: stderrCommand,
+      purpose: "Check fixture output",
+      details: stderrCommand,
     }),
   );
   await allow();
@@ -123,10 +127,12 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   const diagnosticArgs = {
     target: "test-prod",
     command: approvedText,
+    purpose: "Check fixture output",
+    details: approvedText,
     stdin: `${continuationMarker}\n`,
   };
-  const diagnostic = core.agent(a, "ssh-command", "diagnostic", diagnosticArgs);
-  const completedDiagnostic = core.call(a, "ssh-command", "diagnostic", diagnosticArgs);
+  const diagnostic = core.agent(a, "ssh-exec", "diagnostic", diagnosticArgs);
+  const completedDiagnostic = core.call(a, "ssh-exec", "diagnostic", diagnosticArgs);
   const genericDuplicate = core.invoke(a, completedDiagnostic);
   const nestedDuplicate = core.invoke(a, completedDiagnostic, true);
   await allow();
@@ -145,8 +151,10 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   assert.equal(visible?.stdout, continuationMarker);
   assert.equal(core.consoleOutput.read(b.chatId, diagnosticRow.seq), undefined);
 
-  const large = core.agent(a, "ssh-command", "large", {
+  const large = core.agent(a, "ssh-exec", "large", {
     target: "test-prod",
+    purpose: "Generate large fixture output",
+    details: "head limits the data and tr replaces NUL with x",
     command: "/usr/bin/head -c 131073 /dev/zero | /usr/bin/tr '\\000' x",
   });
   await allow();

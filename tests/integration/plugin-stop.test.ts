@@ -85,7 +85,7 @@ await test(
         "plugin.ts": new TextEncoder().encode(`
       import { request } from "@server-debugger/sdk";
       export default async (args: { command: string; target: string; ask: boolean }) => {
-        const write = request({ op: "proposeSsh", target: args.target, command: args.command });
+        const write = request({ op: "proposeSsh", target: args.target, command: args.command, purpose: "Write a test marker", details: "Run the fixture marker script" });
         if (args.ask) {
           await request({ op: "form", schema: { title: "Synthetic", fields: [
             { id: "text", label: "Text", type: "text", privacy: "public", required: true }

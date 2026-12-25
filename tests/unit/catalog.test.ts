@@ -6,6 +6,7 @@ import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
 import hostnameManifest from "../../plugins/hostname/plugin.json";
 import listManifest from "../../plugins/ls/plugin.json";
+import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
@@ -290,15 +291,21 @@ test("catalog is not authority", async ({ profile }) => {
   }
 });
 
-test("ssh-command validates input and warns before running approved text", async ({ profile }) => {
+test("ssh-exec validates input and warns before running approved text", async ({ profile }) => {
   const { a, session, executor, audit, approval, catalog, invokeTool, publish } =
     await openCatalogFixture(profile);
   try {
     const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
-    const raw = await readPluginManifest(projectRoot, "ssh-command");
+    const raw = await readPluginManifest(projectRoot, "ssh-exec");
     expect(catalog.register(raw)).toMatchObject({ code: "OK" });
-    const tool = catalog.describe(a, "ssh-command");
-    if (!tool) throw new Error("SSH Command was not published");
+    expect(catalog.register({ ...hostnameManifest, id: "ssh-command" })).toMatchObject({
+      code: "INVALID",
+    });
+    const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool });
+    expect(diagnostic.search(a, "ssh-exec")).toEqual([expect.objectContaining({ id: "ssh-exec" })]);
+    expect(diagnostic.describe(a, "ssh-command")).toBeUndefined();
+    const tool = catalog.describe(a, "ssh-exec");
+    if (!tool) throw new Error("SSH Exec was not published");
     expect(tool).toMatchObject({
       capabilities: ["ssh"],
       templates: [],
@@ -308,22 +315,31 @@ test("ssh-command validates input and warns before running approved text", async
     expect(tool.input).toEqual({
       target: { type: "string", required: true, minLength: 1, maxLength: 128 },
       command: { type: "string", required: true, minLength: 1, maxLength: 65536 },
+      purpose: { type: "string", required: true, minLength: 1, maxLength: 2048 },
+      details: { type: "string", required: true, minLength: 1, maxLength: 8192 },
       stdin: { type: "string", required: false, minLength: 0, maxLength: 65536 },
     });
 
     const args = {
       target: prod.alias,
-      command: "  /usr/bin/hostname  ",
+      command: "  /usr/bin/hostname; /usr/bin/printf '%s\\n' fixture  ",
+      purpose: "Print the hostname and a test marker",
+      details: "hostname prints the server name. printf writes the marker with a trailing newline.",
       stdin: "approved input\n",
     };
     for (const [name, invalid] of Object.entries({
       "target-id": { targetId: prod.id, command: args.command },
       text: { target: prod.alias, text: args.command },
       "command-type": { ...args, command: [args.command] },
+      "command-encoding": { ...args, command: "\uD800" },
+      "missing-purpose": { target: args.target, command: args.command, details: args.details },
+      "missing-details": { target: args.target, command: args.command, purpose: args.purpose },
+      "blank-details": { ...args, details: " \n " },
       effect: { ...args, effect: "read" },
       delivery: { ...args, delivery: "private" },
       "stdin-type": { ...args, stdin: 7 },
       "stdin-nul": { ...args, stdin: "\0" },
+      "stdin-encoding": { ...args, stdin: "\uD800" },
       "stdin-byte-limit": { ...args, stdin: "😀".repeat(16_385) },
     })) {
       expect(await invokeTool(a, call(a, tool.id, tool.revision, name, invalid))).toEqual({
@@ -339,12 +355,17 @@ test("ssh-command validates input and warns before running approved text", async
     publish.mockImplementationOnce(consent.resolve);
     const result = invokeTool(a, call(a, tool.id, tool.revision, "approved-text", args));
     const prompt = await Promise.race([consent.promise, result.then(() => undefined)]);
-    if (!prompt) throw new Error("SSH Command completed without asking for consent");
+    if (!prompt) throw new Error("SSH Exec completed without asking for consent");
     const action = {
       kind: "ssh",
       targetIds: [prod.id],
       resources: [],
-      command: { kind: "text", text: args.command },
+      command: {
+        kind: "text",
+        text: args.command,
+        stdin: args.stdin,
+        proposal: { target: args.target, purpose: args.purpose, details: args.details },
+      },
     };
     expect(prompt).toMatchObject({
       action,
@@ -358,11 +379,15 @@ test("ssh-command validates input and warns before running approved text", async
     expect(await result).toMatchObject({ status: "ok" });
     expect(executor.starts).toEqual([
       expect.objectContaining({
-        action: { ...action, command: { ...action.command, stdin: args.stdin } },
+        action,
         effect: "unknown",
         delivery: "private",
       }),
     ]);
+    expect(await invokeTool(a, call(a, tool.id, tool.revision, "approved-text", args))).toEqual({
+      status: "ok",
+    });
+    expect(executor.starts).toHaveLength(1);
     expect(publish).toHaveBeenCalledTimes(1);
   } finally {
     await session.close();

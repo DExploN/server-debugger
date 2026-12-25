@@ -56,11 +56,7 @@ export async function fixture(
   launch: NonNullable<Parameters<typeof createSshCommands>[0]["spawn"]>,
   command = "/usr/bin/hostname",
   options: {
-    decide?: (
-      prompt: ApprovalPrompt,
-      count: number,
-      edit: (command: string, stdin?: string) => Decision,
-    ) => Decision;
+    decide?: (prompt: ApprovalPrompt, count: number) => Decision;
     waitForDecision?: (prompt: ApprovalPrompt) => void;
     readPath?: string;
     publicCommands?: readonly string[];
@@ -98,7 +94,7 @@ export async function fixture(
   });
   const catalog = createCatalog(parseManifest);
   const manifest: unknown = JSON.parse(
-    await readFile(new URL("../../plugins/ssh-command/plugin.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../plugins/ssh-exec/plugin.json", import.meta.url), "utf8"),
   );
   const registered = catalog.register(manifest);
   if (registered.code !== "OK") assert.fail(registered.message);
@@ -106,7 +102,13 @@ export async function fixture(
   const toolInput = (text: string, stdin?: string) => ({
     toolId,
     revision,
-    args: { target: target.alias, command: text, ...(stdin !== undefined && { stdin }) },
+    args: {
+      target: target.alias,
+      command: text,
+      purpose: "Check SSH delivery",
+      details: text,
+      ...(stdin !== undefined && { stdin }),
+    },
   });
   const prompts: ApprovalPrompt[] = [];
   const approval = createApproval({
@@ -125,13 +127,7 @@ export async function fixture(
         options.waitForDecision(prompt);
         return;
       }
-      approval.decide(
-        prompt.id,
-        options.decide?.(prompt, prompts.length, (text, stdin) => ({
-          kind: "edit",
-          input: toolInput(text, stdin),
-        })) ?? { kind: "allow" },
-      );
+      approval.decide(prompt.id, options.decide?.(prompt, prompts.length) ?? { kind: "allow" });
     },
     maxPending: 2,
     timeoutMs: 2000,
@@ -287,6 +283,7 @@ updatehostkeys false
     probes,
     prompts,
     pendingApprovals: approval.pendingCount,
+    decide: approval.decide,
     invokeTool,
     invoke,
     session,

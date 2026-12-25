@@ -8,7 +8,7 @@ import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
 import { createArchiveLog } from "../../src/application/archive";
 import { createExecution } from "../../src/application/execute";
-import { createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
+import { createCatalog, sshExecId } from "../../src/application/plugins/catalog";
 import { createToolInvoker } from "../../src/application/plugins/invoke";
 import type { ActionReply } from "../../src/application/ports";
 import { createResults } from "../../src/application/results";
@@ -83,7 +83,7 @@ export async function initiate(directory: string, sessionId: string) {
     formatArchive,
   );
   const catalog = createCatalog(parseManifest);
-  for (const id of [sshCommandId, "nginx-compare"]) {
+  for (const id of [sshExecId, "nginx-compare"]) {
     assert.equal(catalog.register(await readPluginManifest(process.cwd(), id)).code, "OK");
   }
   const sshPath = "/usr/bin/ssh";
@@ -274,7 +274,16 @@ export async function initiate(directory: string, sessionId: string) {
       return session.scope(id);
     },
     ssh(scope: Scope, callId: string, command: string, target = "test-prod", owner = scope) {
-      return invoke(scope, call(scope, sshCommandId, callId, { target, command }, owner));
+      return invoke(
+        scope,
+        call(
+          scope,
+          sshExecId,
+          callId,
+          { target, command, purpose: "Run fixture command", details: command },
+          owner,
+        ),
+      );
     },
   };
 }

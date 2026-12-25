@@ -1,4 +1,4 @@
-import { readPageParameters, type Plan } from "../../domain/action";
+import { readPageParameters } from "../../domain/action";
 import type {
   PluginInvocation,
   PluginLimits,
@@ -26,7 +26,7 @@ import type {
   ToolInvocationOptions,
 } from "../ports";
 import type { Scope, Target } from "../session";
-import { catId, compareId, lsId, sshCommandId } from "./catalog";
+import { catId, compareId, lsId, sshExecId } from "./catalog";
 import type { CompiledBundle, createCatalog } from "./catalog";
 import type { Lease } from "./refresh";
 import { matchesToolInput } from "./sdk-input";
@@ -90,22 +90,27 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     } as const;
   }
 
-  if (tool.id === sshCommandId) {
-    const withStdin = hasFields(args, "target", "command", "stdin");
+  if (tool.id === sshExecId) {
+    const fields = ["target", "command", "purpose", "details"] as const;
+    const withStdin = hasFields(args, ...fields, "stdin");
     if (
-      (!withStdin && !hasFields(args, "target", "command")) ||
+      (!withStdin && !hasFields(args, ...fields)) ||
       !validString(args.target, tool.input.target) ||
-      !validString(args.command, tool.input.command)
+      !validString(args.command, tool.input.command) ||
+      !args.command.isWellFormed() ||
+      !validString(args.purpose, tool.input.purpose) ||
+      !validString(args.details, tool.input.details)
     ) {
       return { status: "denied", code: "INVALID" } as const;
     }
-    const { target, command } = args;
+    const { target, command, purpose, details } = args;
     let stdin: string | undefined;
     if (withStdin) {
       const field = tool.input.stdin;
       if (
         field?.type !== "string" ||
         typeof args.stdin !== "string" ||
+        !args.stdin.isWellFormed() ||
         args.stdin.length > field.maxLength ||
         args.stdin.includes("\0") ||
         utf8Size(args.stdin) > field.maxLength
@@ -118,8 +123,8 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     return {
       tool,
       alias: target,
-      args: { target, command, ...payload },
-      command: { kind: "text", text: command, ...payload },
+      args: { target, command, purpose, details, ...payload },
+      command: { kind: "text", text: command, ...payload, proposal: { target, purpose, details } },
     } as const;
   }
 
@@ -271,7 +276,7 @@ export function createToolInvoker(
       return output ? { ...status, output: limitOutput(output, limits) } : status;
     }
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
-    if ("code" in checked) return checked;
+    if (checked.status === "denied") return checked;
     if ("pair" in checked) {
       if (!compare) return { status: "denied", code: "UNAVAILABLE" };
       return compare(
@@ -301,16 +306,6 @@ export function createToolInvoker(
       utilityVersion: tool.version,
       input,
       ...(options.diagnostic && !pluginRecipient && { diagnostic: true as const }),
-      ...(tool.id === sshCommandId && {
-        editCommand: (command: string, serverId: string, original: Plan) => ({
-          ...input,
-          args: {
-            ...args,
-            ...(original.action.targetIds.length > 1 && { target: serverId }),
-            command,
-          },
-        }),
-      }),
       ...(pluginRecipient && { pluginRecipient }),
       ...checkedGuard(guard),
     });

@@ -238,7 +238,7 @@ await test(
       master(["-fNT", "-M", "-S", socket]);
 
       const commandManifest: unknown = JSON.parse(
-        await readFile(new URL("../../plugins/ssh-command/plugin.json", import.meta.url), "utf8"),
+        await readFile(new URL("../../plugins/ssh-exec/plugin.json", import.meta.url), "utf8"),
       );
       const commandTool = catalog.register(commandManifest);
       if (commandTool.code !== "OK") assert.fail(commandTool.message);
@@ -298,7 +298,7 @@ await test(
           },
           toolId: commandTool.tool.id,
           revision: commandTool.tool.revision,
-          args: { target: alias, command: text },
+          args: { target: alias, command: text, purpose: "Check route", details: text },
         });
 
       const other = session.scope(session.openChat("Other"));

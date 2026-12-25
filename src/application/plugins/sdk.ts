@@ -16,7 +16,7 @@ import type { ActionGuard, ActionReply, DeliveredOutput } from "../ports";
 import type { createResults } from "../results";
 import { capResultData } from "../results";
 import type { Scope, Session } from "../session";
-import { catId, compareId, sshCommandId } from "./catalog";
+import { catId, compareId, sshExecId } from "./catalog";
 import type { createCatalog } from "./catalog";
 import { createForms } from "./forms";
 import type { FormPorts } from "./forms";
@@ -326,8 +326,10 @@ export function createSdk(ports: SdkPorts) {
         if (!matchesToolInput(tool.input, message.args)) return invalid;
         return invoke(tool.id, message.args, tool.revision);
       }
-      case "proposeSsh":
-        return invoke(sshCommandId, { target: message.target, command: message.command });
+      case "proposeSsh": {
+        const { target, command, purpose, details } = message;
+        return invoke(sshExecId, { target, command, purpose, details });
+      }
       case "readFile":
         return invoke(catId, { target: message.target, path: message.path });
       case "compare":

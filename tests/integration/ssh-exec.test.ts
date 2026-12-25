@@ -160,7 +160,6 @@ await substitutedTest(
   "editing hostname to whoami executes and records only the approved revision",
   async (t) => {
     const original = "synthetic original\n";
-    const revised = "synthetic revised\n";
     const run = await fixture(
       t,
       (_file, args) => {
@@ -171,27 +170,40 @@ await substitutedTest(
           input += chunk;
         });
         child.stdin.on("end", () => {
-          assert.equal(input, revised);
+          assert.equal(input, original);
           finish(child, 0, "tester\n");
         });
         return child;
       },
       undefined,
       {
-        decide: (_prompt, count, edit) =>
-          count === 1 ? edit("/usr/bin/whoami", revised) : { kind: "allow" },
+        decide: (_prompt, count) =>
+          count === 1
+            ? {
+                kind: "edit",
+                input: { kind: "edit", target: target.alias, command: "/usr/bin/whoami" },
+              }
+            : { kind: "allow" },
       },
     );
-    const reply = await run.invokeTool("edit", "/usr/bin/hostname", original);
-    assert.equal(reply.status, "ok");
-    assert.ok("action" in reply && reply.action?.edited);
+    assert.deepEqual(await run.invokeTool("edit", "/usr/bin/hostname", original), {
+      status: "denied",
+      code: "EXPLANATION_REQUIRED",
+      revision: { target: target.alias, command: "/usr/bin/whoami" },
+    });
+    const first = run.prompts[0];
+    assert.ok(first);
+    assert.throws(() => run.decide(first.id, { kind: "allow" }));
+    assert.deepEqual(run.attempts, []);
+    assert.deepEqual(await run.audit.entries({}), []);
+    assert.equal((await run.invokeTool("revised", "/usr/bin/whoami", original)).status, "ok");
     assert.deepEqual(run.attempts, ["/usr/bin/whoami"]);
     assert.equal(run.prompts.length, 2);
     assert.notEqual(run.prompts[0]?.id, run.prompts[1]?.id);
     const inputs = run.prompts.map(({ action }) =>
       action.kind === "ssh" && action.command.kind === "text" ? action.command.stdin : undefined,
     );
-    assert.deepEqual(inputs, [original, revised]);
+    assert.deepEqual(inputs, [original, original]);
     const [entry] = await run.audit.entries({});
     assert.equal(entry?.text, "/usr/bin/whoami");
     assert.equal(Object.hasOwn(entry!, "stdin"), false);

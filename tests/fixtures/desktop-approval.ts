@@ -1,7 +1,7 @@
 import { toolResponse } from "../../src/application/agent/tools";
 import { join } from "node:path";
 import { createExecution } from "../../src/application/execute";
-import { compareId, createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
+import { compareId, createCatalog, sshExecId } from "../../src/application/plugins/catalog";
 import {
   createToolInvoker,
   createToolPreparation,
@@ -25,7 +25,7 @@ import { stage, targets } from "./session";
 
 export async function desktopApproval(session: Session, directory: string, now: () => number) {
   const catalog = createCatalog(parseManifest);
-  for (const id of [nginxLogsId, sshCommandId, compareId]) {
+  for (const id of [nginxLogsId, sshExecId, compareId]) {
     const result = catalog.register(await readPluginManifest(process.cwd(), id));
     if (result.code !== "OK") throw new Error(result.code);
   }
@@ -207,10 +207,18 @@ export async function desktopApproval(session: Session, directory: string, now: 
     turnId = "1",
     plugin = false,
     diagnostic?: true,
+    details = command,
   ) {
     const alias = targets.find(({ id }) => id === serverId)?.alias;
     if (!alias) throw new Error("Unknown fixture target");
-    const scope = session.scope(chatId);
+    const scope =
+      command === undefined
+        ? session.scope(chatId)
+        : session.actionScope(session.contextScope(chatId), [alias]);
+    if (!scope) {
+      settled.set(callId, "denied");
+      return Promise.resolve("denied" as const);
+    }
     const key = {
       chatId,
       callId,
@@ -219,7 +227,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
       dialogId: "a",
       turnId,
     };
-    async function call() {
+    async function call(scope: Scope) {
       if (callId.startsWith("restart-")) {
         const ref = await containers.resolveContainer(scope, serverId, "nginx");
         return ref
@@ -230,7 +238,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
         ? hostnameId
         : command === undefined
           ? nginxLogsId
-          : sshCommandId;
+          : sshExecId;
       const tool = catalog.describe(scope, toolId);
       if (!tool) throw new Error("Missing test tool");
       return invoke(
@@ -244,7 +252,13 @@ export async function desktopApproval(session: Session, directory: string, now: 
               ? { target: alias }
               : command === undefined
                 ? { target: alias, container: "nginx" }
-                : { target: alias, command, ...(stdin !== undefined && { stdin }) },
+                : {
+                    target: alias,
+                    command,
+                    purpose: "Выполнить проверку",
+                    details,
+                    ...(stdin !== undefined && { stdin }),
+                  },
         },
         plugin ? { pluginRecipient: { owner: {} } } : diagnostic && { diagnostic },
       );
@@ -253,7 +267,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
       settled.set(callId, status);
       return status;
     };
-    return call().then(
+    return call(scope).then(
       (reply) => {
         toolReplies.set(callId, plugin ? reply : toolResponse(reply.status === "ok", reply));
         return complete(reply.status);

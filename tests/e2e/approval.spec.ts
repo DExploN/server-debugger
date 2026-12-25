@@ -178,13 +178,16 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   const page = await desktop.firstWindow();
   const chat = await page.evaluate(async () => {
     const id = await window.ide.openChat("Проверка");
-    await window.ide.setServers(id, ["stage"]);
+    await window.ide.setServers(id, ["stage", "prod"]);
     return id;
   });
-  const start = (call: string, command: string) =>
+  const start = (call: string, command: string, serverId = "stage", details = command) =>
     desktop.evaluate(
-      (_, { chat, call, command }) => desktopTest.approval().start(chat, call, command),
-      { chat, call, command },
+      (_, { chat, call, command, serverId, details }) =>
+        desktopTest
+          .approval()
+          .start(chat, call, command, undefined, serverId, "1", false, undefined, details),
+      { chat, call, command, serverId, details },
     );
   const report = () => desktop.evaluate(() => desktopTest.approval().report());
   const settled = (call: string) => expect.poll(async () => (await report()).settled[call]);
@@ -193,16 +196,18 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   const button = (name: string) => card.getByRole("button", { name, exact: true });
   const id = () =>
     page.evaluate(async () => (await window.ide.snapshot()).chats[0]?.prompts?.[0]?.id ?? "");
-  await start("text-edit", "hostname");
+  const originalDetails = "hostname выводит имя узла. printf выводит литерал fixture.";
+  await start("text-edit", "hostname; printf fixture", "stage", originalDetails);
+  await expect(card.getByLabel("Пояснения к командам")).toHaveText(originalDetails);
   await expect(card.getByRole("alert")).toHaveText(riskText);
   const obsolete = await id();
   await expect(button("Создать плагин")).toHaveCount(0);
   await text.fill("whoami");
+  await card.getByLabel("Сервер исполнения").selectOption("test-prod");
   await expect(button("Выполнить")).toHaveCount(0);
   await button("Проверить редакцию").click();
-  await expect(card.getByRole("status")).toHaveText("Проверьте новую редакцию команды.");
-  await expect(card.getByRole("alert")).toHaveText(riskText);
-  await expect(text).toHaveValue("whoami");
+  await settled("text-edit").toBe("denied");
+  await expect(card).toHaveCount(0);
   expect(
     await page.evaluate(
       (id) =>
@@ -213,11 +218,34 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
       obsolete,
     ),
   ).toBe(true);
+  expect(await report()).toMatchObject({
+    executedTexts: [],
+    toolReplies: {
+      "text-edit": {
+        success: false,
+        contentItems: [
+          {
+            text: JSON.stringify({
+              status: "denied",
+              code: "EXPLANATION_REQUIRED",
+              revision: { command: "whoami", target: "test-prod" },
+            }),
+          },
+        ],
+      },
+    },
+  });
+  const revisedDetails = "whoami выводит имя пользователя SSH на новом сервере.";
+  await start("text-revised", "whoami", "prod", revisedDetails);
+  await expect(card.getByText("Сервер: test-prod")).toBeVisible();
+  await expect(card.getByLabel("Пояснения к командам")).toHaveText(revisedDetails);
+  await expect(card.getByRole("alert")).toHaveText(riskText);
+  await expect(text).toHaveValue("whoami");
   await button("Выполнить").evaluate((node: HTMLButtonElement) => {
     node.click();
     node.click();
   });
-  await settled("text-edit").toBe("ok");
+  await settled("text-revised").toBe("ok");
   expect(await report()).toMatchObject({
     executedTexts: ["whoami"],
     journal: [{ text: "whoami" }],
@@ -264,6 +292,9 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   await button("Проверить редакцию").click();
   await settled("text-compose-edit").toBe("denied");
   await expect(card).toHaveCount(0);
+  await start("text-compose-resubmitted", compose);
+  await settled("text-compose-resubmitted").toBe("denied");
+  await expect(card).toHaveCount(0);
   expect((await report()).executedTexts).toEqual(["whoami"]);
 
   const input = "printf fixture-private-input";
@@ -276,11 +307,17 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   await text.fill(reading);
   await expect(text).toHaveValue(reading);
   await button("Проверить редакцию").click();
-  await expect(card.getByRole("status")).toBeVisible();
+  await settled("text-stdin").toBe("denied");
+  await expect(card).toHaveCount(0);
+  await desktop.evaluate(
+    (_, { chat, input, reading }) =>
+      desktopTest.approval().start(chat, "text-stdin-revised", reading, input),
+    { chat, input, reading },
+  );
   await expect(text).toHaveValue(reading);
   await expect(card.getByLabel("Стандартный ввод")).toHaveText(input);
   await button("Выполнить").click();
-  await settled("text-stdin").toBe("ok");
+  await settled("text-stdin-revised").toBe("ok");
   const completed = await report();
   expect(completed.executedTexts.at(-1)).toBe(reading);
   expect(completed.executedInputs.at(-1)).toBe(input);

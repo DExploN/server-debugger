@@ -1,7 +1,7 @@
 {
-  "id": "ssh-command",
-  "name": "SSH Command",
-  "description": "Run a command on the selected server after one-time approval",
+  "id": "ssh-exec",
+  "name": "SSH Exec",
+  "description": "Fallback when no diagnostic plugin fits. Propose exact SSH text and explain the operation and each command for one-time approval.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "input": {
@@ -16,6 +16,18 @@
       "required": true,
       "minLength": 1,
       "maxLength": 65536
+    },
+    "purpose": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "details": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 8192
     },
     "stdin": {
       "type": "string",

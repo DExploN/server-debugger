@@ -242,6 +242,7 @@ export function parseManifest(raw: unknown): ToolSpec {
   if (
     !pluginId(id) ||
     id === "pipeline" ||
+    id === "ssh-command" ||
     id === "container-restart" ||
     id === "sql-exec" ||
     id === "postgres-locks"
@@ -327,7 +328,7 @@ export function parseManifest(raw: unknown): ToolSpec {
     if (
       [
         "hostname",
-        "ssh-command",
+        "ssh-exec",
         "cat",
         "ls",
         "head",
@@ -350,22 +351,30 @@ export function parseManifest(raw: unknown): ToolSpec {
       !hasFields(input, ...fields)
     )
       invalid("input");
-  } else if (id === "ssh-command") {
+  } else if (id === "ssh-exec") {
     if (templates.length !== 0) invalid("templates");
     if (!capabilities.includes("ssh")) invalid("capabilities");
     if (result.type !== "text") invalid("result");
-    const { target, command, stdin } = input;
-    const validShape =
-      hasFields(input, "target", "command") || hasFields(input, "target", "command", "stdin");
+    const fields = ["target", "command", "purpose", "details"] as const;
+    const maximum = { target: 128, command: 65_536, purpose: 2048, details: 8192 };
+    const validFields = fields.every((name) => {
+      const field = input[name];
+      return (
+        field?.type === "string" &&
+        field.required &&
+        field.minLength >= 1 &&
+        field.maxLength <= maximum[name]
+      );
+    });
+    const { stdin } = input;
     if (
-      !validShape ||
-      target?.type !== "string" ||
-      !target.required ||
-      target.minLength < 1 ||
-      command?.type !== "string" ||
-      !command.required ||
-      command.minLength < 1 ||
-      (stdin !== undefined && (stdin.type !== "string" || stdin.required || stdin.minLength !== 0))
+      !validFields ||
+      (!hasFields(input, ...fields) && !hasFields(input, ...fields, "stdin")) ||
+      (stdin !== undefined &&
+        (stdin.type !== "string" ||
+          stdin.required ||
+          stdin.minLength !== 0 ||
+          stdin.maxLength > 65_536))
     ) {
       invalid("input");
     }

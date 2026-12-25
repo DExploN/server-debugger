@@ -16,15 +16,13 @@ export function Command({
   onTemplate(this: void, allow: boolean): void;
 }) {
   const [text, setText] = useState(prompt.text);
-  const [target, setTarget] = useState(
-    prompt.targetIds.length === 1 ? (prompt.targetIds[0] ?? "") : "",
-  );
-  const changed = text !== prompt.text;
+  const [target, setTarget] = useState(prompt.sshExec?.target ?? "");
+  const changed = text !== prompt.text || (prompt.sshExec && target !== prompt.sshExec.target);
   const exceedsLimit = text.length > sshCommandMaxLength;
   const unambiguous = prompt.targetIds.length === 1;
   return (
     <fieldset disabled={disabled}>
-      <p>Сервер: {prompt.targetIds.join(", ")}</p>
+      <p>Сервер: {prompt.sshExec?.target ?? prompt.targetIds.join(", ")}</p>
       {prompt.containerId && (
         <p>
           Экземпляр: <code>{prompt.containerId}</code>
@@ -34,12 +32,11 @@ export function Command({
       <p>{effects[prompt.effect]}</p>
       {prompt.warning && <p role="alert">{prompt.warning}</p>}
       {prompt.edited && <p role="status">Проверьте новую редакцию команды.</p>}
-      {prompt.editable && !unambiguous && (
+      {prompt.editable && prompt.sshExec && prompt.sshExec.targets.length > 1 && (
         <label>
           Сервер исполнения
           <select value={target} onChange={(event) => setTarget(event.currentTarget.value)}>
-            <option value="">Выберите сервер</option>
-            {prompt.targetIds.map((id) => (
+            {prompt.sshExec.targets.map((id) => (
               <option key={id}>{id}</option>
             ))}
           </select>
@@ -61,7 +58,7 @@ export function Command({
       {exceedsLimit && <p role="alert">Предел команды {sshCommandMaxLength} символов.</p>}
       {prompt.stdin !== null && (
         <>
-          <p>Стандартный ввод передаётся в показанном виде, в том числе после правки команды.</p>
+          <p>Этот запуск получит показанный стандартный ввод.</p>
           <pre aria-label="Стандартный ввод">{prompt.stdin || "(пустой ввод)"}</pre>
         </>
       )}
@@ -72,8 +69,9 @@ export function Command({
           ))}
         </ul>
       )}
+      {prompt.sshExec && <pre aria-label="Пояснения к командам">{prompt.sshExec.details}</pre>}
       {(changed || !unambiguous) && (
-        <p>Для запуска сначала отправьте новую редакцию на проверку.</p>
+        <p>Для запуска сначала отправьте агенту новую редакцию для пояснения.</p>
       )}
       <div className="approval-actions">
         <button type="button" onClick={() => onReply({ kind: "deny" })}>
@@ -83,7 +81,7 @@ export function Command({
           <button
             type="button"
             disabled={!text.trim() || !target || exceedsLimit}
-            onClick={() => onReply({ kind: "edit", command: text, serverId: target })}
+            onClick={() => onReply({ kind: "edit", command: text, target })}
           >
             Проверить редакцию
           </button>

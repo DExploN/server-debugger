@@ -36,12 +36,16 @@ export interface ActionRequest extends ToolInvocationOptions {
   readonly filePreview?: FilePreview;
   onPublished?(this: void): void;
   onSettled?(this: void, reply: ActionReply): void;
-  editCommand?(this: void, command: string, serverId: string, original: Plan): unknown;
 }
 
 export type { ActionGuard } from "./approval";
 
 export type ActionReply =
+  | {
+      readonly status: "denied";
+      readonly code: "EXPLANATION_REQUIRED";
+      readonly revision: { readonly command: string; readonly target: string };
+    }
   | {
       readonly status: "denied";
       readonly code?:

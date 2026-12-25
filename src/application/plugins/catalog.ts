@@ -7,7 +7,7 @@ import { pipelineInput } from "../pipeline-contract";
 import { isNginxLogsTemplate, nginxLogsId } from "../../domain/container";
 import type { Scope } from "../session";
 
-export const sshCommandId = "ssh-command";
+export const sshExecId = "ssh-exec";
 export const catId = "cat";
 export const lsId = "ls";
 export const compareId = "nginx-compare";
@@ -51,7 +51,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         spec.input.container?.type === "string" &&
         spec.input.container.required;
       const supported =
-        spec.id === sshCommandId || spec.id === compareId
+        spec.id === sshExecId || spec.id === compareId
           ? spec.templates.length === 0
           : template &&
             spec.templates.length === 1 &&

@@ -12,12 +12,16 @@ import type { SessionView } from "../contracts/session";
 import { containerCommandText, containerRestartId, nginxLogsId } from "../domain/container";
 import type { Template } from "../domain/action";
 
-function commandPrompt(prompt: ApprovalPrompt): CommandPrompt {
+function commandPrompt(
+  prompt: ApprovalPrompt,
+  selectedAliases: () => readonly string[],
+): CommandPrompt {
   const { action, id, targetIds, warning, effect } = prompt;
   if (action.kind !== "ssh" || action.redirect || action.command.kind === "pipeline") {
     throw new Error("This operation has no approval card");
   }
   const { command, containerId } = action;
+  const proposal = command.kind === "text" ? command.proposal : undefined;
   const template = command.kind === "template" ? command.template : undefined;
   const restart = template?.utilityId === containerRestartId;
   let text = prompt.text ?? "";
@@ -58,11 +62,13 @@ function commandPrompt(prompt: ApprovalPrompt): CommandPrompt {
       );
     }
   }
-  const purpose = restart
-    ? "В docker compose параметр -p shop выбирает проект shop, а restart nginx перезапускает контейнеры сервиса nginx. Проверенная команда перезапустит один указанный экземпляр и может прервать его работу."
-    : template?.executable === "/usr/bin/hostname"
-      ? "Прочитать имя выбранного сервера"
-      : (template?.description ?? "Выполнить предложенную SSH-команду");
+  const purpose =
+    proposal?.purpose ??
+    (restart
+      ? "В docker compose параметр -p shop выбирает проект shop, а restart nginx перезапускает контейнеры сервиса nginx. Проверенная команда перезапустит один указанный экземпляр и может прервать его работу."
+      : template?.executable === "/usr/bin/hostname"
+        ? "Прочитать имя выбранного сервера"
+        : (template?.description ?? "Выполнить предложенную SSH-команду"));
   return {
     kind: prompt.templateId ? "template" : "command",
     id,
@@ -79,6 +85,13 @@ function commandPrompt(prompt: ApprovalPrompt): CommandPrompt {
     editable: prompt.editable === true,
     templateId: prompt.templateId ?? "",
     arguments: args,
+    ...(proposal && {
+      sshExec: {
+        target: proposal.target,
+        details: proposal.details,
+        targets: prompt.editable ? selectedAliases() : [],
+      },
+    }),
   };
 }
 
@@ -140,7 +153,11 @@ export function createWorkbenchApproval(
         }
         return;
       }
-      publish(chatId, commandPrompt(prompt), cancel);
+      publish(
+        chatId,
+        commandPrompt(prompt, () => session.selectedAliases(session.scope(chatId))),
+        cancel,
+      );
     },
     dismiss,
     onChange: (notify) => session.onChange(notify),
@@ -194,7 +211,7 @@ export function createWorkbenchApproval(
       if (
         (decision.kind === "allow" && view.targetIds.length !== 1) ||
         (decision.kind === "edit" &&
-          (!view.editable || !view.targetIds.includes(decision.serverId)))
+          (!view.editable || !view.sshExec?.targets.includes(decision.target)))
       ) {
         throw new Error("Command prompt unavailable");
       }

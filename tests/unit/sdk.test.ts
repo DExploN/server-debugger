@@ -41,7 +41,13 @@ test("nested call cannot grant itself access", async () => {
   expect(await handle({ ...ssh, chatId: f.foreign.chatId })).toEqual(invalid);
   expect(await handle({ ...ssh, args: { ...ssh.args, approved: true } })).toEqual(invalid);
   expect(
-    await handle({ op: "proposeSsh", target: stage.alias, command: "psql -c 'SELECT 1'" }),
+    await handle({
+      op: "proposeSsh",
+      target: stage.alias,
+      command: "psql -c 'SELECT 1'",
+      purpose: "Check the connection",
+      details: "psql -c runs one query",
+    }),
   ).toEqual(denied);
   const forgedStarts = startsSinceControl();
 
@@ -206,6 +212,8 @@ test("an edited decision cannot switch the pinned SDK operation", async () => {
     op: "proposeSsh",
     target: prod.alias,
     command: "/usr/bin/true",
+    purpose: "Check proposal isolation",
+    details: "true returns a zero exit status.",
   });
   const prompt = await vi.waitUntil(() => f.actionPrompts[0]);
   f.actionApproval.decide(prompt.id, {

@@ -80,7 +80,7 @@ export async function handleToolCall(
       );
       const success = reply.status === "ok" && !reply.code;
       const fullOutput =
-        input.toolId === "ssh-command" ||
+        input.toolId === "ssh-exec" ||
         input.toolId === "cat" ||
         input.toolId === pipelineId ||
         (reply.status !== "denied" && reply.page);

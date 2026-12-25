@@ -67,7 +67,8 @@ function parseInput(tool: unknown, input: unknown): DiagnosticInput | undefined 
     record(input.args)
   ) {
     try {
-      if (Buffer.byteLength(JSON.stringify(input.args)) <= 32_768) {
+      const limit = input.toolId === "ssh-exec" ? 512 * 1024 : 32_768;
+      if (Buffer.byteLength(JSON.stringify(input.args)) <= limit) {
         return { tool, toolId: input.toolId, revision: input.revision, args: input.args };
       }
     } catch {

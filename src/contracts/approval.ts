@@ -31,7 +31,16 @@ type Command =
         | { readonly toolId: "head" | "tail"; readonly lines: number }
       )[];
     }
-  | { readonly kind: "text"; readonly text: string; readonly stdin?: string }
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly stdin?: string;
+      readonly proposal?: {
+        readonly target: string;
+        readonly purpose: string;
+        readonly details: string;
+      };
+    }
   | {
       readonly kind: "template";
       readonly template: {
@@ -94,7 +103,7 @@ export type Decision =
 
 export type PromptDecision =
   | Exclude<Decision, { kind: "edit" }>
-  | { readonly kind: "edit"; readonly command: string; readonly serverId: string };
+  | { readonly kind: "edit"; readonly command: string; readonly target: string };
 export interface ApprovalActions {
   replyPrompt(id: string, decision: PromptDecision): Promise<void>;
   replyFields(id: string, values: FormValues | null): Promise<void>;
@@ -138,20 +147,26 @@ export interface CommandPrompt {
   readonly editable: boolean;
   readonly templateId: string;
   readonly arguments: readonly string[];
+  readonly sshExec?: {
+    readonly target: string;
+    readonly targets: readonly string[];
+    readonly details: string;
+  };
 }
 
 export function isPromptDecision(value: unknown): value is PromptDecision {
   return hasFields(value, "kind")
     ? value.kind === "allow" || value.kind === "deny"
-    : hasFields(value, "kind", "command", "serverId") &&
+    : hasFields(value, "kind", "command", "target") &&
         value.kind === "edit" &&
         typeof value.command === "string" &&
+        value.command.isWellFormed() &&
         value.command.length <= sshCommandMaxLength &&
         value.command.trim().length > 0 &&
         !value.command.includes("\0") &&
-        typeof value.serverId === "string" &&
-        value.serverId.length <= 256 &&
-        value.serverId.trim().length > 0;
+        typeof value.target === "string" &&
+        value.target.length <= 128 &&
+        value.target.trim().length > 0;
 }
 
 export function isFieldsReply(value: unknown): value is FormValues | null {
@@ -228,6 +243,9 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
       "editable",
       "templateId",
       "arguments",
+      ...(value && typeof value === "object" && Object.hasOwn(value, "sshExec")
+        ? (["sshExec"] as const)
+        : []),
     ) &&
     (value.kind === "command" || value.kind === "template") &&
     bounded(value.id, 256) &&
@@ -241,7 +259,12 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
     typeof value.edited === "boolean" &&
     typeof value.editable === "boolean" &&
     bounded(value.templateId, 256) &&
-    isArrayOf(value.arguments, (argument): argument is string => bounded(argument, 65536), 128)
+    isArrayOf(value.arguments, (argument): argument is string => bounded(argument, 65536), 128) &&
+    (!("sshExec" in value) ||
+      (hasFields(value.sshExec, "target", "targets", "details") &&
+        bounded(value.sshExec.target, 128) &&
+        isArrayOf(value.sshExec.targets, (alias): alias is string => bounded(alias, 128), 256) &&
+        bounded(value.sshExec.details, 8192)))
   );
 }
 

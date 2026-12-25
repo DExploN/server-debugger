@@ -93,6 +93,7 @@ test("three different decisions", () => {
       text: "hostname",
       warning: riskText,
       editable: true,
+      sshExec: { target: "stage", targets: ["stage", "prod"], details: "hostname показывает имя." },
     };
     render({ ...script, id: "script-1" });
     expect(mount.querySelector("[role=alert]")?.textContent).toBe(riskText);
@@ -112,13 +113,10 @@ test("three different decisions", () => {
       ["script-2", { kind: "deny" }],
     ]);
 
-    render({ ...script, id: "ambiguous", targetIds: ["stage", "prod"] });
-    expect(mount.querySelector("select")?.value).toBe("");
-    expect(
-      [...mount.querySelectorAll("button")].find(
-        ({ textContent }) => textContent === "Проверить редакцию",
-      )?.disabled,
-    ).toBe(true);
+    expect(mount.querySelector("select")?.value).toBe("stage");
+    expect(mount.querySelector('[aria-label="Пояснения к командам"]')?.textContent).toBe(
+      script.sshExec.details,
+    );
 
     render({
       kind: "fields",

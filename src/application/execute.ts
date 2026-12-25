@@ -235,12 +235,19 @@ export function createExecution(ports: ExecutionPorts) {
     if (!initial) return denied;
     if ("status" in initial) return initial;
 
-    const latest: { prepared: Awaited<ReturnType<typeof prepare>> } = { prepared: initial };
+    const latest: {
+      prepared: Awaited<ReturnType<typeof prepare>>;
+      revision?: { command: string; target: string };
+    } = { prepared: initial };
+    const proposal =
+      initial.plan.action.kind === "ssh" &&
+      initial.plan.action.command.kind === "text" &&
+      initial.plan.action.command.proposal;
     const review = await ports.approval.propose(initial.plan, {
       ...(request.guard && { guard: request.guard }),
       ...(request.diagnostic && !request.pluginRecipient && { diagnostic: true }),
       ...(request.filePreview && { filePreview: request.filePreview }),
-      editable: request.editCommand !== undefined,
+      editable: Boolean(proposal) && !request.pluginRecipient,
       ...(request.onPublished && { onPublished: request.onPublished }),
       evaluate(plan) {
         const { prepared } = latest;
@@ -249,23 +256,28 @@ export function createExecution(ports: ExecutionPorts) {
           : "deny";
       },
       async revise(original, input, reviewCurrent) {
-        const revised =
-          hasFields(input, "kind", "command", "serverId") &&
-          input.kind === "edit" &&
-          typeof input.command === "string" &&
-          typeof input.serverId === "string"
-            ? original.action.targetIds.includes(input.serverId)
-              ? request.editCommand?.(input.command, input.serverId, original)
-              : undefined
-            : input;
-        const prepared =
-          revised === undefined
-            ? undefined
-            : await prepare(snapshotInput(revised), reviewCurrent, original);
+        if (proposal) {
+          if (
+            !request.pluginRecipient &&
+            hasFields(input, "kind", "command", "target") &&
+            input.kind === "edit" &&
+            typeof input.command === "string" &&
+            typeof input.target === "string" &&
+            session.selectedAliases(scope).includes(input.target) &&
+            reviewCurrent()
+          ) {
+            latest.revision = { command: input.command, target: input.target };
+          }
+          return undefined;
+        }
+        const prepared = await prepare(snapshotInput(input), reviewCurrent, original);
         latest.prepared = prepared;
         return prepared && "plan" in prepared ? prepared.plan : undefined;
       },
     });
+    if (latest.revision && current()) {
+      return { status: "denied", code: "EXPLANATION_REQUIRED", revision: latest.revision };
+    }
     const { prepared } = latest;
     if (prepared && "status" in prepared) return current() ? prepared : denied;
     if (
@@ -585,15 +597,7 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    const {
-      utilityVersion,
-      guard,
-      pluginRecipient,
-      editCommand,
-      filePreview,
-      onPublished,
-      onSettled,
-    } = request;
+    const { utilityVersion, guard, pluginRecipient, filePreview, onPublished, onSettled } = request;
     const current = () => authorized(scope, key) && (guard?.current() ?? true);
     if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
@@ -624,7 +628,6 @@ export function createExecution(ports: ExecutionPorts) {
               utilityVersion,
               input,
               ...(guard && { guard }),
-              ...(editCommand && { editCommand }),
               ...(filePreview && { filePreview }),
               ...(onPublished && { onPublished }),
               ...(onSettled && { onSettled }),
@@ -662,9 +665,9 @@ export function createExecution(ports: ExecutionPorts) {
     if (!authorizedDelivery) return reply.status === "unknown" ? unknown : denied;
     if (
       (scope !== work.owner || recipient !== work.recipient || diagnostic !== work.diagnostic) &&
-      reply.status !== "denied"
+      (reply.status !== "denied" || reply.code === "EXPLANATION_REQUIRED")
     )
-      return { status: reply.status };
+      return reply.status === "denied" ? denied : { status: reply.status };
     return reply;
   };
 }

@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { expect, test as base, vi } from "vitest";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
-import { createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
+import { createCatalog, sshExecId } from "../../src/application/plugins/catalog";
 import { createToolInvoker } from "../../src/application/plugins/invoke";
 import { createSession } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
@@ -432,7 +432,7 @@ test("free-form SSH does not offer an override for a denied container ID", async
     expect(await deny).toBe(false);
 
     const manifest: unknown = JSON.parse(
-      await readFile(new URL("../../plugins/ssh-command/plugin.json", import.meta.url), "utf8"),
+      await readFile(new URL("../../plugins/ssh-exec/plugin.json", import.meta.url), "utf8"),
     );
     const tool = run.catalog.register(manifest);
     if (tool.code !== "OK" || !tool.tool.revision) throw new Error("Missing shell tool");
@@ -447,7 +447,7 @@ test("free-form SSH does not offer an override for a denied container ID", async
     const invokeTool = createToolInvoker(run.catalog, execution);
     expect(
       await invokeTool(scope, {
-        toolId: sshCommandId,
+        toolId: sshExecId,
         revision: tool.tool.revision,
         key: {
           profileId: "fixture",
@@ -457,7 +457,12 @@ test("free-form SSH does not offer an override for a denied container ID", async
           turnId: "1",
           callId: "text",
         },
-        args: { target: alias, command: `/usr/bin/docker container logs -- "${containerId}"` },
+        args: {
+          target: alias,
+          command: `/usr/bin/docker container logs -- "${containerId}"`,
+          purpose: "Read fixture logs",
+          details: "docker container logs reads the selected instance",
+        },
       }),
     ).toMatchObject({ status: "denied" });
     expect(run.publish).not.toHaveBeenCalled();

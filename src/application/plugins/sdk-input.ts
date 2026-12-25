@@ -147,11 +147,19 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
       return;
     case "proposeSsh":
       if (
-        hasFields(data, "op", "target", "command") &&
+        hasFields(data, "op", "target", "command", "purpose", "details") &&
         ref(data.target) &&
-        text(data.command, 4096)
+        text(data.command, 4096) &&
+        text(data.purpose, 2048) &&
+        text(data.details, 8192)
       )
-        return { op: data.op, target: data.target, command: data.command };
+        return {
+          op: data.op,
+          target: data.target,
+          command: data.command,
+          purpose: data.purpose,
+          details: data.details,
+        };
       return;
     case "readFile":
       if (hasFields(data, "op", "target", "path") && ref(data.target) && path(data.path))

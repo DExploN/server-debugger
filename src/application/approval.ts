@@ -194,8 +194,7 @@ function describeCommand(
     };
   }
   if (command.kind === "text") {
-    const { kind, text, stdin } = command;
-    return { kind, text, ...(stdin !== undefined && { stdin }) };
+    return command;
   }
   const { utilityId, executable, description, effect, input, edition } = command.template;
   const parameters: Record<string, string | number> = Object.create(null);

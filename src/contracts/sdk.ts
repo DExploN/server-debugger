@@ -44,7 +44,7 @@ export interface FormPrompt {
 
 export type SdkMessage =
   | { op: "ssh" | "invoke"; toolId: string; args: Args }
-  | { op: "proposeSsh"; target: string; command: string }
+  | { op: "proposeSsh"; target: string; command: string; purpose: string; details: string }
   | { op: "readFile"; target: string; path: string }
   | { op: "compare"; from: File; to: File }
   | { op: "writeFile"; diffId: string }
