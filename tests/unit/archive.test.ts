@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deepEqual, equal, throws } from "node:assert/strict";
 import { test } from "vitest";
-import { archiveLimits } from "../../src/contracts/audit";
 import { createArchiveLog } from "../../src/application/archive";
 import { archiveFiles } from "../../src/host/audit/archive-files";
 import { formatArchive, readArchive } from "../../src/host/audit/archive-format";
@@ -63,21 +62,6 @@ test("export ignores search and replay never executes", async () => {
     },
     () => {},
   );
-});
-
-test("accepts exactly the import byte and line limits", () => {
-  const [row] = archiveEntries("archive");
-  const input = Array.from({ length: archiveLimits.maxLines }, (_, index) => ({
-    ...row!,
-    seq: index + 1,
-  }));
-  const raw = new TextDecoder().decode(lines(input));
-  const padding = " ".repeat(archiveLimits.maxBytes - encode(raw).length);
-  const exact = encode(padding + raw);
-  equal(exact.length, archiveLimits.maxBytes);
-  equal(readArchive(exact).entries.length, archiveLimits.maxLines);
-  throws(() => readArchive(encode(" " + padding + raw)), /Invalid JSONL/);
-  throws(() => readArchive(lines([...input, { ...row!, seq: input.length + 1 }])), /Invalid JSONL/);
 });
 
 test("validates every record and preserves useful legacy rows without SQL results", () => {

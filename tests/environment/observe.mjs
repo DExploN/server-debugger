@@ -77,30 +77,3 @@ export async function checkEvidence(run, initialProtected) {
     }
   }
 }
-
-export async function observeSessionWrites(run, service, markers) {
-  assert.ok(servers.slice(0, run.nodes).includes(service));
-  assert.ok(markers.every((marker) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(marker)));
-  const lines = [];
-  for (const marker of markers) {
-    const starts = await run.observe(service, "read", `${startsDir}/${marker}`);
-    const bytes = await run.observe(service, "read", `/home/tester/work/${marker}`);
-    assert.notEqual(bytes, null);
-    lines.push(marker);
-    if (starts)
-      lines.push(
-        ...starts
-          .trimEnd()
-          .split("\n")
-          .map((line) => `start:${line}`),
-      );
-    if (bytes)
-      lines.push(
-        ...bytes
-          .trimEnd()
-          .split("\n")
-          .map((line) => `write:${line}`),
-      );
-  }
-  return lines;
-}

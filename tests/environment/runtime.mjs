@@ -481,7 +481,7 @@ export function createRuntime(root, engine, controller, signal) {
         fixture &&
         reusableSshScenarios.has(scope.scenario) &&
         fixture.nodes === scenarios[nextScenario]?.nodes &&
-        (reusableSshScenarios.has(nextScenario) || nextScenario === "reopen");
+        reusableSshScenarios.has(nextScenario);
       // Keep only the init child and, when reused, the original SSH listener.
       const reset = await Promise.allSettled(
         Object.keys(scope.config.services).map((service) =>
@@ -522,7 +522,6 @@ export function createRuntime(root, engine, controller, signal) {
       delete scope.ssh;
       delete scope.pathsRoot;
       delete scope.sessionMarker;
-      delete scope.probeClient;
     },
     async verifyInitial(scope, [scenario]) {
       scope.scenario = scenario;
@@ -720,7 +719,7 @@ export function createRuntime(root, engine, controller, signal) {
             sftpMarker,
           ),
         );
-      } else if (scenario === "sessions" || scenario === "reopen") {
+      } else if (scenario === "sessions") {
         const sessionTest = (environment, privateMarkers) =>
           test(
             scope,
@@ -730,11 +729,7 @@ export function createRuntime(root, engine, controller, signal) {
             ["--experimental-transform-types"],
             privateMarkers,
           );
-        const evidence = await runSessionCases(scope.ssh.run, scenario, sessionTest);
-        if (evidence) {
-          scope.sessionMarker = evidence.marker;
-          scope.probeClient = evidence.probe;
-        }
+        scope.sessionMarker = await runSessionCases(scope.ssh.run, sessionTest);
       } else if (scenario === "pipeline") {
         await runPipelineCases(scope.ssh.run, (environment) =>
           test(
@@ -765,7 +760,7 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope, [scenario]) {
-      if (scenario === "sessions" || scenario === "reopen") return scope.sessionMarker;
+      if (scenario === "sessions") return scope.sessionMarker;
       if (["ssh-trust", "ssh-exec", "sftp", "pipeline", "plugin-stop"].includes(scenario)) return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);

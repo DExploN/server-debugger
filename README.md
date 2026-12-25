@@ -6,7 +6,7 @@
 
 [Замеры тестов и проверок](test_check.md)
 
-Выполните команды из корня проекта на машине с Docker, системным плагином Buildx, Make, Git и Node.js (для команд с Codex нужен Node.js 24.24.0). Текущему пользователю нужен доступ к локальному сокету `unix:///var/run/docker.sock`.
+Выполните команды из корня проекта на машине с Docker, системным плагином Buildx, Make, Git и Node.js (для полного прогона нужен Node.js 24.24.0). Текущему пользователю нужен доступ к локальному сокету `unix:///var/run/docker.sock`.
 
 ```sh
 make prepare
@@ -23,7 +23,7 @@ make check
 
 В подготовленной среде из корня проекта выполните `pnpm build`, затем `node scripts/check-imports.mjs`. Скрипт обходит исходники `src/`, начиная с входов main, preload и renderer, и сверяет ограничения с отчётами Vite `dist/{main,preload,renderer}/graph.json`. При заданном `SD_OUT` каталог `dist` берётся внутри него. После изменений исходников пересоберите артефакты перед проверкой. При нарушении скрипт выводит цепочку импортов или идентификатор модуля в сборке и завершается с ненулевым кодом.
 
-Тест архитектурных правил запускается командой `node --test tests/contracts/build.test.mjs` в подготовленной среде. В нём отдельно проверяются разрешённый импорт контракта, запрещённый реэкспорт через barrel и запрещённый динамический импорт.
+Тест архитектурных правил запускается командой `node --test tests/contracts/build.test.mjs` в подготовленной среде. В нём проверяется, что проверка графа отклоняет импорт из неизвестного слоя даже вне продуктовых точек входа.
 
 На Linux x86-64 для сборки исполнителя плагинов нужны `cc`, заголовки libc и Linux, а также заголовки Node.js из его дистрибутива. Проектные образы уже содержат системные зависимости. Артефакты исполнителя находятся в `dist/workers`.
 
@@ -51,7 +51,7 @@ node scripts/ssh-parallel.mjs
 
 ```sh
 make prepare-desktop
-pnpm verify submit desktop tests/e2e/studio.spec.ts --case "catalog publishes only a verified working copy"
+pnpm verify submit desktop tests/e2e/window.spec.ts --case "preserves access requests in one document and revokes them on reload"
 ```
 
 Режим `submit desktop` собирает приложение и запускает выбранный случай Playwright в изолированном контейнере. Перед тестом он собирает `tests/fixtures/desktop-main.ts` в `dist/main/desktop-main.cjs` рядом с продуктовым входом.
@@ -66,17 +66,36 @@ SD_PROFILE="$(mktemp -d)" pnpm start:isolated
 
 ## Переносимая сборка Ubuntu x86-64
 
-Подготовьте образы командами `make prepare-desktop`, `make prepare-integration` и [`make prepare-codex`](docs/specs/application/codex.md#воспроизведение-проверки-в-docker). `CODEX_VERSION=auto` выбирает версию по `codex --version`. Точную версию можно указать в `.env` или в окружении команды. Повторите подготовку при смене выпуска. Запустите из корня проекта команду `pnpm verify full` с хоста под Node.js 24.24.0 и pnpm 10.24.0. Она управляет проверками через локальный Docker, создаёт приватную область вывода и удаляет её по завершении. Для сохранения сборки передайте новый абсолютный путь внутри принадлежащего вам каталога с режимом `0700`.
+Для сборки нужны Linux x86-64, Docker с Buildx, Make, Git и Node.js 24.24.0 на хосте. Запускайте команды из корня клона под непривилегированным пользователем с доступом к локальному сокету Docker. Подготовка скачивает зависимости и дистрибутив Electron. Сборка выполняется в офлайн-контейнере.
+
+```sh
+make prepare-desktop
+make build
+```
+
+Последняя строка `make build` содержит абсолютный путь к папке пакета `.local/server-debugger-build.XXXXXX/package` в основном дереве. Каждая сборка получает новый каталог. В пакете находятся бинарник `server-debugger`, команда `start`, приложение, Node.js и компилятор плагинов. На Ubuntu x86-64 с системными библиотеками Electron, графическим дисплеем и рабочей песочницей запустите команду, подставив путь из вывода сборки.
+
+```sh
+SD_PROFILE="$(mktemp -d)" /absolute/path/to/.local/server-debugger-build.XXXXXX/package/start
+```
+
+## Полный прогон
+
+Для полного прогона дополнительно нужны Docker Compose и pnpm 10.24.0 на хосте. Укажите точный выпуск Codex, например ниже, и используйте его на обоих шагах. В режиме `auto` подготовка и прогон определяют версию через установленный `codex --version`. Повторите подготовку образов Codex при смене выпуска.
+
+```sh
+export CODEX_VERSION=0.180.0
+make prepare-desktop prepare-integration prepare-codex prepare-plugin-qemu
+make test-full
+```
+
+`make test-full` вызывает `pnpm verify full`. Для диагностических замеров запустите `SD_TEST_CHECK=1 make test-full`. Подробные отчёты появятся в `.local/test-check-*`. Для сохранения проверенного пакета через `pnpm verify full` передайте новый абсолютный путь внутри принадлежащего вам каталога с режимом `0700` в `.local/` основного дерева.
 
 ```sh
 pnpm verify full /absolute/private/directory/server-debugger
 ```
 
-В подготовленном графическом контейнере `pnpm package:dir` собирает папку `$SD_OUT/package` после `pnpm build` в том же приватном `SD_OUT`. В папку входят Electron, приложение, Node.js для исполнителя и компилятор плагинов. Изолированный тест запуска использует Debian bookworm x86-64. Пакет рассчитан на Ubuntu x86-64 с системными библиотеками Electron.
-
-```sh
-SD_PROFILE="$(mktemp -d)" /absolute/private/directory/server-debugger/start
-```
+### Запуск пакета с Codex
 
 Для диагностики на тестовом стенде можно использовать текущий вход ChatGPT штатного Codex CLI выбранной версии. `SD_PROFILE` должен указывать на приватный профиль стенда с настроенным реестром серверов, а `SD_CODEX_LOCAL` — на нативный исполняемый файл из установленного дистрибутива. Для стандартного изолированного режима подготовьте [доверенный бинарник](docs/specs/application/codex.md#подготовка-codex-для-ide).
 

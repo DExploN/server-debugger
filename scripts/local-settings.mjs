@@ -101,8 +101,8 @@ export function localDirectory() {
 }
 
 export function readCodexCompatibility(directory) {
-  const path = join(directory, "codex-compatibility.json");
   try {
+    const path = join(directory ?? localDirectory(), "codex-compatibility.json");
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.size > 4096) return;
     const record = JSON.parse(readFileSync(path, "utf8"));
@@ -119,14 +119,18 @@ export function readCodexCompatibility(directory) {
 
 export function announceCodexCompatibility(directory, version) {
   if (readCodexCompatibility(directory) !== version)
-    console.error(`Codex ${version} compatibility is unconfirmed. Run pnpm verify full to confirm it.`);
+    console.error(
+      `Codex ${version} compatibility is unconfirmed. Run pnpm verify full to confirm it.`,
+    );
 }
 
 export function recordCodexCompatibility(directory, version) {
   const scratch = mkdtempSync(join(directory, "codex-compatibility-"));
   try {
     const record = join(scratch, "record.json");
-    writeFileSync(record, `${JSON.stringify({ version, platform: "linux/amd64" })}\n`, { mode: 0o600 });
+    writeFileSync(record, `${JSON.stringify({ version, platform: "linux/amd64" })}\n`, {
+      mode: 0o600,
+    });
     renameSync(record, join(directory, "codex-compatibility.json"));
   } finally {
     rmSync(scratch, { recursive: true, force: true });

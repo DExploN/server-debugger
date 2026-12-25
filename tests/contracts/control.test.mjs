@@ -332,11 +332,11 @@ await test("one project covers the registry and restores between ordered scenari
     registry,
     ["ready-one", "ready-two"],
     ["ready-two", "ready-one"],
-    ["reopen", "ready-one"],
+    ["sessions", "ready-one"],
   ]) {
     const { run, calls } = fakeRun(root, {
       testFailure(scope, [name]) {
-        if (name === "reopen") scope.disconnected = true;
+        if (name === "sessions") scope.disconnected = true;
         scope.testCases.push(...integrationCases[name]);
         return [name];
       },
@@ -372,8 +372,8 @@ await test("one project covers the registry and restores between ordered scenari
   }
 
   const failed = fakeRun(root, { restoreFailure: true, cleanupFailure: true });
-  const report = await failed.run(["reopen", "ready-one"]);
-  assert.deepEqual(report.completed, ["reopen"]);
+  const report = await failed.run(["sessions", "ready-one"]);
+  assert.deepEqual(report.completed, ["sessions"]);
   assert.equal(report.stage, "restore");
   assert.equal(report.error, "RESTORE");
   assert.equal(report.cleanup.error, "CLEANUP");

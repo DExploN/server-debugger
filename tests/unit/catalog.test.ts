@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
+import catManifest from "../../plugins/cat/plugin.json";
 import hostnameManifest from "../../plugins/hostname/plugin.json";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
@@ -461,4 +462,45 @@ test("legacy SQL manifests and agent calls cannot enter the execution catalog", 
     });
   }
   expect(invokeTool).not.toHaveBeenCalled();
+});
+
+test("cat maps model input to a pinned SSH read", async ({ profile }) => {
+  const { a, session, catalog } = await openCatalogFixture(profile);
+  try {
+    expect(catalog.register(catManifest)).toMatchObject({ code: "OK" });
+    const tool = catalog.describe(a, "cat");
+    if (!tool) throw new Error("Missing cat tool");
+    const prepare = createToolPreparation(catalog, {
+      resolveTarget: (alias) => (alias === prod.alias ? prod : undefined),
+      facts: () => ({
+        targetIds: new Set([prod.id]),
+        grants: { serverIds: new Set([prod.id]), containerDecisions: new Map() },
+        resourceAccess: () => "allow",
+        isTemplateAllowed: () => true,
+      }),
+    });
+    const execute = createToolInvoker(catalog, async (scope, request) => {
+      const action = await prepare(scope, request, false);
+      expect(action?.plan.action).toMatchObject({
+        kind: "ssh",
+        targetIds: [prod.id],
+        resources: [{ kind: "file", access: "read", targetId: prod.id, path }],
+        command: {
+          kind: "template",
+          template: {
+            executable: "/usr/bin/cat",
+            args: ["--", { type: "path", parameter: "path" }],
+          },
+          parameters: { path },
+        },
+      });
+      return { status: "ok" };
+    });
+    const path = "/var/log/nginx/log 'test'.txt";
+    expect(
+      await execute(a, call(a, "cat", tool.revision, "read", { target: prod.alias, path })),
+    ).toEqual({ status: "ok" });
+  } finally {
+    await session.close();
+  }
 });

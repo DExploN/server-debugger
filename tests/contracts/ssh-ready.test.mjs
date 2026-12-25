@@ -127,9 +127,9 @@ function reportRunnerFailure(error) {
 }
 
 if (process.env.SD_SSH_PARALLEL_REPORTS === "stdin") {
+  const { markers, before, after, readyIds, reports, failedRun, failure, sourceUnchanged } =
+    JSON.parse(readFileSync(0, "utf8"));
   test("parallel ready-one runs isolate files across cleanup", () => {
-    const { markers, before, after, readyIds, reports } = JSON.parse(readFileSync(0, "utf8"));
-
     assert.equal(markers.length, 2);
     assert.notEqual(markers[0], markers[1]);
     assert.equal(reports.length, 2);
@@ -150,6 +150,17 @@ if (process.env.SD_SSH_PARALLEL_REPORTS === "stdin") {
     const expected = markers.map((marker) => ({ own: `${marker}\n`, other: "absent\n" }));
     assert.deepEqual(before, expected);
     assert.deepEqual(after, expected[1]);
+  }).catch(reportRunnerFailure);
+  test("observation failure cleans only its run and preserves inputs", () => {
+    assert.match(failedRun, /^sd-run-[a-f0-9-]{36}$/);
+    assert.ok(!readyIds.includes(failedRun));
+    assert.equal(failure.runId, failedRun);
+    assert.equal(failure.stage, "compare");
+    assert.equal(failure.exitCode, 1);
+    assert.equal(failure.error, "ASSERT");
+    assert.deepEqual(failure.completed, []);
+    assert.deepEqual(failure.cleanup, { error: null, remaining: [] });
+    assert.equal(sourceUnchanged, true);
   }).catch(reportRunnerFailure);
 } else {
   test("trust before first login", checkTrust).catch(reportRunnerFailure);

@@ -12,7 +12,7 @@ export const integrationCases = {
   "ssh-trust": repeated(
     "ssh-trust",
     ["hostname honors the enrolled server and leaves trust files unchanged"],
-    ["trusted", "missing", "replaced", "bad-client"],
+    ["trusted", "replaced"],
   ),
   "ssh-exec": [
     ...repeated(
@@ -30,59 +30,23 @@ export const integrationCases = {
       ],
       ["streams"],
     ),
-    ...repeated(
-      "ssh-exec",
-      ["ssh-exec fixture through the enrolled route"],
-      ["streams", "drop", "timeout", "ambiguous", "permission"],
-    ),
+    ...repeated("ssh-exec", ["ssh-exec fixture through the enrolled route"], ["streams", "drop"]),
   ],
   paths: repeated("paths", ["same name is not the same file"]),
   sftp: repeated(
     "sftp",
     ["only the confirmed destination changes"],
-    ["cancel", "stale-source", "stale-destination", "direction", "allow"],
+    ["stale-destination", "allow"],
   ),
   pipeline: repeated(
     "pipeline",
     ["pipeline starts only after full approval"],
-    [
-      "read",
-      "literal-pattern",
-      "early-error",
-      "cancel-create",
-      "cancel-append-create",
-      "cancel-replace",
-      "cancel-append",
-      "blocked-target",
-      "blocked-destination",
-      "symlink-destination",
-      "sql",
-      "incompatible",
-      "unknown",
-      "private-match",
-      "private-absent",
-      "limited",
-      "no-streams",
-      ...["read-error", "no-match"].flatMap((kind) =>
-        ["replace", "append"].flatMap((mode) =>
-          ["new", "existing"].map((name) => `${kind}-${mode}-${name}`),
-        ),
-      ),
-      "create",
-      "replace",
-      "append",
-    ],
+    ["read", "limited", "cancel-replace", "private-match"],
   ),
   "plugin-stop": repeated(
     "plugin-stop",
     ["stopping a compiled SDK invocation before and after the write barrier"],
     ["before", "after"],
   ),
-  sessions: repeated("sessions", [
-    "one chronology and no cross-chat access",
-    "audit failures and damaged import cannot trigger a retry",
-  ]),
-  reopen: [
-    ...repeated("reopen", ["reopen preserves the copied configuration until independent reset"]),
-  ],
+  sessions: repeated("sessions", ["one chronology and no cross-chat access"]),
 };

@@ -1,11 +1,11 @@
 import { addAbortListener } from "node:events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { run } from "./integration.mjs";
 import { integrationImages, localSettings } from "./local-settings.mjs";
 import { checkEngine, createEngineController, readEngine } from "../tests/environment/control.mjs";
 import { createTiming } from "../tests/environment/timing.mjs";
-import { readWorkspaceInput } from "../tests/environment/inputs.mjs";
+import { readWorkspaceInput, workspaceMounts } from "../tests/environment/inputs.mjs";
 
 const contract = "tests/contracts/ssh-ready.test.mjs";
 const [runnerImage] = integrationImages();
@@ -112,6 +112,14 @@ async function observeParallel() {
   }
 }
 
+function snapshot(root) {
+  const digest = createHash("sha256");
+  workspaceMounts(root, (path, bytes) =>
+    digest.update(JSON.stringify([path, bytes.length])).update(bytes),
+  );
+  return digest.digest("hex");
+}
+
 async function main() {
   const uid = process.getuid();
   const gid = process.getgid();
@@ -124,7 +132,17 @@ async function main() {
   const verifyEngine = () => checkEngine({ endpoint, id }, engine, [runnerImage]);
 
   await timing.measure("preflight", verifyEngine);
+  const original = snapshot(root);
   const observations = await timing.measure("parallel", observeParallel);
+  let failedRun;
+  const failure = await timing.measure("failed-observer", () =>
+    run(["environment"], {
+      onReady({ runId }) {
+        failedRun = runId;
+        throw Object.assign(new Error("Synthetic observation failure"), { code: "ASSERT" });
+      },
+    }),
+  );
   await timing.measure("postflight", verifyEngine);
   readWorkspaceInput(contract);
   const prepared = JSON.parse(readWorkspaceInput(".run/images.json")).images;
@@ -151,14 +169,24 @@ async function main() {
       "--test-isolation=none",
       "/workspace/ssh-ready.test.mjs",
     ],
-    { input: JSON.stringify(observations) },
+    {
+      input: JSON.stringify({
+        ...observations,
+        failedRun,
+        failure,
+        sourceUnchanged: original === snapshot(root),
+      }),
+    },
   );
   process.stdout.write(output);
   if (process.env.SD_TEST_CHECK) {
     console.log(
       JSON.stringify({
         timing: timing.report(),
-        runs: observations.reports.map(({ timing, cleanup }) => ({ timing, cleanup })),
+        runs: [...observations.reports, failure].map(({ timing, cleanup }) => ({
+          timing,
+          cleanup,
+        })),
       }),
     );
   }

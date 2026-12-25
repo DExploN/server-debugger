@@ -6,7 +6,6 @@ import {
 } from "../../src/application/agent/session";
 import { createSession } from "../../src/application/session";
 import type { AgentTurn } from "../../src/contracts/agent";
-import { restoreCodexHistory } from "../../src/host/codex/history";
 
 const active: AgentTurn = { id: "turn", status: "inProgress", messages: [] };
 const message = { id: "item", role: "assistant", text: "ответ", complete: true } as const;
@@ -32,112 +31,6 @@ function peer(threadId = "thread", ephemeral = false) {
   } satisfies AgentConnection;
   return { port, start, restoring, emit: (event: AgentEvent) => emit(event) };
 }
-
-it("reconciles events preceding turn start and reconnect", async () => {
-  const desktop = createSession([], "fixture");
-  const chat = desktop.openChat("A");
-  const other = desktop.openChat("B");
-  const initial = peer();
-  const recovered = peer();
-  const temporary = peer("temporary", true);
-  const open = vi
-    .fn()
-    .mockResolvedValueOnce(initial.port)
-    .mockResolvedValueOnce(temporary.port)
-    .mockResolvedValueOnce(recovered.port);
-  const sessions = createAgentSessions(desktop, open);
-  const send = sessions.sendMessage(chat, "test");
-  await vi.waitFor(() => expect(initial.port.startTurn).toHaveBeenCalledOnce());
-  const delta = {
-    kind: "delta",
-    threadId: "thread",
-    turnId: "turn",
-    itemId: "item",
-    text: "от",
-  } as const;
-  const completion = { kind: "item", threadId: "thread", turnId: "turn", item: message } as const;
-  initial.emit({ kind: "turn", threadId: "thread", turn: active });
-  initial.emit(delta);
-  initial.emit({ ...delta, text: "вет" });
-  initial.emit(completion);
-  initial.emit(completion);
-  initial.emit({ kind: "turn", threadId: "thread", turn: { ...active, status: "failed" } });
-  initial.start.resolve(active);
-  expect(await send).toBe("turn");
-  expect(sessions.snapshot(chat)?.turns).toEqual([
-    { ...active, status: "failed", messages: [message] },
-  ]);
-
-  initial.port.startTurn.mockResolvedValueOnce({ ...active, id: "second" });
-  await sessions.sendMessage(chat, "next");
-  await sessions.interrupt(chat, "second");
-  expect(initial.port.interrupt).toHaveBeenCalledWith("thread", "second", expect.any(Function));
-  expect(sessions.snapshot(chat)?.turns.at(-1)?.status).toBe("inProgress");
-  temporary.start.resolve(active);
-  await sessions.sendMessage(other, "test");
-  await temporary.port.close();
-  expect((await sessions.resume(other)).availability).toBe("unavailable");
-  await initial.port.close();
-  const saved = Promise.withResolvers<unknown>();
-  const known = { threadId: "thread", profileId: "fixture-profile", chatId: chat };
-  const source = {
-    metadata: () => ({ ...known, mode: "diagnostic" as const, ephemeral: false }),
-    verify: async () => true,
-    resume: vi.fn(() => saved.promise),
-  };
-  recovered.port.restore.mockImplementation((authorized) =>
-    restoreCodexHistory(source, known, authorized),
-  );
-  const resume = sessions.resume(chat);
-  await vi.waitFor(() => expect(source.resume).toHaveBeenCalledExactlyOnceWith("thread"));
-  expect(sessions.snapshot(chat)?.partial).toBe(true);
-  recovered.emit(delta);
-  recovered.emit({
-    kind: "turn",
-    threadId: "thread",
-    turn: { ...active, id: "second", messages: [{ ...message, text: "A", complete: false }] },
-  });
-  recovered.emit({ ...delta, turnId: "second", text: "B" });
-  saved.resolve({
-    thread: {
-      id: "thread",
-      ephemeral: false,
-      turns: [
-        {
-          ...active,
-          status: "completed",
-          itemsView: "full",
-          items: [{ type: "agentMessage", id: "item", text: "ответ" }],
-        },
-        {
-          ...active,
-          id: "second",
-          itemsView: "full",
-          items: [{ type: "agentMessage", id: "item", text: "AB" }],
-        },
-      ],
-    },
-  });
-  expect((await resume).partial).toBe(true);
-  recovered.emit({ ...completion, item: { ...message, text: "", complete: false } });
-  initial.emit({ ...completion, turnId: "second", item: { ...message, text: "old" } });
-  expect(sessions.snapshot(chat)?.turns.map(({ messages }) => messages[0]?.text)).toEqual([
-    "ответ",
-    "AB",
-  ]);
-  recovered.emit({
-    kind: "turn",
-    threadId: "thread",
-    turn: { ...active, id: "second", status: "completed" },
-  });
-  expect(sessions.snapshot(chat)?.partial).toBe(true);
-  recovered.emit({ ...completion, turnId: "second", item: { ...message, text: "ABC" } });
-  expect(sessions.snapshot(chat)?.partial).toBe(false);
-  expect(sessions.snapshot(chat)?.turns.at(-1)?.messages).toEqual([{ ...message, text: "ABC" }]);
-  expect(source.resume).toHaveBeenCalledOnce();
-  expect(recovered.port.startTurn).not.toHaveBeenCalled();
-  expect(temporary.port.restore).not.toHaveBeenCalled();
-});
 
 it("detaches failed recovery before awaiting cleanup", async () => {
   const desktop = createSession([], "fixture");

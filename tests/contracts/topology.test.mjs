@@ -159,7 +159,10 @@ await test("Compose ignores the host dotenv file", (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const path of ["src", "scripts", "tests"]) mkdirSync(join(root, path));
   copyFileSync("compose.yaml", join(root, "compose.yaml"));
-  writeFileSync(join(root, ".env"), "COMPOSE_PROJECT_NAME=unexpected\nSD_INTEGRATION_IMAGE=unexpected\n");
+  writeFileSync(
+    join(root, ".env"),
+    "COMPOSE_PROJECT_NAME=unexpected\nSD_INTEGRATION_IMAGE=unexpected\n",
+  );
   const selection = ["environment"];
   const config = resolveCompose(selection, "sd-fixture", root);
   assert.equal(config.name, "sd-fixture");
@@ -303,7 +306,8 @@ for (const directory of ["plugins/nested", "src/nested"]) {
   });
 }
 
-for (const scenario of ["sessions", "reopen"]) {
+{
+  const scenario = "sessions";
   await test(`${scenario} uses only SSH services`, () => {
     const selection = [scenario];
     const config = resolveCompose(selection);

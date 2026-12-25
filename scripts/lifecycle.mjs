@@ -268,7 +268,7 @@ async function lifecycle() {
 
   async function runningImages(runner) {
     const [containers] = await resources(runner.project);
-    const tags = { "test-runner": pins.runner };
+    const tags = { "test-runner": runnerImage };
     const format = `{{.Id}} {{index .Config.Labels "${projectLabel}"}} {{index .Config.Labels "${serviceLabel}"}} {{.Image}}`;
     return Object.fromEntries(
       await Promise.all(

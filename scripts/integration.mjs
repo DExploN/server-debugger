@@ -157,7 +157,6 @@ export function createRun({
                 exec: scope.exec,
                 observe: scope.observe,
                 signal,
-                ...(scope.probeClient && { probeClient: scope.probeClient }),
               }),
             name,
           );

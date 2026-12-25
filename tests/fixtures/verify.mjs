@@ -94,7 +94,12 @@ export function fixture(fault) {
             cwd: root,
             env: { HOME: root, PATH: "/usr/bin:/bin" },
           });
-          return { ...receipt, exitCode: child.status ?? 1 };
+          return {
+            ...receipt,
+            exitCode: child.status ?? 1,
+            expected: [step],
+            cases: [{ id: step, status: "pass" }],
+          };
         }
         default:
           if (step === "ui") {

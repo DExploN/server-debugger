@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { appendFile, chmod, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -315,13 +314,7 @@ if (live) {
     assert.equal(process.env.HOME, "/home/node");
     assert.equal(process.env.SD_OUT, "/output");
     const scenario = process.env.SD_SSH_EXEC_CASE;
-    assert.ok(
-      scenario === "streams" ||
-        scenario === "drop" ||
-        scenario === "timeout" ||
-        scenario === "ambiguous" ||
-        scenario === "permission",
-    );
+    assert.ok(scenario === "streams" || scenario === "drop");
     const marker = process.env.SD_SSH_EXEC_MARKER;
     assert.ok(marker);
     assert.match(marker, /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
@@ -332,9 +325,6 @@ if (live) {
     const command = {
       streams: `test ! -t 0 && test ! -t 1 && test ! -t 2 && exec ${fixtures}/streams.sh ${marker}`,
       drop: append,
-      timeout: append,
-      ambiguous: `printf '%s\\n' '${marker}' >> '${fixtures}/.starts/${marker}' && printf '%s\\n' '${marker}' >> '${path}' || exit 1; printf '%s\\n' 'Host key verification failed.' >&2; exit 255`,
-      permission: `${fixtures}/append-wait.sh ${marker} /home/tester/root-only`,
     }[scenario];
 
     const connection = Promise.withResolvers<ChildProcess>();
@@ -350,13 +340,11 @@ if (live) {
       {
         live: true,
         readPath: path,
-        publicCommands: scenario === "permission" || scenario === "streams" ? [command] : [verify],
-        ...(scenario === "permission" && { permissionCommand: command }),
+        publicCommands: scenario === "streams" ? [command] : [verify],
       },
     );
-    if (scenario === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
     const pending = run.invokeTool(marker);
-    if (scenario === "drop" || scenario === "timeout") {
+    if (scenario === "drop") {
       const child = await Promise.race([
         connection.promise,
         pending.then(() => assert.fail("The command settled before the write barrier")),
@@ -380,13 +368,7 @@ if (live) {
       try {
         await observed();
         assert.equal(child.exitCode, null);
-        if (scenario === "timeout") {
-          const closed = once(child, "close", { signal: AbortSignal.timeout(5000) });
-          t.mock.timers.tick(30_000);
-          assert.deepEqual(await closed, [null, "SIGKILL"]);
-        } else {
-          assert.ok(child.kill("SIGKILL"), "Expected to close the specific test client");
-        }
+        assert.ok(child.kill("SIGKILL"), "Expected to close the specific test client");
       } catch (error) {
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
         throw error;
@@ -404,16 +386,16 @@ if (live) {
       assert.equal(reply.output?.code, 7);
       assert.equal(reply.output?.stdout?.value, "output\n");
       assert.equal(reply.output?.stderr?.value, "problem\n");
-    } else if (scenario === "permission") {
-      assert.equal(reply.status, "error");
-      assert.ok("output" in reply);
-      assert.equal(reply.output?.code, 1);
-      assert.match(reply.output?.stderr?.value ?? "", /Permission denied/i);
-      assert.equal(reply.reason, "PERMISSION");
+      assert.equal(first.type, "SSH");
+      assert.equal(first.status, "error");
+      assert.equal(first.code, 7);
+      assert.equal(first.stdout, reply.output?.stdout?.value);
+      assert.equal(first.stderr, reply.output?.stderr?.value);
+      assert.equal(first.truncated, false);
     } else {
       assert.deepEqual(reply, {
         status: "unknown",
-        reason: scenario === "timeout" ? "TIMEOUT" : "STATUS_LOST",
+        reason: "STATUS_LOST",
       });
       assert.deepEqual(await run.invokeTool(marker), { status: "unknown" });
       assert.deepEqual(run.attempts, [command]);

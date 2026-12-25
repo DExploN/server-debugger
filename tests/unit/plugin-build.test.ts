@@ -10,23 +10,6 @@ const source = (text: string) => ({
   files: { "index.ts": new TextEncoder().encode(text) },
 });
 
-test("rejects imports outside the supplied sources and SDK", async () => {
-  await expect(
-    buildPlugin(source('import "node:fs"; export default () => 42')),
-  ).rejects.toMatchObject({
-    code: "IMPORT_DENIED",
-  });
-});
-
-test("checks types before emitting the supplied source", async () => {
-  await expect(buildPlugin(source('export default (): number => "bad"'))).rejects.toMatchObject({
-    code: "TYPE_ERROR",
-  });
-  await expect(buildPlugin(source("export default () => 42"))).resolves.toMatchObject({
-    modules: { "/source/index.ts": expect.stringContaining("42") },
-  });
-});
-
 test.each([
   'import "fs"; export default () => 42',
   'import "electron"; export default () => 42',

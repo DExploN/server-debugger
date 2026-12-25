@@ -17,7 +17,10 @@ export function isCodexVersion(value: string) {
     value.length <= 64 &&
     value.trim() === value &&
     versionPattern.test(value) &&
-    !value.slice(value.indexOf("-") + 1).split(".").some((part) => /^0[0-9]+$/.test(part))
+    !value
+      .slice(value.indexOf("-") + 1)
+      .split(".")
+      .some((part) => /^0[0-9]+$/.test(part))
   );
 }
 

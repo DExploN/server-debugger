@@ -47,6 +47,9 @@ const suites = [
   "images",
   "integration",
   "ssh-parallel",
+  "lifecycle",
+  "topology",
+  "plugin-qemu",
   "desktop",
   "package:dir",
   "artifact",
@@ -58,6 +61,8 @@ const checkImages = {
   "codex-isolation": "qemu",
   contracts: "topology",
   desktop: "desktop",
+  topology: "topology",
+  "plugin-qemu": "plugin-qemu",
 };
 export const caseSuites = [
   "unit",
@@ -69,6 +74,10 @@ export const caseSuites = [
   "artifact",
   "ssh-parallel",
   "codex-qemu",
+  "lifecycle",
+  "topology",
+  "plugin-qemu",
+  "docs",
 ];
 export const mandatoryIntegration = [
   "environment",
@@ -81,7 +90,6 @@ export const mandatoryIntegration = [
   "pipeline",
   "plugin-stop",
   "sessions",
-  "reopen",
 ];
 
 export function checkPackage(directory, runId, buildDigest) {
@@ -416,12 +424,23 @@ function runContainer(step, target) {
       );
     }
     report = { exitCode: result.exitCode, expected, cases };
-  } else if (step === "contracts") {
-    const files = target?.files ?? nodeContracts();
+  } else if (["contracts", "docs", "topology"].includes(step)) {
+    const allFiles = nodeContracts();
+    const files =
+      target?.files ??
+      allFiles.filter((file) => {
+        const suite = ["docs", "topology"].find(
+          (name) => file === `tests/contracts/${name}.test.mjs`,
+        );
+        return step === (suite ?? "contracts");
+      });
     const registry = JSON.parse(readFileSync("tests/fixtures/verify-contracts.json", "utf8"));
-    const available = target
-      ? registry.filter((entry) => files.includes(JSON.parse(entry)[0]))
-      : registry;
+    if (!target)
+      checkFiles(
+        allFiles,
+        registry.map((entry) => JSON.parse(entry)[0]),
+      );
+    const available = registry.filter((entry) => files.includes(JSON.parse(entry)[0]));
     const expected = planCases(available, (entry) => JSON.parse(entry)[1]);
     checkFiles(
       files,
@@ -443,10 +462,17 @@ function runContainer(step, target) {
       (test) => !pattern || test.status !== "skip" || expected.includes(test.id),
     );
     report = { exitCode: result.exitCode, expected, cases };
-  } else if (step === "docs" && !process.env.SD_TEST_CHECK) {
-    report = command(process.execPath, ["--test", "tests/contracts/docs.test.mjs"]);
-  } else if (process.env.SD_TEST_CHECK && ["check", "docs"].includes(step)) {
-    report = command("node", ["tests/fixtures/test-check.mjs", step]);
+  } else if (step === "plugin-qemu") {
+    const result = command("sh", ["docker/plugin-qemu/plugin-qemu.sh"], { capture: true });
+    console.log(result.stdout);
+    const expected = ["T26_GUEST_RESULT=0"];
+    const cases = result.stdout
+      .split(/\r?\n/)
+      .filter((line) => /^T26_GUEST_RESULT=/.test(line))
+      .map((id) => ({ id, status: "pass" }));
+    report = { exitCode: result.exitCode, expected, cases };
+  } else if (process.env.SD_TEST_CHECK && step === "check") {
+    report = command("node", ["tests/fixtures/test-check.mjs"]);
   } else if (step === "install") {
     report = run(
       "install",
@@ -507,10 +533,18 @@ async function runHost(destination) {
   const hostTests = {
     "codex-qemu": ["scripts/codex-qemu.mjs"],
     "ssh-parallel": ["scripts/ssh-parallel.mjs"],
+    lifecycle: ["scripts/lifecycle.mjs"],
   };
   const expected = {
     "codex-qemu": ["T30_GUEST_RESULT=0"],
-    "ssh-parallel": ["parallel ready-one runs isolate files across cleanup"],
+    "ssh-parallel": [
+      "parallel ready-one runs isolate files across cleanup",
+      "observation failure cleans only its run and preserves inputs",
+    ],
+    lifecycle: [
+      "lifecycle keeps concurrent runs independent and cleans successful and negative runs",
+      "source edits are visible with the prepared images, but a changed lockfile is rejected",
+    ],
     integration: mandatoryIntegration.flatMap((scenario) => [
       scenario,
       ...integrationCases[scenario].map((test) => id(scenario, ...test)),

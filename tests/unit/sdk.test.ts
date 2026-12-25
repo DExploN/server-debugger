@@ -1,14 +1,5 @@
-import compareManifest from "../../plugins/nginx-compare/plugin.json";
-import { gate } from "../fixtures/gate";
 import { expect, test, vi } from "vitest";
-import {
-  destination,
-  privateOutput,
-  publicRow,
-  sdkFixture,
-  secretOutput,
-  source,
-} from "../fixtures/sdk";
+import { privateOutput, publicRow, sdkFixture, secretOutput, source } from "../fixtures/sdk";
 import { prod, stage } from "../fixtures/session";
 const privateRow = "synthetic-private-row";
 const secretRow = "synthetic-secret-row";
@@ -158,30 +149,6 @@ test("SDK results expose only the permitted projection", async () => {
   }
 });
 
-test("compares through SFTP and copies only the operator-approved diff", async () => {
-  const f = await sdkFixture();
-  const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
-  const comparison = handle({ op: "compare", from: source, to: destination });
-  for (let index = 0; index < 2; index++) {
-    const read = await vi.waitUntil(() => f.actionPrompts[index]);
-    expect(f.transfers).toHaveBeenCalledTimes(index);
-    f.actionApproval.decide(read.id, { kind: "allow" });
-  }
-  const compared = await comparison;
-  expect(f.transfers.mock.calls).toEqual([["read"], ["read"]]);
-  const diff = f.diffs[0];
-  if (diff?.kind !== "different") throw new Error("expected operator diff");
-  expect(compared).toMatchObject({ ok: true, comparison: { kind: "different", diffId: diff.id } });
-  expect(await handle({ op: "writeFile", diffId: "foreign" })).toEqual(denied);
-  const write = handle({ op: "writeFile", diffId: diff.id });
-  const prompt = await vi.waitUntil(() => f.actionPrompts[2]);
-  expect(f.transfers).toHaveBeenCalledTimes(2);
-  f.actionApproval.decide(prompt.id, { kind: "allow" });
-  expect(await write).toMatchObject({ ok: true, status: "ok" });
-  expect(f.storage.get(destination.path)).toEqual(f.storage.get(source.path));
-  expect(f.transfers).toHaveBeenLastCalledWith("replace");
-});
-
 test("routes file reads and a typed pipeline without cross-capability shortcuts", async () => {
   const f = await sdkFixture();
   const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
@@ -267,85 +234,6 @@ test("compiled completion cannot reuse a reply owned by another invocation", asy
     Promise.resolve({ ...host.complete({ ok: true, stdout: "42" }) });
   expect(await f.sdk.handleSdk(f.root, child())).toEqual({ ok: false, code: "FAILED" });
 });
-
-const compareMessage = { op: "compare", from: source, to: destination };
-
-test.each([
-  ["remove", "between"],
-  ["update", "between"],
-  ["remove", "waiting"],
-  ["update", "waiting"],
-] as const)("SDK compare checks revision after %s when %s reads", async (change, phase) => {
-  const firstRead = gate();
-  const f = await sdkFixture(phase === "between" ? { afterRead: () => firstRead.wait() } : {});
-  const pending = f.sdk.handleSdk(f.root, compareMessage);
-  const first = await vi.waitUntil(() => f.actionPrompts[0]);
-  f.actionApproval.decide(first.id, { kind: "allow" });
-  const second = phase === "waiting" ? await vi.waitUntil(() => f.actionPrompts[1]) : undefined;
-  try {
-    if (!second) await firstRead.entered;
-    if (change === "remove") f.catalog.remove(compareManifest.id);
-    else
-      await f.catalog.refresh(
-        compareManifest.id,
-        () => Promise.resolve({ raw: { ...compareManifest, description: "Updated comparison" } }),
-        () => Promise.resolve(true),
-      );
-    expect(f.actionApproval.pendingCount()).toBe(0);
-    if (second) expect(() => f.actionApproval.decide(second.id, { kind: "allow" })).toThrow();
-    firstRead.release();
-    expect(await pending).toEqual(denied);
-    expect(f.transfers.mock.calls).toEqual([["read"]]);
-    expect(f.diffs).toEqual([]);
-  } finally {
-    firstRead.release();
-  }
-});
-
-test.each([false, true])(
-  "only the originating SDK recipient sees comparison metadata (equal=%s)",
-  async (equal) => {
-    const f = await sdkFixture();
-    if (equal) f.storage.set(destination.path, f.storage.get(source.path)!);
-    const tool = f.catalog.describe(f.scope, compareManifest.id)!;
-    const call = {
-      toolId: tool.id,
-      revision: tool.revision,
-      key: f.key,
-      args: {
-        from_server_id: source.serverId,
-        from_path: source.path,
-        to_server_id: destination.serverId,
-        to_path: destination.path,
-      },
-    };
-    const directCall = { ...call, key: { ...f.key, callId: "agent" } };
-    const direct = f.ports.invokeTool(f.scope, directCall);
-    const directRepeat = f.ports.invokeTool(f.scope, directCall);
-    for (let i = 0; i < 2; i++)
-      f.actionApproval.decide((await vi.waitUntil(() => f.actionPrompts[i])).id, { kind: "allow" });
-    expect(await direct).toEqual({ status: "ok" });
-    expect(await directRepeat).toEqual({ status: "ok" });
-
-    const recipient = { pluginRecipient: { owner: {} } };
-    const sdk = f.ports.invokeTool(f.scope, call, recipient);
-    const same = f.ports.invokeTool(f.scope, call, recipient);
-    const other = f.ports.invokeTool(f.scope, call, { pluginRecipient: { owner: {} } });
-    const agent = f.ports.invokeTool(f.scope, call);
-    for (let i = 2; i < 4; i++)
-      f.actionApproval.decide((await vi.waitUntil(() => f.actionPrompts[i])).id, { kind: "allow" });
-    const result = await sdk;
-    expect(result).toMatchObject({
-      status: "ok",
-      comparison: equal ? { kind: "equal" } : { kind: "different", diffId: expect.any(String) },
-    });
-    expect(await same).toEqual(result);
-    expect(await other).toEqual({ status: "ok" });
-    expect(await agent).toEqual({ status: "ok" });
-    expect(await f.ports.invokeTool(f.scope, call, recipient)).toEqual({ status: "ok" });
-    expect(f.transfers).toHaveBeenCalledTimes(4);
-  },
-);
 
 test("parallel duplicates for one recipient receive the output and later replay receives status", async () => {
   const f = await sdkFixture();

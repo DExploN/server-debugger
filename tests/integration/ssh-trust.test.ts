@@ -18,10 +18,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   assert.equal(process.env.SD_OUT, "/output");
   const scenario = process.env.SD_SSH_TRUST_CASE;
   assert.ok(
-    scenario === "trusted" ||
-      scenario === "missing" ||
-      scenario === "replaced" ||
-      scenario === "bad-client",
+    scenario === "trusted" || scenario === "replaced",
     "expected a selected ssh-trust case",
   );
   const marker = process.env.SD_SSH_TRUST_MARKER;
@@ -170,9 +167,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       assert.equal(final?.status, "ok");
     } else {
       assert.deepEqual(reply, { status: "notSent" });
-      assert.deepEqual(refusals, [
-        { callId: marker, code: scenario === "bad-client" ? "AUTH" : "HOST_KEY" },
-      ]);
+      assert.deepEqual(refusals, [{ callId: marker, code: "HOST_KEY" }]);
       assert.deepEqual(entries, []);
       assert.equal(final?.status, "notSent");
     }

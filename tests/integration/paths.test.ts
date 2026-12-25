@@ -57,6 +57,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     { createSshCommands },
     { resolveResource, startResourceRead },
     { createTargetResolver },
+    { createSftp },
     { openTemplateGrants },
   ] = await Promise.all([
     import("../../src/application/approval"),
@@ -72,6 +73,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/resource"),
     import("../../src/host/ssh/target"),
+    import("../../src/host/ssh/sftp"),
     import("../../src/host/storage/template-grants"),
   ]).finally(() => hook.deregister());
 
@@ -201,6 +203,16 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
   assert.equal(prompts.length, 1);
   assert.equal(grants.has(review.key), false);
   review.allowTemplate(review.key);
+
+  // The separate log mount requires an attestation. A directory path alone grants no SFTP route.
+  const open = createSftp({
+    profile,
+    sshPath,
+    session,
+    controlledRoot: () => "/var/log/nginx",
+    onSftpStart: () => assert.fail("Unexpected SFTP start"),
+  });
+  await assert.rejects(open(scope, [{ serverId: targets[0].id, path: log }]), /Unproven SFTP file/);
 
   const prodReply = await read("prod", "test-prod");
   const stageReply = await read("stage", "test-stage");

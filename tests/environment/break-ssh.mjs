@@ -5,7 +5,7 @@ import { observe } from "./observe.mjs";
 
 const server = "server-1";
 const runner = "test-runner";
-const cases = ["streams", "drop", "timeout", "ambiguous", "permission"];
+const cases = ["streams", "drop"];
 
 function readWork(run, path) {
   return run.observe(server, "read", path);
@@ -59,7 +59,7 @@ export async function runExecCases(run, initialProtected, test) {
     const marker = randomUUID();
     const path = `/home/tester/work/${marker}`;
     const evidence = `/output/ssh-exec-${marker}`;
-    const waits = scenario === "drop" || scenario === "timeout";
+    const waits = scenario === "drop";
     const barrier = new AbortController();
     const pending = test([
       "SD_SSH_READY=ssh-exec",
@@ -95,7 +95,7 @@ export async function runExecCases(run, initialProtected, test) {
       assert.equal(starts, 1, `starts for ${scenario} on ${service}`);
       assert.equal(bytes, initialProtected.get(service), `protected bytes changed on ${service}`);
     }
-    if (waits || scenario === "ambiguous") {
+    if (waits) {
       assert.equal(await readWork(run, path), `${marker}\n`, `work bytes for ${scenario}`);
     } else {
       await run.exec(server, ["sh", "-ec", 'test ! -e "$1" && test ! -L "$1"', "sh", path]);

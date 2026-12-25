@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: prepare prepare-desktop prepare-integration prepare-codex prepare-plugin-qemu export-codex check check-topology check-images
+.PHONY: prepare prepare-desktop prepare-integration prepare-codex prepare-plugin-qemu export-codex build test-full check check-topology check-images
 
 override IMAGE_PINS := docker/images.json
 override IMAGE_STATE := .run/images.json
@@ -198,3 +198,16 @@ check:
 
 check-topology:
 	$(MAKE) check CHECK_IMAGE=topology CHECK_COMMAND='node --test tests/contracts/topology.test.mjs'
+
+build:
+	@set -eu; $(input_controller); \
+	local_dir=$$(env -u NODE_OPTIONS -u NODE_PATH node scripts/local-settings.mjs directory); \
+	output=$$(mktemp -d "$$local_dir/server-debugger-build.XXXXXX"); \
+	trap 'rm -rf -- "$$output"' EXIT; \
+	$(MAKE) check CHECK_IMAGE=desktop CHECK_OUTPUT="$$output" CHECK_COMMAND='pnpm build && pnpm package:dir'; \
+	test -x "$$output/package/server-debugger"; test -x "$$output/package/start"; \
+	rm -rf -- "$$output/dist"; trap - EXIT; \
+	printf '%s\n' "$$output/package"
+
+test-full:
+	pnpm verify full

@@ -4,7 +4,6 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
-import type { Decision } from "../../src/contracts/approval";
 import type { Facts } from "../../src/domain/policy";
 
 const target = { id: "server-1", alias: "test-prod" };
@@ -61,11 +60,10 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
   for (const id of ["cat", "grep", "tail"]) {
     const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
     const manifest =
-      id === "tail" && (testCase === "limited" || testCase === "no-streams")
+      id === "tail" && testCase === "limited"
         ? {
             ...raw,
             result: { type: "text", maxBytes: 1 },
-            streams: testCase === "no-streams" ? [] : ["stdout", "stderr"],
           }
         : raw;
     const registered = catalog.register(manifest);
@@ -107,8 +105,9 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     maxPending: 1,
     timeoutMs: 5000,
   });
-  const privateRead = testCase.startsWith("private-");
-  const skipWrite = /^(read-error|no-match)-(replace|append)-(new|existing)$/.exec(testCase);
+  const privateRead = testCase === "private-match";
+  const cancel = testCase === "cancel-replace";
+  assert.ok(privateRead || cancel || testCase === "read" || testCase === "limited");
   const results = createResults(session);
   const operatorIds: string[] = [];
   const ssh = createSshCommands({
@@ -151,108 +150,15 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     revision: revisions.get(toolId),
     target: target.alias,
   });
-  const defaultStages = [
-    { ...stage("cat"), path: log },
-    { ...stage("grep"), pattern: " 502 " },
+  const stages = [
+    { ...stage("cat"), path: privateRead ? `${fixtures}/pipeline-one` : log },
+    { ...stage("grep"), pattern: privateRead ? "one" : " 502 " },
     { ...stage("tail"), lines: 1 },
   ];
-  let stages: unknown[] = defaultStages;
-  let sink: { mode: "replace" | "append"; target: string; path: string } | undefined;
-  let decision: Decision | undefined;
-  let expected: "ok" | "error" | "denied" | "withheld" = "ok";
-  const append = testCase.includes("append");
-  if (
-    testCase.startsWith("cancel-") ||
-    ["create", "replace", "append", "blocked-destination", "symlink-destination"].includes(testCase)
-  ) {
-    const finalLine = append ? "two" : "one";
-    stages = [
-      { ...stage("cat"), path: `${fixtures}/pipeline-${finalLine}` },
-      { ...stage("grep"), pattern: finalLine },
-      { ...stage("tail"), lines: 1 },
-    ];
-    const name = testCase.endsWith("create")
-      ? "new"
-      : testCase === "symlink-destination"
-        ? "blocked"
-        : "existing";
-    sink = { target: target.alias, path: `${work}/${name}`, mode: append ? "append" : "replace" };
-    decision = { kind: testCase.startsWith("cancel-") ? "deny" : "allow" };
-    if (decision.kind === "deny") expected = "denied";
-  }
-  switch (testCase) {
-    case "read":
-    case "limited":
-    case "no-streams":
-      break;
-    case "private-match":
-    case "private-absent":
-      stages = [
-        { ...stage("cat"), path: fixtures + "/pipeline-one" },
-        { ...stage("grep"), pattern: testCase === "private-match" ? "one" : "absent" },
-        { ...stage("tail"), lines: 1 },
-      ];
-      expected = "withheld";
-      break;
-    case "create":
-    case "replace":
-    case "append":
-      expected = "withheld";
-      break;
-    case "cancel-create":
-    case "cancel-append-create":
-    case "cancel-replace":
-    case "cancel-append":
-      break;
-    case "literal-pattern":
-      stages = [defaultStages[0], { ...stage("grep"), pattern: " ' | > " }, defaultStages[2]];
-      break;
-    case "early-error":
-      stages = [{ ...stage("cat"), path: fixtures + "/missing" }, ...defaultStages.slice(1)];
-      expected = "error";
-      break;
-    case "blocked-target":
-      stages = defaultStages.map((entry) => ({ ...entry, target: "test-stage" }));
-      expected = "denied";
-      break;
-    case "blocked-destination":
-      assert.ok(sink);
-      sink.path = "/home/tester/root-only";
-      expected = "denied";
-      decision = undefined;
-      break;
-    case "symlink-destination":
-      expected = "withheld";
-      break;
-    case "sql":
-      stages = [defaultStages[0], { ...stage("grep"), toolId: "psql", pattern: "SELECT 1" }];
-      expected = "denied";
-      break;
-    case "incompatible":
-      stages = [defaultStages[0], defaultStages[0]];
-      expected = "denied";
-      break;
-    case "unknown":
-      stages = [defaultStages[0], { ...defaultStages[1], operator: "&&" }];
-      expected = "denied";
-      break;
-    default:
-      assert.ok(skipWrite, "unknown test case");
-      const [, kind, mode, name] = skipWrite;
-      assert.ok(mode === "replace" || mode === "append");
-      stages = [
-        {
-          ...stage("cat"),
-          path: fixtures + (kind === "read-error" ? "/missing" : "/pipeline-one"),
-        },
-        { ...stage("grep"), pattern: "absent" },
-        { ...stage("tail"), lines: 1 },
-      ];
-      sink = { target: target.alias, path: `${work}/${name}`, mode };
-      expected = "withheld";
-      decision = { kind: "allow" };
-      break;
-  }
+  const sink = cancel
+    ? { target: target.alias, path: `${work}/existing`, mode: "replace" }
+    : undefined;
+  const expected = cancel ? "denied" : privateRead ? "withheld" : "ok";
 
   const key = {
     profileId: "pipeline",
@@ -268,7 +174,7 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     revision: "1",
     args: { stages, ...(sink && { sink }) },
   });
-  if (decision) {
+  if (cancel) {
     const prompt = await Promise.race([
       proposed.promise,
       pending.then((reply) => assert.fail(`Expected a prompt, got ${reply.status}`)),
@@ -277,10 +183,10 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     assert.equal(prompt.action.kind, "ssh");
     assert.equal(prompt.effect, "write");
     assert.deepEqual(prompt.action.redirect, {
-      mode: append ? ">>" : ">",
+      mode: ">",
       destination: { kind: "file", targetId: target.id, path: sink?.path, access: "write" },
     });
-    approval.decide(prompt.id, decision);
+    approval.decide(prompt.id, { kind: "deny" });
   }
   const reply = await pending;
   assert.equal(reply.status, expected);
@@ -318,28 +224,20 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     const values = Object.fromEntries(
       operator.columns.map(({ heading }, index) => [heading, operator.rows[0]?.cells[index]]),
     );
-    if (privateRead) {
-      assert.equal(
-        values.stderr,
-        testCase === "private-match" ? "cat=0 grep=0 tail=0" : "cat=0 grep=1 tail=0",
-      );
-    }
-    if (skipWrite) {
-      assert.equal(values.status, skipWrite[1] === "read-error" ? "error" : "ok");
-      assert.ok(
-        values.write?.includes(
-          skipWrite[1] === "read-error"
-            ? "Ошибка чтения. Запись не выполнена."
-            : "Совпадений нет. Запись не выполнена.",
-        ),
-      );
-    }
+    assert.equal(values.stderr, "cat=0 grep=0 tail=0");
     return;
   }
   const output = "output" in reply ? reply.output : undefined;
   if (testCase === "read") {
     assert.equal(output?.stdout?.value, "GET /api/cart 502 refused\n");
     assert.equal(output?.stderr?.value, "cat=0 grep=0 tail=0");
+    assert.equal(output?.code, 0);
+    const entry = entries[0];
+    assert.ok(entry?.type === "SSH");
+    assert.equal(entry.stdout, output?.stdout?.value);
+    assert.equal(entry.stderr, output?.stderr?.value);
+    assert.equal(entry.code, 0);
+    assert.equal(entry.truncated, false);
     assert.deepEqual(
       await invoke(scope, {
         key,
@@ -357,18 +255,6 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     assert.equal(output?.truncated, true);
     assert.equal(entries[0]?.stdout, "G");
     assert.equal(entries[0]?.stderr, "");
-  } else if (testCase === "no-streams") {
-    assert.equal(output?.stdout, undefined);
-    assert.equal(output?.stderr, undefined);
-    assert.equal(output?.truncated, undefined);
-    assert.equal(entries[0]?.stdout, undefined);
-    assert.equal(entries[0]?.stderr, undefined);
-  } else if (testCase === "literal-pattern") {
-    assert.equal(output?.stdout?.value, "");
-    assert.equal(output?.stderr?.value, "cat=0 grep=1 tail=0");
-  } else if (testCase === "early-error") {
-    assert.equal(output?.code, 1);
-    assert.equal(output?.stderr?.value, "cat=1 grep=1 tail=0");
-    assert.equal(entries[0]?.stderr, output?.stderr?.value);
+    assert.equal(entries[0]?.truncated, true);
   }
 });

@@ -169,22 +169,21 @@ function checkLifecycle({
   assert.equal(sourceUnchanged, true);
 }
 
-const reports = requireReports ? readReports() : syntheticReports();
-
 function reportRunnerFailure(error) {
   console.error(error);
   process.exitCode = 1;
 }
 
 // Without test isolation, the runner waits for this module to finish registering tests.
-test("source edits are visible with the prepared images, but a changed lockfile is rejected", () => {
-  checkSourceEdits(reports);
-}).catch(reportRunnerFailure);
-test("lifecycle keeps concurrent runs independent and cleans successful and negative runs", () => {
-  checkLifecycle(reports);
-}).catch(reportRunnerFailure);
-
-if (!requireReports) {
+if (requireReports) {
+  const reports = readReports();
+  test("source edits are visible with the prepared images, but a changed lockfile is rejected", () => {
+    checkSourceEdits(reports);
+  }).catch(reportRunnerFailure);
+  test("lifecycle keeps concurrent runs independent and cleans successful and negative runs", () => {
+    checkLifecycle(reports);
+  }).catch(reportRunnerFailure);
+} else {
   test("lifecycle rejects damaged reports", () => {
     const damaged = syntheticReports();
     damaged.after.createdResources = 0;

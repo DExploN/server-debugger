@@ -35,4 +35,4 @@ timeout 120 qemu-system-x86_64 -machine pc,accel=tcg -cpu max -m 1024 -smp 2 \
   -no-user-config -nodefaults -nic none -display none -serial stdio -no-reboot \
   -kernel /vmlinuz -initrd "$work/guest.cpio.gz" \
   -append 'console=ttyS0 quiet panic=1 rootfstype=ramfs init=/init' 2>&1 | tee "$work/guest.log"
-tr -d '\r' < "$work/guest.log" | grep -Fx 'T26_GUEST_RESULT=0'
+tr -d '\r' < "$work/guest.log" | grep -Fxq 'T26_GUEST_RESULT=0'

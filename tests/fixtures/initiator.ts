@@ -2,15 +2,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { access, readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
 import { createArchiveLog } from "../../src/application/archive";
 import { createExecution } from "../../src/application/execute";
 import { createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
-import { createFileTools, createToolInvoker } from "../../src/application/plugins/invoke";
+import { createToolInvoker } from "../../src/application/plugins/invoke";
 import type { ActionReply } from "../../src/application/ports";
 import { createResults } from "../../src/application/results";
 import { createSession, type Scope } from "../../src/application/session";
@@ -28,10 +27,8 @@ const targets = [
   { id: "server-1", alias: "test-prod" },
   { id: "server-2", alias: "test-stage" },
 ] as const;
-export const nginxLog = "/var/log/nginx/access.log";
 export const nginxConfig = "/etc/nginx/nginx.conf";
 export const logSearch = "/usr/bin/grep ' 502 ' /var/log/nginx/access.log";
-export const acceptanceFile = "/home/tester/work/acceptance";
 export const probeFile = "/usr/bin/grep '^sd-' /home/tester/work/acceptance";
 export const stderrCommand =
   "IFS= read -r value < /home/tester/fixtures/session-stderr && printf '%s' \"$value\" >&2; exit 1";
@@ -46,28 +43,7 @@ export function key(scope: Scope, callId: string): ToolCall["key"] {
   };
 }
 
-export async function checkpoint(scenario: string, phase: string) {
-  const path = `/output/session-${scenario}-${phase}`;
-  await writeFile(`${path}.ready`, "", { flag: "wx" });
-  const deadline = performance.now() + 12_000;
-  while (performance.now() < deadline) {
-    if (
-      await access(`${path}.go`).then(
-        () => true,
-        () => false,
-      )
-    )
-      return;
-    await delay(40);
-  }
-  assert.fail("Controller checkpoint timed out");
-}
-
-export async function initiate(
-  directory: string,
-  sessionId: string,
-  options: Pick<Parameters<typeof openAudit>[1], "writeLine"> & { previous?: Scope } = {},
-) {
+export async function initiate(directory: string, sessionId: string) {
   const session = createSession(targets, sessionId);
   const profile = { directory: "/home/node/.ssh", configFile: "config", targets };
   const facts = (scope: Scope): Facts => ({
@@ -77,12 +53,7 @@ export async function initiate(
       containerDecisions: new Map(),
     },
     resourceAccess: (resource) =>
-      resource.kind === "file" &&
-      (resource.path === nginxConfig ||
-        (resource.path === acceptanceFile && resource.access === "read") ||
-        (resource.path === nginxLog && resource.access === "read"))
-        ? "allow"
-        : "deny",
+      resource.kind === "file" && resource.path === nginxConfig ? "allow" : "deny",
     isTemplateAllowed: () => false,
   });
   const operator = createOperator();
@@ -103,7 +74,6 @@ export async function initiate(
       chat: session.snapshot().chats.find(({ id }) => id === scope.chatId)?.title ?? "",
       target: action.targetIds.at(-1) ?? "",
     }),
-    ...(options.writeLine && { writeLine: options.writeLine }),
   });
   const archive = createArchiveLog(
     (filter) => audit.entries(filter),
@@ -117,7 +87,6 @@ export async function initiate(
   }
   const sshPath = "/usr/bin/ssh";
   const starts = { ssh: 0, sftp: 0 };
-  const sshRoutes: { alias: string | undefined; pinned: boolean }[] = [];
   const remoteStderr: Buffer[] = [];
   const ssh = createSshCommands({
     profile,
@@ -140,7 +109,7 @@ export async function initiate(
         content.includes(`Host ${alias}\nhostname ${target.id}\nhostkeyalias ${target.id}\n`) &&
         readFileSync(knownHosts).equals(readFileSync(`${profile.directory}/known_hosts`)),
       );
-      sshRoutes.push({ alias, pinned });
+      assert.ok(pinned, "Expected the pinned synthetic SSH route");
       const child = spawn(path, args, options);
       if (args.at(-1) === stderrCommand) {
         child.stderr?.on("data", (chunk: Buffer) => {
@@ -159,10 +128,7 @@ export async function initiate(
   });
   const results = createResults(session);
   const authorizeReplay: Parameters<typeof createExecution>[0]["authorizeReplay"] = (scope, k) =>
-    (scope.sessionId === k.sessionId && scope.chatId === k.chatId) ||
-    (options.previous?.sessionId === k.sessionId &&
-      options.previous?.chatId === k.chatId &&
-      session.current(scope));
+    scope.sessionId === k.sessionId && scope.chatId === k.chatId;
   const execution = {
     session,
     audit,
@@ -182,21 +148,6 @@ export async function initiate(
         starts.sftp++;
       },
     });
-  const files = createFileTools(
-    catalog,
-    execute,
-    {
-      session,
-      audit,
-      approval,
-      authorizeReplay,
-      facts,
-      open: openSftp("/etc/nginx"),
-      id: randomUUID,
-      maxPending: 8,
-    },
-    () => {},
-  );
   const invokeTool = createToolInvoker(catalog, execute);
   const protocol: unknown[] = [];
 
@@ -243,13 +194,7 @@ export async function initiate(
 
   async function download(scope: Scope, serverId: string, path: string) {
     const file = { kind: "file", targetId: serverId, path, access: "read" } as const;
-    const open = openSftp(
-      path === nginxLog
-        ? "/var/log/nginx"
-        : path === acceptanceFile
-          ? "/home/tester/work"
-          : "/etc/nginx",
-    );
+    const open = openSftp("/etc/nginx");
     let bytes: Uint8Array | undefined;
     const callId = randomUUID();
     // Compose a single audited SFTP read without starting a second comparison read.
@@ -304,10 +249,7 @@ export async function initiate(
     operator,
     audit,
     archive,
-    files,
-    results,
     starts,
-    sshRoutes,
     remoteStderr,
     protocol,
     download,

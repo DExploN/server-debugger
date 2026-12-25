@@ -67,7 +67,10 @@ await test("Codex version selection distinguishes a new image from verified comp
     }),
     /CLI not found.*CODEX_VERSION/,
   );
-  await assert.rejects(selectCodexVersion("auto", async () => "unknown"), /valid release/);
+  await assert.rejects(
+    selectCodexVersion("auto", async () => "unknown"),
+    /valid release/,
+  );
   if (process.platform === "linux" && process.arch === "x64") {
     const before = await codexSettings({ tag: "1000-1000", version: previous });
     const after = await codexSettings({ tag: "1000-1000", version });
@@ -81,8 +84,8 @@ await test("Codex version selection distinguishes a new image from verified comp
   const failed = await verify({
     ...input,
     confirmCodex,
-    async run(step) {
-      const result = await input.run(step);
+    run(step) {
+      const result = input.run(step);
       return step === "codex-qemu" ? { ...result, exitCode: 1 } : result;
     },
   });
@@ -98,17 +101,29 @@ await test("Codex version selection distinguishes a new image from verified comp
 await test("Docker input snapshots omit unrelated local files", (t) => {
   const root = fixture(t);
   const destination = join(root, "snapshot");
-  for (const file of [...dockerInputs, "docker/ssh/credentials.json", "docker/codex/.npmrc", ".env"]) {
+  for (const file of [
+    ...dockerInputs,
+    "docker/ssh/credentials.json",
+    "docker/codex/.npmrc",
+    ".env",
+  ]) {
     const path = join(root, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, file);
   }
-  execFileSync(process.execPath, [
-    fileURLToPath(new URL("../../scripts/prepare-inputs.mjs", import.meta.url)),
-    destination,
-    "--docker",
-  ], { cwd: root });
-  assert.equal(readFileSync(join(destination, "docker/ssh/sshd_config"), "utf8"), "docker/ssh/sshd_config");
+  execFileSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../../scripts/prepare-inputs.mjs", import.meta.url)),
+      destination,
+      "--docker",
+    ],
+    { cwd: root },
+  );
+  assert.equal(
+    readFileSync(join(destination, "docker/ssh/sshd_config"), "utf8"),
+    "docker/ssh/sshd_config",
+  );
   for (const file of ["docker/ssh/credentials.json", "docker/codex/.npmrc", ".env"])
     assert.equal(existsSync(join(destination, file)), false);
 });
