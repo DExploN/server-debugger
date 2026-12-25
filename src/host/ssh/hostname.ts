@@ -8,6 +8,7 @@ import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
 import { containerRestartId, nginxLogsId } from "../../domain/container";
 import {
+  readUtilityAction,
   isCatTemplate,
   isHostnameTemplate,
   isListTemplate,
@@ -156,7 +157,13 @@ function createSshAdapter(
         page = pages.open(scope, selection, revision, id);
       } else if (
         !isHostnameTemplate(command.template) &&
-        !(allowText && command.template.utilityId === catId && isCatTemplate(command.template))
+        !(
+          allowText &&
+          ((command.template.utilityId === catId && isCatTemplate(command.template)) ||
+            (readUtilityAction(action) &&
+              (command.template.utilityId !== "printenv" ||
+                (request.diagnostic && !request.pluginRecipient))))
+        )
       ) {
         throw new Error("Unsupported SSH action");
       }

@@ -360,7 +360,9 @@ export function createExecution(ports: ExecutionPorts) {
         diagnostic &&
         status === "ok" &&
         ((command?.kind === "template" &&
-          (isCatTemplate(command.template) || isListTemplate(command.template))) ||
+          (isCatTemplate(command.template) ||
+            isListTemplate(command.template) ||
+            command.template.utilityId === "printenv")) ||
           (command?.kind === "pipeline" && isCatHeadPipeline(command.stages)));
       if (outcome.page && diagnostic) {
         const stdout = responseText(outcome.stdout, privateRead, 128 * 1024);

@@ -6,6 +6,7 @@ import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
 import hostnameManifest from "../../plugins/hostname/plugin.json";
 import listManifest from "../../plugins/ls/plugin.json";
+import printenvManifest from "../../plugins/printenv/plugin.json";
 import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
@@ -112,6 +113,27 @@ function call(scope: Scope, toolId: string, revision: string, callId: string, ar
     args,
   };
 }
+
+test("printenv reads one value without confirmation or archiving it", async ({ profile }) => {
+  const { a, b, audit, catalog, execute, executor, publish } = await openCatalogFixture(profile);
+  const tool = catalog.registerStock(printenvManifest, "fixture");
+  const invoke = createToolInvoker(catalog, execute);
+  const args = { target: prod.alias, name: "APP_MODE" };
+  executor.complete({ status: "ok", stdout: { value: "fixture-value\n", sources: ["private"] } });
+  expect(
+    await invoke(a, call(a, tool.id, tool.revision, "read-env", args), { diagnostic: true }),
+  ).toMatchObject({ status: "ok", output: { stdout: { value: "fixture-value\n" } } });
+  const entries = await audit.entries({});
+  expect(entries).toHaveLength(1);
+  expect(JSON.stringify(entries)).not.toContain("fixture-value");
+  expect(
+    await invoke(b, call(b, tool.id, tool.revision, "read-unselected-env", args), {
+      diagnostic: true,
+    }),
+  ).toMatchObject({ status: "denied" });
+  expect(executor.starts).toHaveLength(1);
+  expect(publish).not.toHaveBeenCalled();
+});
 
 test("plugin reader is confined to regular manifests within plugins", async ({ profile }) => {
   const plugins = join(profile, "plugins");

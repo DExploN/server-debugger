@@ -27,10 +27,14 @@ import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 import shippedHostname from "../../plugins/hostname/plugin.json";
 import shippedCat from "../../plugins/cat/plugin.json";
+import shippedDf from "../../plugins/df/plugin.json";
+import shippedDu from "../../plugins/du/plugin.json";
 import shippedHead from "../../plugins/head/plugin.json";
 import shippedGrep from "../../plugins/grep/plugin.json";
 import shippedTail from "../../plugins/tail/plugin.json";
 import shippedLs from "../../plugins/ls/plugin.json";
+import shippedPrintenv from "../../plugins/printenv/plugin.json";
+import shippedPs from "../../plugins/ps/plugin.json";
 
 async function startDesktop() {
   prepareDesktop();
@@ -52,10 +56,14 @@ async function startDesktop() {
   for (const manifest of [
     shippedHostname,
     shippedCat,
+    shippedDf,
+    shippedDu,
     shippedLs,
     shippedHead,
     shippedGrep,
     shippedTail,
+    shippedPrintenv,
+    shippedPs,
   ]) {
     catalog.registerStock(
       manifest,

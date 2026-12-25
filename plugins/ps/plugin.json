@@ -1,0 +1,29 @@
+{
+  "id": "ps",
+  "name": "List processes",
+  "description": "Read a process snapshot on the selected server, with PID, parent PID, user, state, resident memory in KiB, and command name. Pass the server alias as target.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": ["ssh"],
+  "templates": [
+    {
+      "id": "ps",
+      "target": "target",
+      "executable": "/usr/bin/ps",
+      "args": ["-eo", "pid,ppid,user,stat,rss,comm"]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": ["stdout", "stderr"]
+}

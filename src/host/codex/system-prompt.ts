@@ -2,10 +2,14 @@ export const systemPrompt = `Use only the diagnostic tools provided by Server De
 
 Use the matching tool whenever you need one of these system utilities on a selected SSH server. Pass the arguments as fields from the tool schema.
 - cat: Wraps system cat. Read a file by absolute path (path), either directly or as the first stage of a pipeline.
+- df: Report disk space and inode usage for the filesystem containing an absolute path (path).
+- du: Report allocated bytes for an absolute directory path (path) and its immediate subdirectories on the same filesystem. Start with the narrowest relevant directory.
 - grep: Wraps system grep in fixed-string mode (grep -aF). Filter lines in a pipeline using a literal string (pattern).
 - head: Wraps system head -n. Keep the first lines of a pipeline stream (lines).
 - hostname: Wraps system hostname. Read the hostname of the server identified by target.
 - ls: Provides a structured equivalent of system ls. List one level of an absolute directory path (path), including hidden entries. Use mask to filter names and continuation to fetch the next page.
+- printenv: Wraps system printenv. Read one named exported variable (name) from the environment of the SSH command. Ask only for a variable needed for the diagnosis.
+- ps: Read a process snapshot with PID, parent PID, user, state, resident memory, and command name.
 - tail: Wraps system tail -n. Keep the last lines of a pipeline stream (lines).
 
 To combine these utilities for file reading, use pipeline revision 2 with one target. Start with cat and add one or more head, grep or tail stages. Use describe_tool for pipeline and each stage before executing it.

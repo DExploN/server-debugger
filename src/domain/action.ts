@@ -5,6 +5,7 @@ export type Effect = "read" | "write" | "unknown";
 type Substitution = { readonly parameter: string } & (
   | { readonly type: "integer"; readonly min: number; readonly max: number }
   | { readonly type: "path" }
+  | { readonly type: "variable" }
 );
 
 type TemplateInput = Readonly<
@@ -29,32 +30,76 @@ export interface Template {
 }
 
 export function isHostnameTemplate(template: Pick<Template, "executable" | "args">): boolean {
-  return template.executable === "/usr/bin/hostname" && template.args.length === 0;
+  return matchesReadUtility("hostname", template);
 }
 
 export function isCatTemplate(template: Pick<Template, "executable" | "args">): boolean {
-  return isPathTemplate(template, "/usr/bin/cat");
+  return matchesReadUtility("cat", template);
 }
 
 export function isListTemplate(template: Pick<Template, "executable" | "args">): boolean {
-  return isPathTemplate(template, "/usr/bin/ls");
+  return matchesReadUtility("ls", template);
 }
 
-function isPathTemplate(
-  template: Pick<Template, "executable" | "args">,
-  executable: string,
-): boolean {
-  const [separator, path] = template.args;
+const readUtilities = [
+  { id: "hostname", flags: [], operand: undefined },
+  { id: "cat", flags: ["--"], operand: { type: "path", parameter: "path" } },
+  { id: "ls", flags: ["--"], operand: { type: "path", parameter: "path" } },
+  { id: "printenv", flags: ["--"], operand: { type: "variable", parameter: "name" } },
+  { id: "ps", flags: ["-eo", "pid,ppid,user,stat,rss,comm"], operand: undefined },
+  {
+    id: "df",
+    flags: ["-B1", "--output=source,size,used,avail,pcent,itotal,iused,iavail,ipcent,target", "--"],
+    operand: { type: "path", parameter: "path" },
+  },
+  {
+    id: "du",
+    flags: ["-x", "-B1", "--max-depth=1", "--"],
+    operand: { type: "path", parameter: "path" },
+  },
+] as const;
+
+export function readUtilitySpec(id: string) {
+  return readUtilities.find((spec) => spec.id === id);
+}
+
+export function matchesReadUtility(id: string, template: Pick<Template, "executable" | "args">) {
+  const spec = readUtilitySpec(id);
+  if (
+    !spec ||
+    template.executable !== `/usr/bin/${id}` ||
+    template.args.length !== spec.flags.length + Number(Boolean(spec.operand)) ||
+    !spec.flags.every((flag, index) => template.args[index] === flag)
+  )
+    return false;
+  if (!spec.operand) return true;
+  const arg = template.args[spec.flags.length];
   return (
-    template.executable === executable &&
-    template.args.length === 2 &&
-    separator === "--" &&
-    typeof path === "object" &&
-    path !== null &&
-    path.type === "path" &&
-    path.parameter === "path" &&
-    Reflect.ownKeys(path).length === 2
+    typeof arg === "object" &&
+    arg !== null &&
+    arg.type === spec.operand.type &&
+    arg.parameter === spec.operand.parameter &&
+    Reflect.ownKeys(arg).length === 2
   );
+}
+
+export function readUtilityArgs(
+  id: string,
+  template: Pick<Template, "executable" | "args">,
+  parameters: Readonly<Record<string, unknown>>,
+): { flags: readonly string[]; value?: string; path?: string } | undefined {
+  const spec = readUtilitySpec(id);
+  if (!spec || !matchesReadUtility(id, template)) return;
+  const keys = Reflect.ownKeys(parameters);
+  const { operand } = spec;
+  if (!operand) return keys.length === 0 ? { flags: spec.flags } : undefined;
+  if (keys.length !== 1 || keys[0] !== operand.parameter) return;
+  const value = parameters[operand.parameter];
+  if (operand.type === "path") {
+    if (sshReadPath(value)) return { flags: spec.flags, value, path: value };
+  } else if (typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(value)) {
+    return { flags: spec.flags, value };
+  }
 }
 
 export function readPageParameters(parameters: Readonly<Record<string, unknown>>) {
@@ -157,6 +202,30 @@ export type Action = {
       readonly right: FileResource<"read">;
     }
 );
+
+export function readUtilityAction(action: Extract<Action, { kind: "ssh" }>) {
+  const { command, targetIds, resources } = action;
+  if (
+    command.kind !== "template" ||
+    command.template.effect !== "read" ||
+    targetIds.length !== 1 ||
+    action.containerId !== undefined ||
+    action.redirect !== undefined
+  )
+    return;
+  const args = readUtilityArgs(command.template.utilityId, command.template, command.parameters);
+  if (!args) return;
+  if (args.path === undefined) return resources.length === 0 ? args : undefined;
+  const [resource] = resources;
+  if (
+    resources.length === 1 &&
+    resource?.kind === "file" &&
+    resource.access === "read" &&
+    resource.targetId === targetIds[0] &&
+    resource.path === args.path
+  )
+    return args;
+}
 
 export interface Plan {
   readonly scope: {

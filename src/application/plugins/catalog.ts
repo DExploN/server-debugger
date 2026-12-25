@@ -2,7 +2,12 @@ import type { PluginStart } from "../../contracts/plugin-runtime";
 import type { ActionGuard } from "../ports";
 import { createRefresh } from "./refresh";
 import type { ToolSpec, ToolSummary } from "../../contracts/plugin";
-import { isHostnameTemplate, isListTemplate } from "../../domain/action";
+import {
+  readUtilitySpec,
+  isHostnameTemplate,
+  isListTemplate,
+  matchesReadUtility,
+} from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
 import { isNginxLogsTemplate, nginxLogsId } from "../../domain/container";
 import type { Scope } from "../session";
@@ -42,6 +47,21 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
     try {
       const spec = parseManifest(raw);
       const [template] = spec.templates;
+      const read = readUtilitySpec(spec.id);
+      const operand = read?.operand;
+      const isUtilityRead =
+        template &&
+        (read && spec.id !== "hostname"
+          ? template.target === "target" &&
+            matchesReadUtility(spec.id, template) &&
+            Object.keys(spec.input).length === (operand ? 2 : 1) &&
+            (!operand ||
+              (spec.input[operand.parameter]?.type === "string" &&
+                spec.input[operand.parameter]?.required))
+          : isHostnameTemplate(template) &&
+            Object.keys(spec.input).length === 1 &&
+            spec.input[template.target]?.type === "string" &&
+            spec.input[template.target]?.required);
       const isNginxLogs =
         template?.target === "target" &&
         isNginxLogsTemplate(template) &&
@@ -62,10 +82,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
                 ? pipelineInput(spec, spec.id) !== undefined
                 : spec.id === nginxLogsId
                   ? isNginxLogs
-                  : isHostnameTemplate(template) &&
-                    Object.keys(spec.input).length === 1 &&
-                    spec.input[template.target]?.type === "string" &&
-                    spec.input[template.target]?.required);
+                  : isUtilityRead);
       if (spec.program ? !bundle : !supported || bundle) {
         return { code: "UNSUPPORTED", message: "Unsupported plugin implementation" } as const;
       }

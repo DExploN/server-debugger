@@ -39,7 +39,8 @@ const feature = (path) => /^renderer\/features\/([^/]+)\//.exec(path)?.[1];
 
 function layerOf(path) {
   // Only the declarations compiled into the desktop package are trusted from this directory.
-  if (/^plugins\/(?:hostname|cat|ls|head|grep|tail)\/plugin\.json$/.test(path)) return "main";
+  if (/^plugins\/(?:cat|df|du|grep|head|hostname|ls|printenv|ps|tail)\/plugin\.json$/.test(path))
+    return "main";
   const layer = path.split("/")[0];
   return Object.hasOwn(allowed, layer) ? layer : undefined;
 }

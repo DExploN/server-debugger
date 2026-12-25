@@ -1,0 +1,44 @@
+{
+  "id": "du",
+  "name": "Read directory usage",
+  "description": "Report allocated bytes for a directory and its immediate subdirectories on the same filesystem. Pass the server alias as target and the absolute directory path as path.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "path": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 4095
+    }
+  },
+  "capabilities": ["ssh"],
+  "templates": [
+    {
+      "id": "du",
+      "target": "target",
+      "executable": "/usr/bin/du",
+      "args": [
+        "-x",
+        "-B1",
+        "--max-depth=1",
+        "--",
+        {
+          "type": "path",
+          "parameter": "path"
+        }
+      ]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": ["stdout", "stderr"]
+}

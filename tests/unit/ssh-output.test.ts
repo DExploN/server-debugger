@@ -5,7 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, test, vi } from "vitest";
+import df from "../../plugins/df/plugin.json";
+import du from "../../plugins/du/plugin.json";
+import printenv from "../../plugins/printenv/plugin.json";
+import ps from "../../plugins/ps/plugin.json";
+import { createCatalog } from "../../src/application/plugins/catalog";
+import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
+import { parseManifest } from "../../src/contracts/plugin";
 import type { Plan } from "../../src/domain/action";
+import { evaluate, type Facts } from "../../src/domain/policy";
 import { openSsh, prepareSshDiagnostics, type SshSpawn } from "../../src/host/ssh/client";
 import { startCommand } from "../../src/host/ssh/command";
 import type { PinnedTarget } from "../../src/host/ssh/target";
@@ -105,6 +113,84 @@ test.each(["with space.log", "single'quote.log", "-n.log", "log; printf unexpect
 
 const validTail = tailPlan("/fixture/logs/access.log");
 const { action, ...tail } = validTail;
+
+test.each([
+  ["printenv", printenv, { name: "LANG" }, "exec /usr/bin/printenv -- 'LANG'", "auto"],
+  ["ps", ps, {}, "exec /usr/bin/ps -eo pid,ppid,user,stat,rss,comm", "auto"],
+  [
+    "df",
+    df,
+    { path: "/path with space" },
+    "exec /usr/bin/df -B1 --output=source,size,used,avail,pcent,itotal,iused,iavail,ipcent,target -- '/path with space'",
+    "auto",
+  ],
+  [
+    "du",
+    du,
+    { path: "/path; echo test" },
+    "exec /usr/bin/du -x -B1 --max-depth=1 -- '/path; echo test'",
+    "auto",
+  ],
+] as const)(
+  "maps %s model input to a fixed SSH command",
+  async (_id, manifest, parameters, command, verdict) => {
+    const catalog = createCatalog(parseManifest);
+    const tool = catalog.registerStock(manifest, "fixture");
+    const scope = validTail.scope;
+    const facts: Facts = {
+      targetIds: new Set([target.id]),
+      grants: { serverIds: new Set([target.id]), containerDecisions: new Map() },
+      resourceAccess: () => "deny",
+      isTemplateAllowed: () => true,
+    };
+    const prepare = createToolPreparation(catalog, {
+      resolveTarget: (alias) => (alias === target.alias ? target : undefined),
+      facts: () => facts,
+    });
+    const { child, spawn } = transport();
+    const execute = vi.fn<Parameters<typeof createToolInvoker>[1]>(async (owner, request) => {
+      const { plan } = await prepare(owner, request, false);
+      expect(evaluate(plan, facts)).toBe(verdict);
+      const diagnostics = await prepareSshDiagnostics();
+      const result = startCommand(target, plan, { spawn, diagnostics });
+      child.stdout.end("sample\n");
+      child.stderr.end();
+      child.emit("close", 0, null);
+      const outcome = await result;
+      expect(outcome.status).toBe("ok");
+      if (outcome.status === "ok") {
+        expect(outcome.stdout?.sources).toEqual([
+          manifest.id === "printenv" ? "private" : "public",
+        ]);
+      }
+      return { status: "ok" };
+    });
+    const invoke = createToolInvoker(catalog, execute);
+    const call = {
+      key: { ...scope, profileId: "fixture", dialogId: "dialog", turnId: "turn", callId: "call" },
+      toolId: tool.id,
+      revision: tool.revision,
+      args: { target: target.alias, ...parameters },
+    };
+    if (manifest.id === "printenv") {
+      expect(await invoke(scope, call)).toMatchObject({ code: "DENIED" });
+      expect(
+        await invoke(
+          scope,
+          {
+            ...call,
+            args: { target: target.alias, name: "--help" },
+          },
+          { diagnostic: true },
+        ),
+      ).toMatchObject({ code: "INVALID" });
+      expect(execute).not.toHaveBeenCalled();
+    }
+    expect(await invoke(scope, call, { diagnostic: true })).toEqual({ status: "ok" });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[1].at(-1)).toBe(command);
+  },
+);
 
 test.each<{ name: string; plan: Plan }>([
   { name: "another target", plan: { ...tail, action: { ...action, targetIds: ["server-2"] } } },

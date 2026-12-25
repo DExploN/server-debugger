@@ -1,0 +1,41 @@
+{
+  "id": "printenv",
+  "name": "Read an environment variable",
+  "description": "SSH wrapper for the standard printenv command. Read one exported variable from the environment of the SSH command. Pass the server alias as target and the variable name as name.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "name": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": ["ssh"],
+  "templates": [
+    {
+      "id": "printenv",
+      "target": "target",
+      "executable": "/usr/bin/printenv",
+      "args": [
+        "--",
+        {
+          "type": "variable",
+          "parameter": "name"
+        }
+      ]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 4096
+  },
+  "streams": ["stdout"]
+}

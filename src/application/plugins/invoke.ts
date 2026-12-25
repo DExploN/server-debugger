@@ -1,4 +1,4 @@
-import { readPageParameters } from "../../domain/action";
+import { readUtilityArgs, readUtilitySpec, readPageParameters } from "../../domain/action";
 import type {
   PluginInvocation,
   PluginLimits,
@@ -148,6 +148,15 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     return { tool, alias: target, args, template, path: args.path, parameters } as const;
   }
 
+  if (tool.id !== "hostname" && readUtilitySpec(tool.id)) {
+    if (!matchesToolInput(tool.input, args) || !validString(args.target, tool.input.target))
+      return { status: "denied", code: "INVALID" } as const;
+    const { target, ...parameters } = args;
+    const checked = readUtilityArgs(tool.id, template, parameters);
+    if (!checked) return { status: "denied", code: "INVALID" } as const;
+    return { tool, alias: target, args, template, path: checked.path, parameters } as const;
+  }
+
   if (tool.id === nginxLogsId) {
     if (
       !hasFields(args, "target", "container") ||
@@ -217,6 +226,8 @@ export function createToolInvoker(
     const { guard: parent, pluginRecipient } = options;
     if (parent && !parent.current()) return { status: "denied", code: "DENIED" };
     const { toolId, revision } = call;
+    if (toolId === "printenv" && (!options.diagnostic || pluginRecipient))
+      return { status: "denied", code: "DENIED" };
     const guard =
       toolId === pipelineId ? parent : (catalog.actionGuard?.(toolId, revision, parent) ?? parent);
     const checkedGuard = (
@@ -405,7 +416,7 @@ export function createToolPreparation(
         callId: request.key.callId,
         utilityVersion: tool.version,
         effect: "command" in checked ? "unknown" : "read",
-        delivery: "command" in checked ? "private" : "agent",
+        delivery: "command" in checked || tool.id === "printenv" ? "private" : "agent",
         action: {
           kind: "ssh",
           targetIds: target ? [target.id] : [],

@@ -1,5 +1,11 @@
 import type { Outcome } from "../../application/audit-types";
-import { isCatTemplate, isHostnameTemplate, type Plan } from "../../domain/action";
+import {
+  readUtilityAction,
+  readUtilitySpec,
+  isCatTemplate,
+  isHostnameTemplate,
+  type Plan,
+} from "../../domain/action";
 import { sshReadPath } from "../../domain/pipeline";
 import { classify, truncateValue, utf8Size } from "../../domain/disclosure";
 import type { DataClass } from "../../domain/disclosure";
@@ -102,8 +108,23 @@ exit "$failed"
       : undefined;
   }
 
+  if (readUtilitySpec(template.utilityId) && template.utilityId !== "ls") {
+    const read = readUtilityAction(action);
+    if (!read) return undefined;
+    const { flags, value } = read;
+    return {
+      text: [
+        "exec",
+        template.executable,
+        ...flags,
+        ...(value === undefined ? [] : [quoteWord(value)]),
+      ].join(" "),
+      hostname: false,
+    };
+  }
+
   const [flag, count, separator, path] = template.args;
-  // shortcut: hostname and bounded tail are the verified templates, extend alongside policy.
+  // shortcut: the remaining template is bounded tail, extend alongside policy.
   if (
     template.executable !== "/usr/bin/tail" ||
     template.args.length !== 4 ||

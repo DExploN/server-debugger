@@ -36,7 +36,9 @@ function commandPrompt(
       args.push(
         arg.type === "integer"
           ? `${arg.parameter} = ${value} (от ${arg.min} до ${arg.max})`
-          : `${arg.parameter} = ${value} (разрешённый путь)`,
+          : arg.type === "variable"
+            ? `Имя переменной окружения: ${value}`
+            : `${arg.parameter} = ${value} (разрешённый путь)`,
       );
       return String(value);
     });

@@ -1,6 +1,8 @@
 import { parsePipeline, sshReadPath } from "./pipeline";
 import type { Grants } from "./access";
 import {
+  readUtilityAction,
+  readUtilitySpec,
   isCatTemplate,
   isHostnameTemplate,
   isListTemplate,
@@ -243,6 +245,10 @@ function assessTrustedRead(
         if (path === undefined) return "deny";
         break;
       default:
+        if (readUtilitySpec(template.utilityId)) {
+          if (effect !== "read" || !readUtilityAction(action)) return "deny";
+          return "auto";
+        }
         return;
     }
   } else {

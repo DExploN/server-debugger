@@ -19,7 +19,11 @@ interface SshTemplate {
   readonly id: string;
   readonly target: string;
   readonly executable: string;
-  readonly args: readonly (string | { readonly type: "path"; readonly parameter: "path" })[];
+  readonly args: readonly (
+    | string
+    | { readonly type: "path"; readonly parameter: "path" }
+    | { readonly type: "variable"; readonly parameter: "name" }
+  )[];
 }
 
 export interface ToolSpec extends ToolSummary {
@@ -206,7 +210,8 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
   ) {
     invalid("templates.executable");
   }
-  const pathTool = (toolId === "cat" || toolId === "ls") && executable === `/usr/bin/${toolId}`;
+  const pathTool =
+    ["cat", "ls", "df", "du"].includes(toolId) && executable === `/usr/bin/${toolId}`;
   const args = list<SshTemplate["args"][number]>(raw.args, 64, "templates.args", (arg) => {
     if (
       pathTool &&
@@ -215,6 +220,15 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
       arg.parameter === "path"
     ) {
       return { type: "path", parameter: "path" };
+    }
+    if (
+      toolId === "printenv" &&
+      executable === "/usr/bin/printenv" &&
+      hasFields(arg, "type", "parameter") &&
+      arg.type === "variable" &&
+      arg.parameter === "name"
+    ) {
+      return { type: "variable", parameter: "name" };
     }
     if (typeof arg !== "string" || arg.length > 4096 || arg.includes("\0"))
       invalid("templates.args");

@@ -20,7 +20,7 @@ type TemplateArgument =
       readonly min: number;
       readonly max: number;
     }
-  | { readonly type: "path"; readonly parameter: string };
+  | { readonly type: "path" | "variable"; readonly parameter: string };
 
 type Command =
   | {
