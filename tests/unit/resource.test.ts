@@ -124,6 +124,12 @@ async function withFileRead(
           "",
         ].join("\n");
       },
+      readBoundary: (targetId) => ({
+        targetId,
+        root: "/var/log/nginx",
+        namespace: { kind: "host", id: targetId },
+        exclusions: [],
+      }),
       spawn,
     });
     const execute = createExecution({
@@ -152,7 +158,7 @@ async function withFileRead(
       });
     await run({
       raw: () => call(sshCommand, { target: target.alias, command: `/usr/bin/cat ${path}` }),
-      typed: () => call(cat, { target: target.alias, path }),
+      typed: () => call(cat, { target: target.alias, path: "/outside/it's ; $(literal) | >" }),
       readAudit: () =>
         readFile(join(directory, "logs", scope.sessionId, chat, `${target.id}.jsonl`), "utf8"),
     });
@@ -169,9 +175,8 @@ test("a filesystem grant without transport proof cannot open a file", async () =
   const spawn = vi.fn<Spawn>(() => {
     throw new Error("No proof-capable transport");
   });
-  await withFileRead(spawn, async ({ raw, typed }) => {
+  await withFileRead(spawn, async ({ raw }) => {
     expect(["denied", "notSent"]).toContain((await raw()).status);
-    expect(["denied", "notSent"]).toContain((await typed()).status);
     const commands = spawn.mock.calls.map(([, args]) => args.at(-1));
     expect(commands.filter((command) => command?.includes("/usr/bin/cat"))).toEqual([]);
   });
@@ -187,8 +192,8 @@ test("a changed parent identity invalidates the approved file read", async () =>
     if (!command?.includes('print "$identity\\n"')) throw new Error("Expected a metadata probe");
     return successfulSsh(probe(command));
   });
-  await withFileRead(spawn, async ({ typed }) => {
-    expect(await typed()).toEqual({ status: "denied" });
+  await withFileRead(spawn, async ({ raw }) => {
+    expect(await raw()).toEqual({ status: "denied" });
     expect(probe).toHaveBeenCalledTimes(2);
     expect(spawn).toHaveBeenCalledTimes(2);
   });
@@ -196,19 +201,14 @@ test("a changed parent identity invalidates the approved file read", async () =>
 
 test("cat keeps successful output private without an output classifier", async () => {
   const marker = "PRIVATE_CAT_OUTPUT_MARKER";
-  const spawn = vi.fn<Spawn>((_file, args) => {
-    const command = args.at(-1);
-    if (command?.includes('print "$identity\\n"')) {
-      return successfulSsh(`${namespace} ${ancestors},1:2:13 ${object}\n`);
-    }
-    if (command?.includes("/usr/bin/cat")) return successfulSsh(`${marker}\n`);
-    throw new Error("Expected a metadata probe or file read");
-  });
+  const spawn = vi.fn<Spawn>(() => successfulSsh(`${marker}\n`));
   await withFileRead(spawn, async ({ typed, readAudit }) => {
     const reply = await typed();
     expect(reply.status).toBe("ok");
-    expect(spawn).toHaveBeenCalledTimes(3);
-    expect(spawn.mock.lastCall?.[1].at(-1)).toContain("/usr/bin/cat");
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.lastCall?.[1].at(-1)).toBe(
+      "exec /usr/bin/cat -- '/outside/it'\\''s ; $(literal) | >'",
+    );
     const journal = await readAudit();
     expect(JSON.stringify(reply)).not.toContain(marker);
     expect(journal).not.toContain(marker);
@@ -224,8 +224,8 @@ test.each([
       throw new Error("Expected a metadata probe");
     return successfulSsh(`${namespace} ${directories} ${object}\n`);
   });
-  await withFileRead(spawn, async ({ typed }) => {
-    expect(await typed()).toEqual({ status: "denied", code: "PREPARE_FAILED" });
+  await withFileRead(spawn, async ({ raw }) => {
+    expect(await raw()).toEqual({ status: "denied", code: "PREPARE_FAILED" });
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 });

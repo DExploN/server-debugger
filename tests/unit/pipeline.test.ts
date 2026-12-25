@@ -1,17 +1,11 @@
 import { expect, test, vi } from "vitest";
-import { createApproval } from "../../src/application/approval";
-import { createAudit } from "../../src/application/audit";
-import { createExecution } from "../../src/application/execute";
-import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
-import type { ApprovalPrompt } from "../../src/contracts/approval";
-import type { ToolSpec } from "../../src/contracts/plugin";
+import { createToolInvoker } from "../../src/application/plugins/invoke";
 import { parseManifest } from "../../src/contracts/plugin";
 import { createCatalog } from "../../src/application/plugins/catalog";
-import { evaluate } from "../../src/domain/policy";
 import { createResults } from "../../src/application/results";
 import { createSession } from "../../src/application/session";
-import { parsePipeline, pipelineTemplate } from "../../src/domain/pipeline";
-import type { Stage } from "../../src/domain/pipeline";
+import { parsePipeline } from "../../src/domain/pipeline";
+import headManifest from "../../plugins/head/plugin.json";
 import tailManifest from "../../plugins/tail/plugin.json";
 
 test("pipeline tools cannot declare stage arguments the caller cannot supply", () => {
@@ -26,16 +20,31 @@ test("pipeline tools cannot declare stage arguments the caller cannot supply", (
   expect(catalog.register(limited)).toMatchObject({ code: "OK" });
 });
 
+test("a program cannot claim the head filter ID", () => {
+  const program = {
+    ...headManifest,
+    templates: [],
+    streams: [],
+    entry: "entry.ts",
+    files: { "entry.ts": "0".repeat(64), "tests/contract.json": "1".repeat(64) },
+  };
+  expect(parseManifest({ ...program, id: "example-head" }).program).toBeDefined();
+  expect(() => parseManifest(program)).toThrow("id");
+});
+
 test("the entire pipeline must have compatible known stages", () => {
   const cat = {
     toolId: "cat",
     revision: "cat-1",
-    target: "test-prod",
     path: "/var/log/nginx/access.log",
   };
-  const grep = { toolId: "grep", revision: "grep-1", target: "test-prod", pattern: " 502 " };
-  const tail = { toolId: "tail", revision: "tail-1", target: "test-prod", lines: 1 };
-  expect(parsePipeline({ stages: [cat, grep, tail] })).toEqual({ stages: [cat, grep, tail] });
+  const grep = { toolId: "grep", revision: "grep-1", pattern: " 502 " };
+  const tail = { toolId: "tail", revision: "tail-1", lines: 1 };
+  const target = "test-prod";
+  expect(parsePipeline({ target, stages: [cat, grep, tail] })).toEqual({
+    target,
+    stages: [cat, grep, tail],
+  });
   for (const stages of [
     [grep],
     [cat, cat],
@@ -43,137 +52,54 @@ test("the entire pipeline must have compatible known stages", () => {
     [cat, { ...grep, toolId: "psql" }],
     [cat, { ...grep, operator: "&&" }],
   ]) {
-    expect(parsePipeline({ stages })).toBeUndefined();
+    expect(parsePipeline({ target, stages })).toBeUndefined();
   }
 });
 
-test("no prefix executes before full approval", async ({ onTestFinished }) => {
-  const target = { id: "server-1", alias: "test-prod" };
-  const session = createSession([target]);
+test("pipeline rejects writes before execution", async ({ onTestFinished }) => {
+  const session = createSession([]);
   onTestFinished(() => session.close());
-  const chat = session.openChat("Pipeline");
-  session.setServers(chat, [target.id]);
-  const scope = session.scope(chat);
-  const alias = { type: "string", required: true, minLength: 1, maxLength: 128 } as const;
-  const tools = new Map<string, ToolSpec & { revision: string }>();
-  for (const toolId of ["cat", "grep", "tail"] as const) {
-    const input: ToolSpec["input"] =
-      toolId === "tail"
-        ? { target: alias, lines: { type: "number", required: true, min: 1, max: 1000 } }
-        : { target: alias, [toolId === "cat" ? "path" : "pattern"]: { ...alias, maxLength: 1024 } };
-    const template = pipelineTemplate(toolId);
-    tools.set(toolId, {
-      id: toolId,
-      name: toolId,
-      revision: `${toolId}-1`,
-      description: toolId,
-      version: "1.0.0",
-      sdkVersion: "1.0.0",
-      input,
-      capabilities: ["ssh"],
-      streams: ["stdout"],
-      result: { type: "text", maxBytes: 4096 },
-      templates: [
-        {
-          id: toolId,
-          target: "target",
-          executable: template.executable,
-          args:
-            toolId === "cat"
-              ? ["--", { type: "path", parameter: "path" }]
-              : toolId === "grep"
-                ? ["-aF", "--"]
-                : ["-n"],
-        },
-      ],
-    });
-  }
-  const stages: Stage[] = [
-    { toolId: "cat", target: target.alias, revision: "cat-1", path: "/var/log/nginx/access.log" },
-    { toolId: "grep", target: target.alias, revision: "grep-1", pattern: " 502 " },
-    { toolId: "tail", target: target.alias, revision: "tail-1", lines: 1 },
+  const scope = session.scope(session.openChat("Pipeline"));
+  const execute = vi.fn<Parameters<typeof createToolInvoker>[1]>();
+  const invoke = createToolInvoker(createCatalog(parseManifest), execute);
+  const target = "test-prod";
+  const stages = [
+    { toolId: "cat", revision: "cat-1", path: "/fixture/file" },
+    { toolId: "head", revision: "head-1", lines: 1 },
   ];
-  const isTemplateAllowed = vi.fn((key: string) => !key.startsWith('["tail",'));
-  const facts = () => ({
-    targetIds: new Set([target.id]),
-    grants: { serverIds: new Set([target.id]), containerDecisions: new Map() },
-    resourceAccess: () => "allow" as const,
-    isTemplateAllowed,
-  });
-  const prompt = Promise.withResolvers<ApprovalPrompt>();
-  const approval = createApproval({
-    current: (caller) => session.current(caller),
-    binding: () => ({ documentId: 1, routeRevision: scope.generation }),
-    evaluate: (plan) => evaluate(plan, facts()),
-    revise: () => undefined,
-    publish: prompt.resolve,
-    maxPending: 1,
-    timeoutMs: 1000,
-  });
-  const append = vi.fn(async () => {});
-  const audit = createAudit(
-    {
-      sessionId: scope.sessionId,
-      now: Date.now,
-      maxValueBytes: 4000,
-      describe: () => ({ chat: "Pipeline", target: target.alias }),
-    },
-    { records: [], append, fingerprint: (value) => value },
-  );
-  const start = vi.fn(async () => ({ status: "ok" as const }));
-  const catalog = { describe: (_scope: unknown, id: string) => tools.get(id) };
-  const invoke = createToolInvoker(
-    catalog,
-    createExecution({
-      session,
-      audit,
-      executor: { start },
-      approval,
-      maxPending: 1,
-      authorizeReplay: (caller) => caller === scope,
-      prepareAction: createToolPreparation(catalog, {
-        resolveTarget: () => target,
-        facts,
-      }),
+  const sink = { mode: "replace", target, path: "/fixture/destination" };
+  const key = {
+    profileId: "fixture",
+    sessionId: scope.sessionId,
+    chatId: scope.chatId,
+    dialogId: "dialog",
+    turnId: "turn",
+    callId: "write",
+  };
+  expect(
+    await invoke(scope, {
+      key,
+      toolId: "pipeline",
+      revision: "1",
+      args: {
+        stages: stages.map((stage) => ({ ...stage, target })),
+        sink,
+      },
     }),
-  );
-  const pending = invoke(scope, {
-    key: {
-      profileId: "fixture",
-      sessionId: scope.sessionId,
-      chatId: chat,
-      dialogId: "dialog",
-      turnId: "turn",
-      callId: "read",
-    },
-    toolId: "pipeline",
-    revision: "1",
-    args: { stages },
-  });
-  const shown = await Promise.race([
-    prompt.promise,
-    pending.then(() => {
-      throw new Error("Missing pipeline approval");
+  ).toEqual({ status: "denied", code: "STALE" });
+  expect(
+    await invoke(scope, {
+      key,
+      toolId: "pipeline",
+      revision: "2",
+      args: {
+        target,
+        stages,
+        sink,
+      },
     }),
-  ]);
-  expect(shown.action).toMatchObject({
-    command: {
-      kind: "pipeline",
-      stages: [
-        { toolId: "cat", path: "/var/log/nginx/access.log" },
-        { toolId: "grep", pattern: " 502 " },
-        { toolId: "tail", lines: 1 },
-      ],
-    },
-  });
-  expect(new Set(isTemplateAllowed.mock.calls.map(([key]) => JSON.parse(key)[0]))).toEqual(
-    new Set(["cat", "grep", "tail"]),
-  );
-  expect(start).not.toHaveBeenCalled();
-  expect(append).not.toHaveBeenCalled();
-  approval.decide(shown.id, { kind: "deny" });
-  expect(await pending).toEqual({ status: "denied" });
-  expect(start).not.toHaveBeenCalled();
+  ).toEqual({ status: "denied", code: "INVALID" });
+  expect(execute).not.toHaveBeenCalled();
 });
 
 test("private filtering uses a scoped reference and inherits the source expiry", ({

@@ -383,7 +383,9 @@ export async function openAgent(
           ephemeral: true,
           isolatedDynamicTools: true,
           baseInstructions:
-            "Use only the diagnostic tools provided by Server Debugger." +
+            "Use only the diagnostic tools provided by Server Debugger. " +
+            "Use cat to read a file. For selected lines, describe pipeline and each stage, " +
+            "then use pipeline revision 2 with one target and cat followed by head, grep or tail." +
             (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
           developerInstructions: "",
           environments: [],

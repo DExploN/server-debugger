@@ -1,4 +1,4 @@
-import type { PipelineLimits, Stage } from "./pipeline";
+import { sshReadPath, type PipelineLimits, type Stage } from "./pipeline";
 
 export type Effect = "read" | "write" | "unknown";
 
@@ -57,31 +57,11 @@ function isPathTemplate(
   );
 }
 
-export function readPageParameters(
-  parameters: Readonly<Record<string, unknown>>,
-  directory: boolean,
-) {
-  const {
-    path,
-    start_line = 1,
-    end_line = Number.MAX_SAFE_INTEGER,
-    continuation,
-    mask = "*",
-  } = parameters;
-  const allowed = directory
-    ? ["path", "mask", "continuation"]
-    : ["path", "start_line", "end_line", "continuation"];
+export function readPageParameters(parameters: Readonly<Record<string, unknown>>) {
+  const { path, continuation, mask = "*" } = parameters;
   if (
-    typeof path !== "string" ||
-    !path.startsWith("/") ||
-    path.includes("\0") ||
-    Object.keys(parameters).some((key) => !allowed.includes(key)) ||
-    typeof start_line !== "number" ||
-    typeof end_line !== "number" ||
-    !Number.isSafeInteger(start_line) ||
-    !Number.isSafeInteger(end_line) ||
-    start_line < 1 ||
-    end_line < start_line ||
+    !sshReadPath(path) ||
+    Object.keys(parameters).some((key) => !["path", "mask", "continuation"].includes(key)) ||
     typeof mask !== "string" ||
     mask.includes("\0") ||
     mask.includes("/") ||
@@ -89,7 +69,7 @@ export function readPageParameters(
       (typeof continuation !== "string" || !/^[0-9a-f-]{36}$/.test(continuation)))
   )
     return;
-  return { path, startLine: start_line, endLine: end_line, mask, continuation };
+  return { path, mask, continuation };
 }
 
 export type TemplateKey = string;
@@ -132,9 +112,9 @@ export type Resource = FileResource;
 type Command =
   | {
       readonly kind: "pipeline";
+      readonly target: string;
       readonly stages: readonly Stage[];
       readonly limits: PipelineLimits;
-      readonly templateInputs?: readonly TemplateInput[];
     }
   | {
       readonly kind: "template";

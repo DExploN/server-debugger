@@ -606,10 +606,7 @@ export function createRuntime(root, engine, controller, signal) {
         } else if (scenario !== "sftp") {
           await installFixtures(run);
         }
-        if (
-          scenario === "paths" ||
-          (scenario === "pipeline" && scope.config.volumes["server-1-logs"])
-        ) {
+        if (scenario === "paths") {
           // Pin the volume verified by the controller independently of SSH.
           const root = await run.exec("server-1", [
             "sh",
@@ -693,11 +690,7 @@ export function createRuntime(root, engine, controller, signal) {
             scope,
             scenario,
             files,
-            [
-              "SD_SSH_READY=pipeline",
-              ...(scope.pathsRoot ? [`SD_PATHS_ROOT=${scope.pathsRoot}`] : []),
-              ...environment,
-            ],
+            ["SD_SSH_READY=pipeline", ...environment],
             ["--experimental-transform-types"],
             "PRIVATE_INTERMEDIATE",
           ),

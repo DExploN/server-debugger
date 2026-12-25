@@ -5,7 +5,9 @@ import { launchDesktop, test } from "./desktop-fixture";
 const riskText =
   "Не удалось проверить все действия скрипта. Он может изменить данные или обратиться к ресурсам, закрытым для этого чата. Подтверждение разрешит один запуск.";
 
-test("hostname editions require a fresh approval through the window", async ({ profile }) => {
+test("legacy hostname alias editions require a fresh approval through the window", async ({
+  profile,
+}) => {
   for (const restart of [false, true]) {
     const desktop = await launchDesktop(profile);
     try {

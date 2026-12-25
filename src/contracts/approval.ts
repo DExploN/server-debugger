@@ -28,7 +28,7 @@ type Command =
       readonly stages: readonly (
         | { readonly toolId: "cat"; readonly path: string }
         | { readonly toolId: "grep"; readonly pattern: string }
-        | { readonly toolId: "tail"; readonly lines: number }
+        | { readonly toolId: "head" | "tail"; readonly lines: number }
       )[];
     }
   | { readonly kind: "text"; readonly text: string; readonly stdin?: string }

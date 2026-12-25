@@ -1,4 +1,4 @@
-import { parsePipeline, pipelineTemplate } from "./pipeline";
+import { parsePipeline, sshReadPath } from "./pipeline";
 import type { Grants } from "./access";
 import {
   isCatTemplate,
@@ -106,56 +106,6 @@ function assessSsh(
   }
 
   const command = action.command;
-  if (command.kind === "pipeline") {
-    const destination = redirect?.destination;
-    const stages = parsePipeline({
-      stages: command.stages,
-      ...(destination && {
-        sink: {
-          mode: redirect?.mode === ">" ? "replace" : "append",
-          target: command.stages[0]?.target,
-          path: destination.path,
-        },
-      }),
-    })?.stages;
-    const source = stages?.[0];
-    if (
-      !stages ||
-      source?.toolId !== "cat" ||
-      action.targetIds.length !== 1 ||
-      action.containerId !== undefined ||
-      (redirect !== undefined && destination === undefined) ||
-      effect !== (destination ? "write" : "read") ||
-      action.resources.length !== (destination ? 2 : 1) ||
-      !action.resources.some((resource) =>
-        sameResource(resource, {
-          kind: "file",
-          targetId: action.targetIds[0]!,
-          access: "read",
-          path: source.path,
-        }),
-      ) ||
-      action.resources.some((resource) => facts.resourceAccess(resource) !== "allow")
-    )
-      return "deny";
-
-    for (const [index, stage] of stages.entries()) {
-      const input = command.templateInputs?.[index];
-      if (
-        !facts.isTemplateAllowed(
-          templateKey({
-            ...pipelineTemplate(stage.toolId),
-            utilityId: stage.toolId,
-            ...(input && { input }),
-            description: "",
-            effect: "read",
-          }),
-        )
-      )
-        verdict = stricter(verdict, "confirm");
-    }
-    return verdict;
-  }
   if (command.kind === "text") {
     const text = command.text.trim();
     if (!text || hasKnownTextDenial(text, action.targetIds, facts)) {
@@ -164,6 +114,7 @@ function assessSsh(
     return stricter(verdict, "warnOnce");
   }
 
+  if (command.kind !== "template") return "deny";
   const { template, parameters } = command;
   if (!absolutePath(template.executable)) return "deny";
 
@@ -178,31 +129,7 @@ function assessSsh(
     );
   }
 
-  if (
-    ["cat", "ls"].includes(template.utilityId) ||
-    ["/usr/bin/cat", "/usr/bin/ls"].includes(template.executable)
-  ) {
-    const [resource] = action.resources;
-    const directory = template.utilityId === "ls";
-    if (
-      !(directory
-        ? isListTemplate(template)
-        : template.utilityId === "cat" && isCatTemplate(template)) ||
-      template.effect !== "read" ||
-      effect !== "read" ||
-      action.containerId !== undefined ||
-      redirect !== undefined ||
-      action.targetIds.length !== 1 ||
-      !readPageParameters(parameters, directory) ||
-      action.resources.length !== 1 ||
-      resource?.kind !== "file" ||
-      resource.access !== "read" ||
-      resource.path !== parameters.path
-    ) {
-      return "deny";
-    }
-    return facts.isTemplateAllowed(templateKey(template)) ? "auto" : "confirm";
-  }
+  if (isCatTemplate(template) || isListTemplate(template)) return "deny";
 
   const names = new Set<string>();
   for (const arg of template.args) {
@@ -288,6 +215,58 @@ function assessSsh(
   return facts.isTemplateAllowed(templateKey(template)) ? "auto" : "confirm";
 }
 
+function assessTrustedRead(
+  action: Extract<Action, { kind: "ssh" }>,
+  effect: Effect,
+): Verdict | undefined {
+  const { command } = action;
+  let path: unknown;
+  if (command.kind === "pipeline") {
+    const source = parsePipeline({ target: command.target, stages: command.stages })?.stages[0];
+    if (source?.toolId !== "cat") return "deny";
+    path = source.path;
+  } else if (command.kind === "template") {
+    const { template, parameters } = command;
+    if (template.effect !== "read") return;
+    switch (template.utilityId) {
+      case "hostname":
+        if (!isHostnameTemplate(template) || Reflect.ownKeys(parameters).length) return "deny";
+        break;
+      case "cat":
+        if (!isCatTemplate(template) || Reflect.ownKeys(parameters).length !== 1) return "deny";
+        path = parameters.path;
+        if (!sshReadPath(path)) return "deny";
+        break;
+      case "ls":
+        if (!isListTemplate(template)) return "deny";
+        path = readPageParameters(parameters)?.path;
+        if (path === undefined) return "deny";
+        break;
+      default:
+        return;
+    }
+  } else {
+    return;
+  }
+
+  if (
+    effect !== "read" ||
+    action.targetIds.length !== 1 ||
+    action.containerId !== undefined ||
+    action.redirect !== undefined
+  )
+    return "deny";
+  if (path === undefined) return action.resources.length === 0 ? "auto" : "deny";
+  const [resource] = action.resources;
+  return action.resources.length === 1 &&
+    resource?.kind === "file" &&
+    resource.targetId === action.targetIds[0] &&
+    resource.access === "read" &&
+    resource.path === path
+    ? "auto"
+    : "deny";
+}
+
 function assess(action: Action, effect: Effect, facts: Facts): Verdict {
   if (
     action.targetIds.length === 0 ||
@@ -296,6 +275,11 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
     )
   ) {
     return "deny";
+  }
+
+  if (action.kind === "ssh") {
+    const trustedRead = assessTrustedRead(action, effect);
+    if (trustedRead !== undefined) return trustedRead;
   }
 
   let verdict: Verdict = "auto";

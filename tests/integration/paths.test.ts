@@ -17,10 +17,10 @@ const live = process.env.SD_SSH_READY === "paths";
 const log = "/var/log/nginx/access.log";
 const protectedLog = "/var/log/nginx/root-only.log";
 const pageFile = "/home/tester/work/pages/line ; sample";
-const binaryFile = "/home/tester/work/pages/binary";
+const outsideFile = "/home/tester/work/pages/.env";
 const listing = "/home/tester/work/listing";
 const deniedDirectory = `${listing}/noread`;
-const pageResources = [pageFile, binaryFile, listing, deniedDirectory];
+const pageResources = [pageFile, outsideFile, listing, deniedDirectory];
 const blocked = [
   "/var/log/nginx/final-link.log",
   "/var/log/nginx/via-link/access.log",
@@ -52,7 +52,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     { createApproval },
     { createExecution },
     { createCatalog },
-    { createToolInvoker, readTemplate },
+    { createToolInvoker },
     { createSession },
     { parseManifest },
     { evaluate },
@@ -64,7 +64,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     { resolveResource, startResourceRead },
     { createTargetResolver },
     { createSftp },
-    { openTemplateGrants },
   ] = await Promise.all([
     import("../../src/application/approval"),
     import("../../src/application/execute"),
@@ -81,7 +80,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     import("../../src/host/ssh/resource"),
     import("../../src/host/ssh/target"),
     import("../../src/host/ssh/sftp"),
-    import("../../src/host/storage/template-grants"),
   ]).finally(() => hook.deregister());
 
   const directory = await mkdtemp("/tmp/paths-");
@@ -121,16 +119,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const listTool = catalog.registerStock(lsManifest, digest(lsManifest));
   assert.ok(listTool.templates[0]);
 
-  const grants = await openTemplateGrants(join(directory, "grants.json"));
-  const review = grants.review({
-    utilityId: tool.id,
-    executable: template.executable,
-    args: template.args,
-    input: tool.input,
-    description: tool.description,
-    effect: "read",
-  });
-  grants.seed(readTemplate(listTool, listTool.templates[0]));
   const targetIds = new Set<string>(targets.map(({ id }) => id));
   const facts = (): Facts => ({
     targetIds,
@@ -138,18 +126,8 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       serverIds: new Set(session.snapshot().chats.find(({ id }) => id === chat)?.serverIds),
       containerDecisions: new Map(),
     },
-    // Admit the fixture paths to exercise the SSH adapter's own filesystem checks.
-    resourceAccess: (resource) =>
-      resource.kind === "file" &&
-      resource.access === "read" &&
-      (resource.path === log ||
-        (resource.targetId === "test-prod" &&
-          (resource.path === protectedLog ||
-            blocked.includes(resource.path) ||
-            pageResources.includes(resource.path))))
-        ? "allow"
-        : "deny",
-    isTemplateAllowed: (key) => grants.has(key),
+    resourceAccess: () => "deny",
+    isTemplateAllowed: () => false,
   });
   const prompts: ApprovalPrompt[] = [];
   const approval = createApproval({
@@ -170,7 +148,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     maxValueBytes: 4096,
     describe: ({ action }) => ({ chat: "File reads", target: action.targetIds[0] ?? "" }),
   });
-  let excludeChild = false;
   const ssh = createSshCommands({
     system,
     sshPath,
@@ -178,15 +155,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     catalog,
     facts,
     trustedRoot: (id) => (id === targets[0].id ? trustedRoot : undefined),
-    readBoundary(id, path) {
-      if (!pageResources.includes(path)) return;
-      return {
-        targetId: id,
-        namespace: { kind: "host", id },
-        root: "/home/tester/work",
-        exclusions: excludeChild ? [`${listing}/.hidden`] : [],
-      };
-    },
     classifyOutput({ action }, stream) {
       const [resource] = action.resources;
       return stream === "stdout" &&
@@ -216,25 +184,23 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   });
   const invoke = createToolInvoker(catalog, execute);
   const read = (callId: string, target: string, path = log) =>
-    invoke(scope, {
-      key: {
-        profileId: "paths",
-        sessionId: scope.sessionId,
-        chatId: chat,
-        dialogId: "paths",
-        turnId: "turn-1",
-        callId,
+    invoke(
+      scope,
+      {
+        key: {
+          profileId: "paths",
+          sessionId: scope.sessionId,
+          chatId: chat,
+          dialogId: "paths",
+          turnId: "turn-1",
+          callId,
+        },
+        toolId: tool.id,
+        revision: tool.revision,
+        args: { target, path },
       },
-      toolId: tool.id,
-      revision: tool.revision,
-      args: { target, path },
-    });
-
-  assert.deepEqual(await read("without-grant", "test-prod"), { status: "denied" });
-  assert.deepEqual(await audit.entries({}), []);
-  assert.equal(prompts.length, 1);
-  assert.equal(grants.has(review.key), false);
-  review.allowTemplate(review.key);
+      { diagnostic: true },
+    );
 
   // The separate log mount requires an attestation. A directory path alone grants no SFTP route.
   const open = createSftp({
@@ -246,50 +212,8 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   });
   await assert.rejects(open(scope, [{ serverId: targets[0].id, path: log }]), /Unproven SFTP file/);
 
-  const prodReply = await read("prod", "test-prod");
-  const stageReply = await read("stage", "test-stage");
-  assert.ok(!JSON.stringify([prodReply, stageReply]).includes(marker));
-  assert.equal(prodReply.status, "ok");
-  assert.equal(stageReply.status, "ok");
-  assert.ok("output" in prodReply && "output" in stageReply);
-  const prodText = prodReply.output?.stdout?.value;
-  const stageText = stageReply.output?.stdout?.value;
-  assert.equal(prodText, prod);
-  assert.equal(stageText, stage);
-  for (const [index, path] of blocked.entries()) {
-    assert.deepEqual(
-      await read(`blocked-${index}`, "test-prod", path),
-      { status: "denied", code: "PREPARE_FAILED" },
-      path,
-    );
-  }
-  assert.deepEqual(await read("permission", "test-prod", protectedLog), {
-    status: "error",
-    reason: "PERMISSION",
-    output: { status: "error", code: 1 },
-  });
-  assert.equal(prompts.length, 1);
-  const entries = await audit.entries({});
-  assert.deepEqual(
-    entries.map((entry) => {
-      assert.equal(entry.type, "SSH");
-      return [entry.target, entry.status, entry.code, entry.stdout];
-    }),
-    [
-      ["test-prod", "ok", 0, prod],
-      ["test-stage", "ok", 0, stage],
-      ["test-prod", "error", 1, undefined],
-    ],
-  );
-  assert.ok(!JSON.stringify(entries).includes(marker));
-  const journal = (await readdir(directory, { recursive: true })).filter((name) =>
-    name.endsWith(".jsonl"),
-  );
-  assert.ok(journal.length > 0);
-  for (const name of journal) {
-    assert.ok(!(await readFile(join(directory, name), "utf8")).includes(marker));
-  }
-
+  let prodText: string | undefined;
+  let stageText: string | undefined;
   const script = await readFile(new URL("../environment/paths.sh", import.meta.url), "utf8");
   const resolveTarget = createTargetResolver({ system, sshPath, session });
   const target = await resolveTarget(scope, targets[0].id);
@@ -318,6 +242,54 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       );
     }
 
+    await runFixture("prepare-pages");
+    const outside = await read("outside-root", "test-prod", outsideFile);
+    assert.ok(outside.status === "ok");
+    assert.equal(outside.output?.stdout?.value, "SYNTHETIC=yes\n");
+    assert.equal(outside.page, undefined);
+    for (const blockedPath of blocked) {
+      const proof = await resolveResource(target, blockedPath, "read", { signal, trustedRoot });
+      assert.equal(permits(proof, "read"), false, blockedPath);
+    }
+
+    const prodReply = await read("prod", "test-prod");
+    const stageReply = await read("stage", "test-stage");
+    assert.ok(!JSON.stringify([prodReply, stageReply]).includes(marker));
+    assert.equal(prodReply.status, "ok");
+    assert.equal(stageReply.status, "ok");
+    assert.ok("output" in prodReply && "output" in stageReply);
+    prodText = prodReply.output?.stdout?.value;
+    stageText = stageReply.output?.stdout?.value;
+    assert.equal(prodText, prod);
+    assert.equal(stageText, stage);
+    assert.deepEqual(await read("permission", "test-prod", protectedLog), {
+      status: "error",
+      reason: "PERMISSION",
+      output: { status: "error", code: 1 },
+    });
+    assert.equal(prompts.length, 0);
+    const entries = await audit.entries({});
+    assert.deepEqual(
+      entries.map((entry) => {
+        assert.equal(entry.type, "SSH");
+        return [entry.target, entry.status, entry.code, entry.stdout];
+      }),
+      [
+        ["test-prod", "ok", 0, undefined],
+        ["test-prod", "ok", 0, undefined],
+        ["test-stage", "ok", 0, undefined],
+        ["test-prod", "error", 1, undefined],
+      ],
+    );
+    assert.ok(!JSON.stringify(entries).includes(marker));
+    const journal = (await readdir(directory, { recursive: true })).filter((name) =>
+      name.endsWith(".jsonl"),
+    );
+    assert.ok(journal.length > 0);
+    for (const name of journal) {
+      assert.ok(!(await readFile(join(directory, name), "utf8")).includes(marker));
+    }
+
     await runFixture("prepare-rotation");
     const oldProof = await resolveResource(target, path, "read", { boundary, signal });
     assert.ok(permits(oldProof, "read"));
@@ -339,7 +311,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       stderr: "",
       truncated: false,
     });
-    await runFixture("prepare-pages");
     async function requestPage(
       selected: NonNullable<typeof tool>,
       args: Record<string, unknown>,
@@ -366,46 +337,11 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       );
     }
     let pageCall = 0;
-    const range = { path: pageFile, start_line: 2, end_line: 2 };
-    const firstPage = await requestPage(tool, range);
-    assert.ok(
-      firstPage.status === "ok" && firstPage.page?.continuation,
-      `first page: ${firstPage.status}`,
-    );
-    assert.equal(firstPage.page.format, "utf8");
-    assert.equal(firstPage.output?.stdout?.value, "x".repeat(131071));
-    const continuation = firstPage.page.continuation;
-    const secondPage = await requestPage(tool, { ...range, continuation });
-    assert.ok(secondPage.status === "ok" && secondPage.page?.end);
-    assert.equal(secondPage.output?.stdout?.value, "λ\n");
-    assert.deepEqual(await requestPage(tool, { ...range, end_line: 3, continuation }), {
-      status: "denied",
-      code: "SOURCE_CHANGED",
-    });
-    assert.deepEqual(await requestPage(tool, { ...range, end_line: 1 }), {
-      status: "denied",
-      code: "INVALID",
-    });
-    const binary = await requestPage(tool, { path: binaryFile });
-    assert.ok(
-      binary.status === "ok" && binary.page?.format === "base64" && binary.page.continuation,
-    );
-    assert.deepEqual(
-      Buffer.from(binary.output?.stdout?.value ?? "", "base64"),
-      Buffer.from("\0ÿ".repeat(65536), "latin1"),
-    );
-    const binaryTail = await requestPage(tool, {
-      path: binaryFile,
-      continuation: binary.page.continuation,
-    });
-    assert.ok(binaryTail.status === "ok" && binaryTail.page?.end);
-    assert.equal(binaryTail.output?.stdout?.value, "Z");
-    const otherChat = session.openChat("Other file reader");
-    session.setServers(otherChat, ["test-prod"], session.snapshot().revision);
-    assert.deepEqual(await requestPage(tool, { ...range, continuation }, otherChat), {
-      status: "denied",
-      code: "SOURCE_CHANGED",
-    });
+    const longFile = await requestPage(tool, { path: pageFile });
+    assert.ok(longFile.status === "ok");
+    assert.equal(longFile.output?.stdout?.value, "x".repeat(131071));
+    assert.equal(longFile.output?.truncated, true);
+    assert.equal(longFile.page, undefined);
 
     const listArgs = { path: listing, mask: "a*" };
     const listFirst = await requestPage(listTool, listArgs);
@@ -465,30 +401,25 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       await requestPage(listTool, { ...listArgs, mask: "b*", continuation: listCursor }),
       { status: "denied", code: "SOURCE_CHANGED" },
     );
-    excludeChild = true;
-    assert.deepEqual(await requestPage(listTool, { path: listing }), {
-      status: "denied",
-      code: "PREPARE_FAILED",
-    });
-    excludeChild = false;
+    const otherChat = session.openChat("Other file reader");
+    session.setServers(otherChat, ["test-prod"], session.snapshot().revision);
+    assert.deepEqual(
+      await requestPage(listTool, { ...listArgs, continuation: listCursor }, otherChat),
+      {
+        status: "denied",
+        code: "SOURCE_CHANGED",
+      },
+    );
     await runFixture("change-pages");
-    for (const reply of [
-      await requestPage(tool, { ...range, continuation }),
-      await requestPage(listTool, { ...listArgs, continuation: listCursor }),
-    ]) {
-      assert.equal(reply.status, "error");
-      assert.ok("reason" in reply && reply.reason === "SOURCE_CHANGED");
-    }
+    const stale = await requestPage(listTool, { ...listArgs, continuation: listCursor });
+    assert.equal(stale.status, "error");
+    assert.ok("reason" in stale && stale.reason === "SOURCE_CHANGED");
     session.setServers(chat, ["test-stage"], session.snapshot().revision);
     session.setServers(chat, ["test-prod", "test-stage"], session.snapshot().revision);
-    assert.deepEqual(
-      await requestPage(tool, {
-        path: binaryFile,
-        continuation: binary.page.continuation,
-      }),
-      { status: "denied", code: "SOURCE_CHANGED" },
-    );
-    assert.equal(prompts.length, 1);
+    assert.deepEqual(await requestPage(listTool, { ...listArgs, continuation: listCursor }), {
+      status: "denied",
+      code: "SOURCE_CHANGED",
+    });
     catalog.observe(listTool.id);
     const changed = { ...lsManifest, description: "Changed synthetic list" };
     await catalog.refresh(
@@ -498,12 +429,9 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     );
     const localList = catalog.describe(session.scope(chat), listTool.id);
     assert.ok(localList?.templates[0]);
-    assert.deepEqual(await requestPage(localList, listArgs), { status: "denied" });
-    assert.equal(prompts.length, 2);
-    const localGrant = grants.review(readTemplate(localList, localList.templates[0]));
-    localGrant.allowTemplate(localGrant.key);
+    assert.deepEqual(await requestPage(listTool, listArgs), { status: "denied", code: "STALE" });
     assert.equal((await requestPage(localList, listArgs)).status, "ok");
-    assert.equal(prompts.length, 2);
+    assert.equal(prompts.length, 0);
   } finally {
     await target.release();
   }

@@ -212,16 +212,9 @@ test("catalog is not authority", async ({ profile }) => {
     expect(executor.starts).toHaveLength(0);
     expect(await audit.entries({})).toEqual([]);
 
-    const consent = Promise.withResolvers<ApprovalPrompt>();
-    publish.mockImplementationOnce(consent.resolve);
     const approvedCall = call(a, tool.id, tool.revision, "allowed", validArgs);
-    const allowed = invokeTool(a, approvedCall);
-    const shown = await Promise.race([consent.promise, allowed.then(() => undefined)]);
-    if (!shown) throw new Error("Hostname completed without asking for consent");
-    expect(shown.targetIds).toEqual([prod.id]);
-    expect(executor.starts).toHaveLength(0);
-    approval.decide(shown.id, { kind: "allow" });
-    expect(await allowed).toMatchObject({ status: "ok" });
+    expect(await invokeTool(a, approvedCall)).toMatchObject({ status: "ok" });
+    expect(publish).not.toHaveBeenCalled();
     expect(executor.starts.map(({ action }) => action)).toEqual([
       expect.objectContaining({
         kind: "ssh",
@@ -248,7 +241,7 @@ test("catalog is not authority", async ({ profile }) => {
       reply: { status: "denied", code: "ID_REUSED" },
       starts: 1,
     });
-    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).not.toHaveBeenCalled();
     const forwarded = execute.mock.calls
       .map(([, request]) => request)
       .filter(({ key }) => key.callId === approvedCall.key.callId);
@@ -466,7 +459,7 @@ test("legacy SQL manifests and agent calls cannot enter the execution catalog", 
 });
 
 test("cat maps model input to a pinned SSH read", async ({ profile }) => {
-  await checkFilePlan(profile, catManifest, { start_line: 2, end_line: 5 });
+  await checkFilePlan(profile, catManifest, {});
 });
 
 test("ls maps model input to a pinned SSH read", async ({ profile }) => {

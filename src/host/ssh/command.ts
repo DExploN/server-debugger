@@ -1,5 +1,6 @@
 import type { Outcome } from "../../application/audit-types";
-import { isHostnameTemplate, type Plan } from "../../domain/action";
+import { isCatTemplate, isHostnameTemplate, type Plan } from "../../domain/action";
+import { sshReadPath } from "../../domain/pipeline";
 import { classify, truncateValue, utf8Size } from "../../domain/disclosure";
 import type { DataClass } from "../../domain/disclosure";
 import { quoteWord } from "./resource";
@@ -13,6 +14,20 @@ interface CommandOptions {
   readonly classifyOutput?: (plan: Plan, stream: "stdout" | "stderr") => readonly DataClass[];
   readonly classifyExit?: (plan: Plan, code: number) => "PERMISSION" | undefined;
   readonly reportRefusal?: (code: "HOST_KEY" | "AUTH") => void;
+}
+
+export function catCommand(path: string): string {
+  return `exec /usr/bin/cat -- ${quoteWord(path)}`;
+}
+
+function pipelineExitCodes(names: readonly string[]) {
+  const lastHead = names.lastIndexOf("head");
+  // Upstream utilities can receive SIGPIPE after head has collected all requested lines.
+  return names.map((name, index) => [
+    0,
+    ...(name === "grep" ? [1] : []),
+    ...(index < lastHead ? [141] : []),
+  ]);
 }
 
 function remoteCommand(target: PinnedTarget, plan: Plan, pipeline: CommandOptions["pipeline"]) {
@@ -33,51 +48,24 @@ function remoteCommand(target: PinnedTarget, plan: Plan, pipeline: CommandOption
 
   const { command } = action;
   if (command.kind === "pipeline") {
-    if (!pipeline) return undefined;
-    const writing = action.redirect !== undefined;
-    const stages = writing
-      ? [...pipeline.commands.slice(0, -1), "ulimit -f 16384 && exec /usr/bin/cat"]
-      : pipeline.commands;
-    const names = writing ? [...pipeline.names.slice(0, -1), "buffer"] : pipeline.names;
-    const setup = writing
-      ? `
-spool=$(/usr/bin/mktemp /tmp/server-debugger-pipeline.XXXXXXXX) || exit 1
-trap '/usr/bin/rm -f -- "$spool"' EXIT
-exec 3>"$spool" 4<"$spool" || exit 1
-/usr/bin/rm -- "$spool" || exit 1
-trap - EXIT
-`
-      : "";
-    const program = `${setup}
-${stages.map((stage) => `( ${stage} ) 2>/dev/null`).join(" | ")}${writing ? " >&3" : ""}
+    if (!pipeline || action.redirect !== undefined || plan.effect !== "read") return undefined;
+    const program = `
+${pipeline.commands.map((stage) => `( ${stage} ) 2>/dev/null`).join(" | ")}
 statuses=("\${PIPESTATUS[@]}")
 failed=0
-unmatched=0
 `;
-    const checks = names
-      .map((name, index) => {
+    const checks = pipelineExitCodes(pipeline.names)
+      .map((accepted, index) => {
         const status = `\${statuses[${index}]}`;
-        return name === "grep"
-          ? `case ${status} in 0) ;; 1) unmatched=1 ;; *) failed=1 ;; esac`
-          : `(( ${status} == 0 )) || failed=1`;
+        return `case ${status} in ${accepted.join("|")}) ;; *) failed=1 ;; esac`;
       })
       .join("\n");
-    const write = writing
-      ? `
-write=skipped
-if (( !failed && !unmatched )); then
-  ( ${pipeline.commands.at(-1)} ) <&4 2>/dev/null
-  write=$?
-  (( write == 0 )) || failed=1
-fi
-`
-      : "";
     const finish = `
-printf '%s|%s\\n' "\${statuses[*]}" "\${write-none}" >&2
+printf '%s\\n' "\${statuses[*]}" >&2
 exit "$failed"
 `;
     return {
-      text: `exec /usr/bin/env -i LC_ALL=C /usr/bin/bash -c ${quoteWord(program + checks + write + finish)}`,
+      text: `exec /usr/bin/env -i LC_ALL=C /usr/bin/bash -c ${quoteWord(program + checks + finish)}`,
       hostname: false,
     };
   }
@@ -93,6 +81,20 @@ exit "$failed"
   if (isHostnameTemplate(template)) {
     return Reflect.ownKeys(parameters).length === 0 && action.resources.length === 0
       ? { text: template.executable, hostname: true }
+      : undefined;
+  }
+
+  if (template.utilityId === "cat" && isCatTemplate(template)) {
+    const { path } = parameters;
+    const [resource] = action.resources;
+    return sshReadPath(path) &&
+      Reflect.ownKeys(parameters).length === 1 &&
+      action.resources.length === 1 &&
+      resource?.kind === "file" &&
+      resource.targetId === target.id &&
+      resource.path === path &&
+      resource.access === "read"
+      ? { text: catCommand(path), hostname: false }
       : undefined;
   }
 
@@ -167,7 +169,19 @@ export async function startCommand(
 
     const channel = diagnostics;
     diagnostics = undefined;
-    const result = await openSsh(request, channel, spawn, signal);
+    const pipelineLimits =
+      plan.action.kind === "ssh" && plan.action.command.kind === "pipeline"
+        ? plan.action.command.limits
+        : undefined;
+    // Keep the status frame available even when the last stage exceeds the stdout budget.
+    const result = await openSsh(
+      request,
+      channel,
+      spawn,
+      signal,
+      pipelineLimits?.maxBytes,
+      pipelineLimits && 64,
+    );
     if (result.status === "refused") {
       try {
         reportRefusal?.(result.code);
@@ -197,53 +211,22 @@ export async function startCommand(
     if (pipeline && plan.action.kind === "ssh" && plan.action.command.kind === "pipeline") {
       const classification = classify([
         source,
-        classify(classifyOutput?.(plan, "stdout") ?? []),
-        classify(classifyOutput?.(plan, "stderr") ?? []),
+        classify(classifyOutput?.(plan, "stdout") ?? ["private"]),
+        classify(classifyOutput?.(plan, "stderr") ?? ["private"]),
       ]);
       if (classification === "secret") return { status: "withheld" };
-      const frame = /^([0-9]{1,3}(?: [0-9]{1,3})*)\|([0-9]{1,3}|none|skipped)\n(?![\s\S])/.exec(
-        result.stderr,
-      );
+      const frame = /^([0-9]{1,3}(?: [0-9]{1,3})*)\n(?![\s\S])/.exec(result.stderr);
       const codes = frame?.[1]?.split(" ").map(Number);
-      const write = frame?.[2];
-      const writing = plan.action.redirect !== undefined;
-      const count = pipeline.names.length;
-      const catFailed = codes?.[0] === 1 || codes?.[0] === 40;
-      const failed = codes?.some(
-        (code, index) => code !== 0 && !(code === 1 && pipeline.names[index] === "grep"),
-      );
-      const unmatched = codes?.some(
-        (code, index) => code === 1 && pipeline.names[index] === "grep",
-      );
-      const writeIsCode = write !== undefined && /^\d+$/.test(write) && Number(write) <= 255;
-      const validWrite = writing
-        ? failed || unmatched
-          ? write === "skipped"
-          : writeIsCode
-        : write === "none";
+      const accepted = pipelineExitCodes(pipeline.names);
+      const failed = codes?.some((code, index) => !accepted[index]?.includes(code));
       const complete =
         codes &&
-        codes.length === count &&
+        codes.length === pipeline.names.length &&
         codes.every((code) => code <= 255) &&
-        validWrite &&
-        result.code === (failed || (writeIsCode && write !== "0") ? 1 : 0);
+        result.code === (failed ? 1 : 0);
       const status = !complete ? "partial" : result.code === 0 ? "ok" : "error";
       const stageStatus =
-        complete &&
-        [
-          ...pipeline.names
-            .slice(0, writing ? -1 : count)
-            .map((name, index) => `${name}=${codes[index]}`),
-          ...(writing ? [`buffer=${codes.at(-1)}`, `write=${write}`] : []),
-        ].join(" ");
-      const writeStatus =
-        complete && write === "skipped"
-          ? catFailed
-            ? "Ошибка чтения. Запись не выполнена."
-            : failed
-              ? "Ошибка этапа. Запись не выполнена."
-              : "Совпадений нет. Запись не выполнена."
-          : undefined;
+        complete && pipeline.names.map((name, index) => `${name}=${codes[index]}`).join(" ");
       const limits = plan.action.command.limits;
       let remaining = limits.maxBytes;
       let truncated = !complete || (limits.streams.includes("stdout") && result.truncated);
@@ -262,7 +245,6 @@ export async function startCommand(
         ["code", String(result.code)],
         ["truncated", String(truncated)],
       ];
-      if (writeStatus) fields.push(["write", writeStatus]);
       if (stdout) fields.push(["stdout", stdout.value]);
       if (stderr) fields.push(["stderr", stderr.value]);
       const operatorTable = {
@@ -279,13 +261,17 @@ export async function startCommand(
           ...(stdout && { stdout }),
           ...(stderr && { stderr }),
           ...(truncated && { truncated: true as const }),
-          ...(writeStatus && { operatorTable }),
         };
       }
       return { status: "withheld", operatorTable };
     }
     const fallback =
-      plan.action.kind === "ssh" && plan.action.command.kind === "text" ? "private" : source;
+      plan.action.kind === "ssh" &&
+      (plan.action.command.kind === "text" ||
+        (plan.action.command.kind === "template" &&
+          plan.action.command.template.utilityId === "cat"))
+        ? "private"
+        : source;
     function sources(stream: "stdout" | "stderr"): readonly DataClass[] {
       if (source === "private") return ["private"];
       return classifyOutput?.(plan, stream) ?? [fallback];

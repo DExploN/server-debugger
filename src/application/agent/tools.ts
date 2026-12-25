@@ -1,4 +1,5 @@
 import type { ToolCall, ToolSpec, ToolSummary } from "../../contracts/plugin.js";
+import { pipelineId } from "../../domain/pipeline.js";
 import { truncateValue } from "../../domain/disclosure.js";
 import type { ActionGuard, ActionReply, ToolInvocationOptions } from "../ports.js";
 import type { Scope } from "../session.js";
@@ -7,7 +8,14 @@ export interface DiagnosticCatalog {
   actionScope?(context: Scope, input: DiagnosticInput): Scope | undefined;
   selectedAliases?(scope: Scope): readonly string[] | undefined;
   search(scope: Scope, query: string): readonly ToolSummary[];
-  describe(scope: Scope, id: string): (ToolSummary & { input: ToolSpec["input"] }) | undefined;
+  describe(
+    scope: Scope,
+    id: string,
+  ):
+    | (ToolSummary & {
+        input: ToolSpec["input"] | { type: "object"; properties: Record<string, unknown> };
+      })
+    | undefined;
   invokeTool(scope: Scope, call: ToolCall, options: ToolInvocationOptions): Promise<ActionReply>;
 }
 
@@ -72,7 +80,10 @@ export async function handleToolCall(
       );
       const success = reply.status === "ok" && !reply.code;
       const fullOutput =
-        input.toolId === "ssh-command" || (reply.status !== "denied" && reply.page);
+        input.toolId === "ssh-command" ||
+        input.toolId === "cat" ||
+        input.toolId === pipelineId ||
+        (reply.status !== "denied" && reply.page);
       return {
         response: toolResponse(success, reply, fullOutput ? 800_000 : undefined),
         replay: toolResponse(success, {

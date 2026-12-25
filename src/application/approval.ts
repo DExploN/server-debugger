@@ -186,6 +186,7 @@ function describeCommand(
             return { toolId: stage.toolId, path: stage.path };
           case "grep":
             return { toolId: stage.toolId, pattern: stage.pattern };
+          case "head":
           case "tail":
             return { toolId: stage.toolId, lines: stage.lines };
         }
@@ -198,11 +199,8 @@ function describeCommand(
   }
   const { utilityId, executable, description, effect, input, edition } = command.template;
   const parameters: Record<string, string | number> = Object.create(null);
-  if (utilityId === "cat" || utilityId === "ls") {
-    for (const key of ["start_line", "end_line", "mask"]) {
-      const value = command.parameters[key];
-      if (typeof value === "string" || typeof value === "number") parameters[key] = value;
-    }
+  if (utilityId === "ls" && typeof command.parameters.mask === "string") {
+    parameters.mask = command.parameters.mask;
   }
   const args = command.template.args.map((arg) => {
     if (typeof arg === "string") return arg;

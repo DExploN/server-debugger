@@ -9,7 +9,7 @@ import type { ToolCall, ToolSpec } from "../../contracts/plugin";
 import { isContainerName, nginxLogsId } from "../../domain/container";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
-import { parsePipeline, pipelineId, pipelineRevision } from "../../domain/pipeline";
+import { parsePipeline, pipelineId, pipelineRevision, sshReadPath } from "../../domain/pipeline";
 import type { PipelineLimits } from "../../domain/pipeline";
 import { createPipelinePlanner } from "../pipeline";
 import { pipelineLimits } from "../pipeline-contract";
@@ -123,7 +123,7 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     } as const;
   }
 
-  if (tool.id === "grep" || tool.id === "tail") {
+  if (tool.id === "grep" || tool.id === "tail" || tool.id === "head") {
     return { status: "denied", code: "UNAVAILABLE" } as const;
   }
   const [template] = tool.templates;
@@ -133,12 +133,12 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
       !matchesToolInput(tool.input, args) ||
       !validString(args.target, tool.input.target) ||
       !validString(args.path, tool.input.path) ||
-      !args.path.startsWith("/")
+      !sshReadPath(args.path)
     ) {
       return { status: "denied", code: "INVALID" } as const;
     }
     const { target, ...parameters } = args;
-    if (!readPageParameters(parameters, tool.id === lsId))
+    if (tool.id === lsId ? !readPageParameters(parameters) : !hasFields(parameters, "path"))
       return { status: "denied", code: "INVALID" } as const;
     return { tool, alias: target, args, template, path: args.path, parameters } as const;
   }
@@ -239,7 +239,7 @@ export function createToolInvoker(
       if (!args) return { status: "denied", code: "INVALID" };
       let limits: PipelineLimits;
       try {
-        limits = pipelineLimits(catalog, scope, args.stages).limits;
+        limits = pipelineLimits(catalog, scope, args.target, args.stages);
       } catch {
         return { status: "denied", code: "UNAVAILABLE" };
       }
@@ -252,6 +252,7 @@ export function createToolInvoker(
         utilityVersion: pipelineRevision,
         input: { toolId: pipelineId, revision: pipelineRevision, args },
         ...(pluginRecipient && { pluginRecipient }),
+        ...(options.diagnostic && !pluginRecipient && { diagnostic: true as const }),
         ...checkedGuard(stages, (input) => {
           const edited = parsePipeline(input);
           return (
@@ -289,7 +290,7 @@ export function createToolInvoker(
     const { tool, args } = checked;
     if (
       options.diagnostic &&
-      (tool.id === catId || tool.id === lsId) &&
+      tool.id === lsId &&
       (!tool.streams.includes("stdout") || tool.result.maxBytes < 128 * 1024)
     ) {
       return { status: "denied", code: "UNAVAILABLE" };
@@ -381,7 +382,7 @@ export function createToolPreparation(
       ) {
         throw new TypeError("Invalid pipeline action");
       }
-      const plan = await planPipeline(scope, args.stages, args.sink, request.key.callId);
+      const plan = planPipeline(scope, args, request.key.callId);
       return { plan, facts: ports.facts(scope) };
     }
     const checked = validate(

@@ -33,7 +33,11 @@ export async function desktopApproval(session: Session, directory: string, now: 
   fixture.put("prod", { ...nginx, id: "3".repeat(64) });
   const grants = await openTemplateGrants(join(directory, "template-grants.json"));
   const editions = await openTemplateGrants(join(directory, "plugin-grants.json"));
-  const hostnameManifest = parseManifest(await readPluginManifest(process.cwd(), "hostname"));
+  const hostnameId = "hostname.legacy";
+  const hostnameManifest = {
+    ...parseManifest(await readPluginManifest(process.cwd(), "hostname")),
+    id: hostnameId,
+  };
   const digest = (value: unknown) =>
     createHash("sha256").update(JSON.stringify(value)).digest("hex");
   const stock = catalog.registerStock(hostnameManifest, digest(hostnameManifest));
@@ -146,7 +150,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
         if (
           action.kind === "ssh" &&
           action.command.kind === "template" &&
-          action.command.template.utilityId === "hostname"
+          action.command.template.utilityId === hostnameId
         ) {
           executedTexts.push(action.command.template.executable);
           return Promise.resolve({
@@ -223,7 +227,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
           : { status: "denied" as const };
       }
       const toolId = callId.startsWith("hostname-")
-        ? "hostname"
+        ? hostnameId
         : command === undefined
           ? nginxLogsId
           : sshCommandId;
@@ -236,7 +240,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
           toolId,
           revision: tool.revision,
           args:
-            toolId === "hostname"
+            toolId === hostnameId
               ? { target: alias }
               : command === undefined
                 ? { target: alias, container: "nginx" }
@@ -265,9 +269,9 @@ export async function desktopApproval(session: Session, directory: string, now: 
     controls: {
       async replaceHostname(description: string) {
         const manifest = { ...hostnameManifest, description };
-        catalog.observe("hostname");
+        catalog.observe(hostnameId);
         return catalog.refresh(
-          "hostname",
+          hostnameId,
           async () => ({ raw: manifest, fingerprint: digest(manifest) }),
           async () => true,
         );

@@ -15,14 +15,12 @@ import {
 } from "../../domain/action";
 import type { Plan } from "../../domain/action";
 import { evaluate } from "../../domain/policy";
-import { pipelinePath } from "../../domain/pipeline";
+import { pipelineTemplate } from "../../domain/pipeline";
 import { permits } from "../../domain/resource";
 import type { ResourceBoundary, ResourceProof } from "../../domain/resource";
 import { prepareSshDiagnostics, type SshSpawn } from "./client";
-import { startCommand } from "./command";
+import { catCommand, startCommand } from "./command";
 import {
-  pipelineReadCommand,
-  pipelineWriteCommand,
   quoteWord,
   resolveResource,
   resourceFingerprint,
@@ -40,7 +38,6 @@ type SshPorts = Parameters<typeof createTargetResolver>[0] & {
   readonly spawn?: SshSpawn;
   readBoundary?(id: string, path: string): ResourceBoundary | undefined;
   trustedRoot?(id: string): string | undefined;
-  pipelineWriteDirectory?(id: string): string | undefined;
   reportRefusal?(refusal: { callId: string; code: "HOST_KEY" | "AUTH" }): void;
 };
 
@@ -124,51 +121,18 @@ function createSshAdapter(
         return prepared;
       let path: string | undefined;
       let page: ReturnType<typeof pages.open> | undefined;
-      let directory = false;
       if (command.kind === "pipeline") {
         if (!allowText) throw new Error("Unsupported SSH action");
         if (!id || evaluate(prepared.plan, prepared.facts) === "deny") return prepared;
-        const [source, ...filters] = command.stages;
-        if (source?.toolId !== "cat") throw new Error("Invalid pipeline source");
-        const boundary = ports.readBoundary?.(id, source.path);
-        const read = pipelineReadCommand(
-          id,
-          source.path,
-          boundary,
-          boundary ? undefined : ports.trustedRoot?.(id),
-        );
-        if (!read) throw new Error("Pipeline source is outside its boundary");
-        const commands = [read];
-        const names: string[] = [source.toolId];
-        for (const stage of filters) {
-          switch (stage.toolId) {
-            case "grep":
-              commands.push(`exec /usr/bin/grep -aF -- ${quoteWord(stage.pattern)}`);
-              break;
-            case "tail":
-              commands.push(`exec /usr/bin/tail -n ${stage.lines}`);
-              break;
-            default:
-              throw new Error("Invalid pipeline stage");
-          }
-          names.push(stage.toolId);
-        }
-        if (action.redirect) {
-          const directory = ports.pipelineWriteDirectory?.(id);
-          const destination = action.redirect.destination;
-          const write =
-            pipelinePath(directory) &&
-            destination &&
-            pipelineWriteCommand(
-              directory,
-              destination.path,
-              action.redirect.mode === ">" ? "replace" : "append",
-            );
-          if (!write) throw new Error("Pipeline destination is outside its boundary");
-          commands.push(write);
-          names.push(action.redirect.mode);
-        }
-        pipeline = { commands, names };
+        pipeline = {
+          commands: command.stages.map((stage) => {
+            if (stage.toolId === "cat") return catCommand(stage.path);
+            const { executable, args } = pipelineTemplate(stage.toolId);
+            const value = stage.toolId === "grep" ? quoteWord(stage.pattern) : String(stage.lines);
+            return ["exec", executable, ...args, value].join(" ");
+          }),
+          names: command.stages.map(({ toolId }) => toolId),
+        };
       } else if (command.kind === "text") {
         if (!allowText) throw new Error("Unsupported SSH action");
         if (textCat.test(command.text) && !literalEcho.test(command.text)) {
@@ -177,21 +141,19 @@ function createSshAdapter(
         }
       } else if (
         allowText &&
-        ((command.template.utilityId === catId && isCatTemplate(command.template)) ||
-          (command.template.utilityId === lsId && isListTemplate(command.template)))
+        command.template.utilityId === lsId &&
+        isListTemplate(command.template)
       ) {
-        directory = command.template.utilityId === lsId;
-        const selection = readPageParameters(command.parameters, directory);
-        if (!selection) throw new Error("Invalid file selection");
-        path = selection.path;
-        if (request.diagnostic) {
-          const revision = ports.catalog.describe(scope, command.template.utilityId)?.revision;
-          if (!revision) throw new Error("Unavailable file utility");
-          page = pages.open(scope, selection, revision, directory);
-        } else if (directory || Object.keys(command.parameters).length > 1) {
-          throw new Error("File pages require a diagnostic recipient");
-        }
-      } else if (!isHostnameTemplate(command.template)) {
+        const selection = readPageParameters(command.parameters);
+        if (!selection || !request.diagnostic || !id)
+          throw new Error("Invalid directory selection");
+        const revision = ports.catalog.describe(scope, lsId)?.revision;
+        if (!revision) throw new Error("Unavailable file utility");
+        page = pages.open(scope, selection, revision, id);
+      } else if (
+        !isHostnameTemplate(command.template) &&
+        !(allowText && command.template.utilityId === catId && isCatTemplate(command.template))
+      ) {
         throw new Error("Unsupported SSH action");
       }
 
@@ -257,7 +219,7 @@ function createSshAdapter(
         if (resource) {
           if (!permitted(ports.facts(scope))) throw new Error("SSH file read is not granted");
           const trustedRoot = boundary ? undefined : ports.trustedRoot?.(id);
-          const operation = directory ? "list" : "read";
+          const operation = "read";
           proof = await resolveResource(target, resource.path, operation, {
             ...(ports.spawn && { spawn: ports.spawn }),
             signal: scope.signal,
@@ -267,8 +229,8 @@ function createSshAdapter(
           const identity = resourceFingerprint(proof);
           if (!identity || !permits(proof, operation)) throw new Error("SSH file read is unproven");
           routeFingerprint = JSON.stringify([target.fingerprint, proof.boundary, identity]);
-          page?.checkRoute(routeFingerprint);
         }
+        page?.checkRoute(routeFingerprint);
         const plan = snapshotPlan({
           ...prepared.plan,
           routeFingerprint,
@@ -328,21 +290,20 @@ function createSshAdapter(
                   ports.reportRefusal?.({ callId: plan.callId, code }),
               };
               const readOptions = { ...options, signal: scope.signal };
-              const attempt =
-                proof && page
-                  ? startResourcePage(target, proof, page.args, readOptions).then(
-                      (result) =>
-                        page.outcome(
-                          result,
-                          routeFingerprint,
-                          options.classifyOutput?.(plan, "stdout") ?? ["private"],
-                        ) ?? resourceOutcome(result, plan, options),
+              const attempt = page
+                ? startResourcePage(target, page.args, readOptions).then(
+                    (result) =>
+                      page.outcome(
+                        result,
+                        routeFingerprint,
+                        options.classifyOutput?.(plan, "stdout") ?? ["private"],
+                      ) ?? resourceOutcome(result, plan, options),
+                  )
+                : proof
+                  ? startResourceRead(target, proof, readOptions).then((result) =>
+                      resourceOutcome(result, plan, options),
                     )
-                  : proof
-                    ? startResourceRead(target, proof, readOptions).then((result) =>
-                        resourceOutcome(result, plan, options),
-                      )
-                    : startCommand(target, plan, options);
+                  : startCommand(target, plan, options);
               const process = attempt
                 .then((result) =>
                   !allowText && result.status === "unknown"

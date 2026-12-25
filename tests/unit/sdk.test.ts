@@ -157,20 +157,24 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   });
   const readStage = {
     toolId: "cat",
-    target: prod.alias,
     revision: f.catalog.describe(f.scope, "cat")?.revision,
     path: source.path,
   };
   const tailStage = {
     toolId: "tail",
-    target: prod.alias,
     revision: f.catalog.describe(f.scope, "tail")?.revision,
     lines: 1,
   };
-  const pipeline = { op: "runPipeline", args: { stages: [readStage, tailStage] } };
+  const pipeline = {
+    op: "runPipeline",
+    args: { target: prod.alias, stages: [readStage, tailStage] },
+  };
   expect(await handle(pipeline)).toMatchObject({ ok: true, stdout: publicRow });
   expect(
-    await handle({ ...pipeline, args: { stages: [readStage, { ...tailStage, lines: 0 }] } }),
+    await handle({
+      ...pipeline,
+      args: { target: prod.alias, stages: [readStage, { ...tailStage, lines: 0 }] },
+    }),
   ).toEqual(invalid);
   f.declare("child", ["pipeline"]);
   f.ports.run = (ctx) => f.sdk.handleSdk(ctx, pipeline);
@@ -261,32 +265,4 @@ test("parallel duplicates for one recipient receive the output and later replay 
   expect(await otherOwner).toEqual({ status: "ok" });
   expect(await otherAudience).toEqual({ status: "ok" });
   expect(f.sshStarts).toHaveBeenCalledTimes(2);
-});
-
-test("pipeline cannot replace the reviewed list of stages by editing args", async () => {
-  const f = await sdkFixture();
-  function revision(id: string) {
-    return f.catalog.describe(f.scope, id)!.revision;
-  }
-  const cat = {
-    toolId: "cat",
-    revision: revision("cat"),
-    target: prod.alias,
-    path: "/fixture/source",
-  };
-  const grep = { toolId: "grep", revision: revision("grep"), target: prod.alias, pattern: "test" };
-  const tail = { toolId: "tail", revision: revision("tail"), target: prod.alias, lines: 1 };
-  const sink = { mode: "replace", target: prod.alias, path: "/fixture/destination" };
-  const request = f.sdk.handleSdk(f.root, {
-    op: "runPipeline",
-    args: { stages: [cat, grep], sink },
-  });
-  const prompt = await vi.waitUntil(() => f.actionPrompts[0]);
-  f.actionApproval.decide(prompt.id, {
-    kind: "edit",
-    input: { toolId: "pipeline", revision: "1", args: { stages: [cat, tail], sink } },
-  });
-  expect(await request).toEqual(denied);
-  expect(f.actionPrompts).toHaveLength(1);
-  expect(f.sshStarts).not.toHaveBeenCalled();
 });

@@ -1,8 +1,8 @@
 {
   "id": "cat",
   "name": "Cat",
-  "description": "Read an allowed file on the selected server, optionally by inclusive line range starting at 1. Repeat the same arguments with the returned continuation for the next fragment.",
-  "version": "1.1.0",
+  "description": "Read an absolute file path using the selected SSH account. Use pipeline with head to limit the number of lines.",
+  "version": "2.0.0",
   "sdkVersion": "1.0.0",
   "input": {
     "target": {
@@ -16,20 +16,31 @@
       "required": true,
       "minLength": 1,
       "maxLength": 4096
-    },
-    "start_line": { "type": "number", "required": false, "min": 1, "max": 9007199254740991 },
-    "end_line": { "type": "number", "required": false, "min": 1, "max": 9007199254740991 },
-    "continuation": { "type": "string", "required": false, "minLength": 36, "maxLength": 36 }
+    }
   },
-  "capabilities": ["ssh"],
+  "capabilities": [
+    "ssh"
+  ],
   "templates": [
     {
       "id": "cat",
       "target": "target",
       "executable": "/usr/bin/cat",
-      "args": ["--", { "type": "path", "parameter": "path" }]
+      "args": [
+        "--",
+        {
+          "type": "path",
+          "parameter": "path"
+        }
+      ]
     }
   ],
-  "result": { "type": "text", "maxBytes": 131072 },
-  "streams": ["stdout", "stderr"]
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
 }

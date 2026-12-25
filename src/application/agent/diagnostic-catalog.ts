@@ -5,7 +5,47 @@ import type { createCatalog } from "../plugins/catalog";
 import { compareId } from "../plugins/catalog";
 import { createResults } from "../results";
 import type { Session } from "../session";
+import { pipelineId, pipelineRevision } from "../../domain/pipeline";
 import type { DiagnosticCatalog } from "./tools";
+
+function stageInput(toolId: string, name: string, argument: object) {
+  return {
+    type: "object",
+    required: ["toolId", "revision", name],
+    additionalProperties: false,
+    properties: { toolId: { const: toolId }, revision: { type: "string" }, [name]: argument },
+  };
+}
+
+const lines = { type: "integer", minimum: 1, maximum: 1000 };
+const pipeline = {
+  id: pipelineId,
+  name: "Read pipeline",
+  description:
+    "Read a file on one selected SSH target with cat followed by head, grep or tail. Use the current revision of each stage.",
+  revision: pipelineRevision,
+  input: {
+    type: "object" as const,
+    required: ["target", "stages"],
+    additionalProperties: false,
+    properties: {
+      target: { type: "string", minLength: 1, maxLength: 128 },
+      stages: {
+        type: "array",
+        minItems: 2,
+        maxItems: 8,
+        prefixItems: [stageInput("cat", "path", { type: "string" })],
+        items: {
+          oneOf: [
+            stageInput("head", "lines", lines),
+            stageInput("grep", "pattern", { type: "string" }),
+            stageInput("tail", "lines", lines),
+          ],
+        },
+      },
+    },
+  },
+};
 
 export function createDiagnosticCatalog({
   session,
@@ -33,6 +73,9 @@ export function createDiagnosticCatalog({
       const scope = session.actionScope(context);
       if (!scope) return;
       if (input.tool !== "execute_tool") return context;
+      if (input.toolId === pipelineId && typeof input.args.target === "string") {
+        return session.actionScope(context, [input.args.target]);
+      }
       const tool = describe(scope, input.toolId);
       if (!tool || tool.program) return scope;
       const fields =
@@ -46,8 +89,17 @@ export function createDiagnosticCatalog({
     },
     selectedAliases: (scope) =>
       session.snapshot().targetImport ? session.selectedAliases(scope) : undefined,
-    search,
-    describe,
+    search(scope, query) {
+      const tools = search(scope, query);
+      const term = query.trim().toLowerCase();
+      const { id, name, description, revision } = pipeline;
+      return [id, name, description].some((text) => text.toLowerCase().includes(term))
+        ? [...tools, { id, name, description, revision }]
+        : tools;
+    },
+    describe(scope, id) {
+      return id === pipelineId ? pipeline : describe(scope, id);
+    },
     async invokeTool(scope, call, options) {
       const tool = describe(scope, call.toolId);
       if (!tool?.program) return invokeTool(scope, call, { ...options, diagnostic: true });

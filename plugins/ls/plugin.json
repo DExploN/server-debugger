@@ -1,7 +1,7 @@
 {
   "id": "ls",
   "name": "List directory",
-  "description": "List one level of an allowed directory. The optional mask matches names with * and ?. Repeat the same arguments with the returned continuation for the next page.",
+  "description": "List one level of a directory readable by the selected SSH account. The optional mask matches names with * and ?. Repeat the same arguments with the returned continuation for the next page.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "input": {

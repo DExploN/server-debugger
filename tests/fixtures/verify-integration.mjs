@@ -40,8 +40,8 @@ export const integrationCases = {
   ),
   pipeline: repeated(
     "pipeline",
-    ["pipeline starts only after full approval"],
-    ["read", "limited", "cancel-replace", "private-match"],
+    ["pipeline v2 streams one read-only SSH call"],
+    ["read", "limited", "private-match"],
   ),
   "plugin-stop": repeated(
     "plugin-stop",

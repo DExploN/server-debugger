@@ -330,6 +330,7 @@ export function parseManifest(raw: unknown): ToolSpec {
         "ssh-command",
         "cat",
         "ls",
+        "head",
         "grep",
         "tail",
         "nginx-compare",
@@ -382,9 +383,7 @@ export function parseManifest(raw: unknown): ToolSpec {
       Object.entries(input).some(([key, field]) => {
         if (key === "target" || key === "path") return false;
         if (field.required) return true;
-        if (key === "continuation" || (id === "ls" && key === "mask"))
-          return field.type !== "string";
-        return id !== "cat" || !["start_line", "end_line"].includes(key) || field.type !== "number";
+        return id !== "ls" || !["continuation", "mask"].includes(key) || field.type !== "string";
       })
     ) {
       invalid("input");

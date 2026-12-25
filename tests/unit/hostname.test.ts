@@ -15,7 +15,7 @@ import { openTemplateGrants } from "../../src/host/storage/template-grants";
 import { controlledExecutor } from "../fixtures/executor";
 import { prod } from "../fixtures/session";
 
-test("hostname keeps its reviewed template grant after a description change", async () => {
+test("a legacy hostname alias keeps its reviewed template grant after a description change", async () => {
   const manifest = JSON.parse(
     await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
   ) as Record<string, unknown>;
@@ -56,8 +56,8 @@ test("hostname keeps its reviewed template grant after a description change", as
     });
     function register(raw: unknown) {
       const catalog = createCatalog(parseManifest);
-      catalog.register(raw);
-      const tool = catalog.describe(scope, "hostname");
+      catalog.register({ ...(raw as Record<string, unknown>), id: "hostname.legacy" });
+      const tool = catalog.describe(scope, "hostname.legacy");
       if (!tool) throw new Error("Hostname was not published");
       const execute = createExecution({
         session,

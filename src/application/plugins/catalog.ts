@@ -2,7 +2,7 @@ import type { PluginStart } from "../../contracts/plugin-runtime";
 import type { ActionGuard } from "../ports";
 import { createRefresh } from "./refresh";
 import type { ToolSpec, ToolSummary } from "../../contracts/plugin";
-import { isCatTemplate, isHostnameTemplate, isListTemplate } from "../../domain/action";
+import { isHostnameTemplate, isListTemplate } from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
 import { isNginxLogsTemplate, nginxLogsId } from "../../domain/container";
 import type { Scope } from "../session";
@@ -56,15 +56,16 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
           : template &&
             spec.templates.length === 1 &&
             spec.result.type === "text" &&
-            (spec.id === catId
-              ? isCatTemplate(template)
-              : spec.id === lsId
-                ? isListTemplate(template)
-                : spec.id === "grep" || spec.id === "tail"
-                  ? pipelineInput(spec, spec.id) !== undefined
-                  : spec.id === nginxLogsId
-                    ? isNginxLogs
-                    : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
+            (spec.id === lsId
+              ? isListTemplate(template)
+              : spec.id === "cat" || spec.id === "grep" || spec.id === "head" || spec.id === "tail"
+                ? pipelineInput(spec, spec.id) !== undefined
+                : spec.id === nginxLogsId
+                  ? isNginxLogs
+                  : isHostnameTemplate(template) &&
+                    Object.keys(spec.input).length === 1 &&
+                    spec.input[template.target]?.type === "string" &&
+                    spec.input[template.target]?.required);
       if (spec.program ? !bundle : !supported || bundle) {
         return { code: "UNSUPPORTED", message: "Unsupported plugin implementation" } as const;
       }

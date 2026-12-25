@@ -319,6 +319,7 @@ export function createSdk(ports: SdkPorts) {
           !tool.capabilities.includes("ssh") ||
           tool.id === catId ||
           tool.id === "grep" ||
+          tool.id === "head" ||
           tool.id === "tail"
         )
           return denied;

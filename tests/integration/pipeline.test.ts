@@ -3,15 +3,13 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import type { ApprovalPrompt } from "../../src/contracts/approval";
 import type { Facts } from "../../src/domain/policy";
 
 const target = { id: "test-prod", alias: "test-prod" };
 const log = "/var/log/nginx/access.log";
-const work = "/home/tester/work/pipeline";
 const fixtures = "/home/tester/fixtures";
 
-await test("pipeline starts only after full approval", { timeout: 30_000 }, async (t) => {
+await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, async (t) => {
   assert.equal(process.env.SD_SSH_READY, "pipeline");
   const testCase = process.env.SD_PIPELINE_CASE;
   assert.ok(testCase);
@@ -30,6 +28,7 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     { parseManifest },
     { createExecution },
     { createToolInvoker },
+    { createDiagnosticCatalog },
     { createApproval },
     { evaluate },
     { openAudit },
@@ -42,6 +41,7 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     import("../../src/contracts/plugin"),
     import("../../src/application/execute"),
     import("../../src/application/plugins/invoke"),
+    import("../../src/application/agent/diagnostic-catalog"),
     import("../../src/application/approval"),
     import("../../src/domain/policy"),
     import("../../src/host/audit/jsonl"),
@@ -59,10 +59,11 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
   });
   const chat = session.openChat("Pipeline");
   session.setServers(chat, [target.id], session.snapshot().revision);
-  const scope = session.scope(chat);
+  const scope = session.actionScope(session.contextScope(chat), [target.alias]);
+  assert.ok(scope);
   const catalog = createCatalog(parseManifest);
   const revisions = new Map<string, string>();
-  for (const id of ["cat", "grep", "tail"]) {
+  for (const id of ["cat", "head", "grep", "tail"]) {
     const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
     const manifest =
       id === "tail" && testCase === "limited"
@@ -84,35 +85,21 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
   const facts = (): Facts => ({
     targetIds: new Set([target.id]),
     grants: { serverIds: new Set([target.id]), containerDecisions: new Map() },
-    resourceAccess(resource) {
-      if (resource.kind !== "file") return "deny";
-      return (
-        resource.access === "read"
-          ? resource.path === log || resource.path.startsWith(fixtures + "/")
-          : resource.path.startsWith(work + "/")
-      )
-        ? "allow"
-        : "deny";
-    },
-    isTemplateAllowed: () => true,
+    resourceAccess: () => "deny",
+    isTemplateAllowed: () => false,
   });
   let starts = 0;
-  const proposed = Promise.withResolvers<ApprovalPrompt>();
   const approval = createApproval({
     current: (caller) => session.current(caller),
     binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
     evaluate: (plan) => evaluate(plan, facts()),
     revise: () => undefined,
-    publish(prompt) {
-      assert.equal(starts, 0);
-      proposed.resolve(prompt);
-    },
+    publish: () => assert.fail("Trusted reading must not ask for permission"),
     maxPending: 1,
     timeoutMs: 5000,
   });
   const privateRead = testCase === "private-match";
-  const cancel = testCase === "cancel-replace";
-  assert.ok(privateRead || cancel || testCase === "read" || testCase === "limited");
+  assert.ok(privateRead || testCase === "read" || testCase === "limited");
   const results = createResults(session);
   const operatorIds: string[] = [];
   const ssh = createSshCommands({
@@ -121,12 +108,6 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     session,
     catalog,
     facts,
-    trustedRoot: (id) => (id === target.id ? process.env.SD_PATHS_ROOT : undefined),
-    readBoundary: (targetId, path) =>
-      path.startsWith(fixtures + "/")
-        ? { root: fixtures, targetId, namespace: { kind: "host", id: targetId }, exclusions: [] }
-        : undefined,
-    pipelineWriteDirectory: () => work,
     classifyOutput: (plan) => (plan.effect === "read" && !privateRead ? ["public"] : ["private"]),
     spawn(file, args, options) {
       assert.equal(options.shell, false);
@@ -150,21 +131,20 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
       authorizeReplay: (current, key) => current === scope && current.chatId === key.chatId,
     }),
   );
-  const stage = (toolId: string) => ({
-    toolId,
-    revision: revisions.get(toolId),
-    target: target.alias,
-  });
-  const stages = [
-    { ...stage("cat"), path: privateRead ? `${fixtures}/pipeline-one` : log },
-    { ...stage("grep"), pattern: privateRead ? "one" : " 502 " },
-    { ...stage("tail"), lines: 1 },
-  ];
-  const sink = cancel
-    ? { target: target.alias, path: `${work}/existing`, mode: "replace" }
-    : undefined;
-  const expected = cancel ? "denied" : privateRead ? "withheld" : "ok";
-
+  const stage = (toolId: string) => ({ toolId, revision: revisions.get(toolId)! });
+  const path = privateRead ? `${fixtures}/pipeline-one` : log;
+  const stages =
+    testCase === "read"
+      ? [
+          { ...stage("cat"), path: `${fixtures}/input ' ;.env` },
+          { ...stage("head"), lines: 3 },
+          { ...stage("grep"), pattern: "match | >" },
+        ]
+      : [
+          { ...stage("cat"), path },
+          { ...stage("grep"), pattern: privateRead ? "one" : " 502 " },
+          { ...stage("tail"), lines: 1 },
+        ];
   const key = {
     profileId: "pipeline",
     sessionId: scope.sessionId,
@@ -173,33 +153,24 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     turnId: "turn",
     callId: testCase,
   };
-  const pending = invoke(scope, {
-    key,
-    toolId: "pipeline",
-    revision: "1",
-    args: { stages, ...(sink && { sink }) },
-  });
-  if (cancel) {
-    const prompt = await Promise.race([
-      proposed.promise,
-      pending.then((reply) => assert.fail(`Expected a prompt, got ${reply.status}`)),
-    ]);
-    assert.equal(starts, 0);
-    assert.equal(prompt.action.kind, "ssh");
-    assert.equal(prompt.effect, "write");
-    assert.deepEqual(prompt.action.redirect, {
-      mode: ">",
-      destination: { kind: "file", targetId: target.id, path: sink?.path, access: "write" },
-    });
-    approval.decide(prompt.id, { kind: "deny" });
-  }
-  const reply = await pending;
-  assert.equal(reply.status, expected);
-  assert.equal(starts, Number(expected !== "denied"));
+  const args = { target: target.alias, stages };
+  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: invoke });
+  const input = { tool: "execute_tool" as const, toolId: "pipeline", revision: "2", args };
+  const owner = diagnostic.actionScope?.(session.contextScope(chat), input);
+  assert.equal(owner, scope);
+  assert.ok(diagnostic.search(scope, "pipeline").some(({ id }) => id === "pipeline"));
+  assert.equal(diagnostic.describe(scope, "pipeline")?.revision, "2");
+  const reply = await diagnostic.invokeTool(
+    scope,
+    { key, toolId: "pipeline", revision: "2", args },
+    {},
+  );
+  assert.equal(reply.status, privateRead ? "withheld" : "ok");
+  assert.equal(starts, 1);
   const entries = await audit.entries({});
   assert.equal(entries.length, starts);
   assert.equal(JSON.stringify([reply, entries]).includes("PRIVATE_INTERMEDIATE"), false);
-  if (reply.status === "denied") return;
+  assert.notEqual(reply.status, "denied");
   if (reply.status === "withheld") {
     assert.deepEqual(reply, { status: "withheld" });
     const entry = entries[0];
@@ -234,13 +205,13 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
   }
   const output = "output" in reply ? reply.output : undefined;
   if (testCase === "read") {
-    assert.equal(output?.stdout?.value, "GET /api/cart 502 refused\n");
-    assert.equal(output?.stderr?.value, "cat=0 grep=0 tail=0");
+    assert.equal(output?.stdout?.value, "match | > first\nmatch | > third\n");
+    assert.match(output?.stderr?.value ?? "", /^cat=(0|141) head=0 grep=0$/);
     assert.equal(output?.code, 0);
     const entry = entries[0];
     assert.ok(entry?.type === "SSH");
-    assert.equal(entry.stdout, output?.stdout?.value);
-    assert.equal(entry.stderr, output?.stderr?.value);
+    assert.equal(entry.stdout, undefined);
+    assert.equal(entry.stderr, undefined);
     assert.equal(entry.code, 0);
     assert.equal(entry.truncated, false);
     assert.deepEqual(
@@ -258,8 +229,8 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     assert.equal(output?.stdout?.value, "G");
     assert.equal(output?.stderr?.value, "");
     assert.equal(output?.truncated, true);
-    assert.equal(entries[0]?.stdout, "G");
-    assert.equal(entries[0]?.stderr, "");
+    assert.equal(entries[0]?.stdout, undefined);
+    assert.equal(entries[0]?.stderr, undefined);
     assert.equal(entries[0]?.truncated, true);
   }
 });

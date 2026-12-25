@@ -496,16 +496,19 @@ export function createExecution(ports: ExecutionPorts) {
           canDeliver()
         ) {
           const command = plan.action.command;
-          if (command.kind !== "pipeline") {
-            ports.publishContainerLog?.(scope, seq, {
-              command: command.kind === "text" ? command.text : command.template.executable,
-              stdout: delivered.output?.stdout?.value ?? "",
-              stderr: delivered.output?.stderr?.value ?? "",
-              error: delivered.output?.errorText?.value ?? "",
-              ...(delivered.page && { format: delivered.page.format }),
-              truncated: outcome.truncated === true || delivered.output?.truncated === true,
-            });
-          }
+          ports.publishContainerLog?.(scope, seq, {
+            command:
+              command.kind === "text"
+                ? command.text
+                : command.kind === "pipeline"
+                  ? command.stages.map(({ toolId }) => toolId).join(" | ")
+                  : command.template.executable,
+            stdout: delivered.output?.stdout?.value ?? "",
+            stderr: delivered.output?.stderr?.value ?? "",
+            error: delivered.output?.errorText?.value ?? "",
+            ...(delivered.page && { format: delivered.page.format }),
+            truncated: outcome.truncated === true || delivered.output?.truncated === true,
+          });
         }
         if (
           ports.publishContainerLog &&

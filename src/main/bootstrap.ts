@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
-import { createFileTools, readTemplate } from "../application/plugins/invoke";
+import { createFileTools } from "../application/plugins/invoke";
 import { createArchiveActions } from "./archive";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
@@ -27,6 +27,9 @@ import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 import shippedHostname from "../../plugins/hostname/plugin.json";
 import shippedCat from "../../plugins/cat/plugin.json";
+import shippedHead from "../../plugins/head/plugin.json";
+import shippedGrep from "../../plugins/grep/plugin.json";
+import shippedTail from "../../plugins/tail/plugin.json";
 import shippedLs from "../../plugins/ls/plugin.json";
 
 async function startDesktop() {
@@ -46,13 +49,18 @@ async function startDesktop() {
   const pluginGrants = await openTemplateGrants(
     join(app.getPath("userData"), "plugin-grants.json"),
   );
-  for (const manifest of [shippedHostname, shippedCat, shippedLs]) {
-    const tool = catalog.registerStock(
+  for (const manifest of [
+    shippedHostname,
+    shippedCat,
+    shippedLs,
+    shippedHead,
+    shippedGrep,
+    shippedTail,
+  ]) {
+    catalog.registerStock(
       manifest,
       createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
     );
-    const [template] = tool.templates;
-    if (template) pluginGrants.seed(readTemplate(tool, template));
   }
   const sshPath = "/usr/bin/ssh";
   function facts(scope: Scope) {

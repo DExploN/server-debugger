@@ -74,10 +74,10 @@ async function fixture(directory: string, config: string) {
     timeoutMs: 2000,
   });
   const catalog = createCatalog(parseManifest);
-  const raw: unknown = JSON.parse(
+  const raw: Record<string, unknown> = JSON.parse(
     await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
   );
-  const registered = catalog.register(raw);
+  const registered = catalog.register({ ...raw, id: "hostname.legacy" });
   if (registered.code !== "OK") throw new Error(registered.message);
 
   const audit = await openAudit(directory, {

@@ -48,7 +48,6 @@ test("starts and closes the current portable application from an isolated direct
     await writeFile(join(directory, "fixture"), "existing plugin data");
   }
   const sessions = new Set();
-  let firstGrants: string | undefined;
   const archives = join(profile, "archives");
   const historicalPath = join(archives, "historical.jsonl");
   const historic = {
@@ -96,22 +95,6 @@ test("starts and closes the current portable application from an isolated direct
         packaged: true,
       });
       const initial = await page.evaluate(() => window.ide.snapshot());
-      const grantSnapshot = await readFile(join(profile, "plugin-grants.json"), "utf8");
-      if (firstGrants === undefined) {
-        const grants = JSON.parse(grantSnapshot) as { keys: string[] };
-        expect(
-          grants.keys
-            .map((key) => {
-              const [id, , , , , edition] = JSON.parse(key) as string[];
-              expect(edition).toMatch(/^stock\/[a-f0-9]{64}$/);
-              return id;
-            })
-            .sort(),
-        ).toEqual(["cat", "hostname", "ls"]);
-        firstGrants = grantSnapshot;
-      } else {
-        expect(grantSnapshot).toBe(firstGrants);
-      }
       expect(initial.targetImport).toMatchObject({ status: "ready", servers: [] });
       expect(initial.chats).toEqual([]);
       sessions.add(initial.sessionId);

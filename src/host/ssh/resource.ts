@@ -41,8 +41,8 @@ const directorySwitch = "$ARGV[5] && $ARGV[5] eq 'directory'";
 const walk = String.raw`
 use strict;
 use warnings;
-use Errno qw(ELOOP ENOTDIR ENOENT);
-use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_APPEND O_DIRECTORY O_NOFOLLOW O_NONBLOCK F_GETFL S_ISDIR S_ISREG);
+use Errno qw(ELOOP ENOTDIR);
+use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW O_NONBLOCK F_GETFL S_ISDIR S_ISREG);
 exit 1 unless $^O eq 'linux';
 
 # Linux O_PATH lets the metadata probe inspect files without opening them for I/O.
@@ -169,72 +169,6 @@ export function quoteWord(word: string): string {
 function command(script: string, ...args: string[]): string {
   const quoted = [script, ...args].map(quoteWord);
   return `exec /usr/bin/env -i LC_ALL=C /usr/bin/perl -e ${quoted[0]} -- ${quoted.slice(1).join(" ")}`;
-}
-
-// The private directory belongs to a trusted SSH account and has no competing writers.
-const writePipeline =
-  walk +
-  String.raw`
-my ($dirs, $dir_ids, $mount, $dev) = walk_dirs();
-for my $dir (@$dirs) {
-    my @s = stat($dir);
-    exit 1 unless @s && ($s[4] == 0 || $s[4] == $>) && !($s[2] & 0022);
-}
-my @parent = stat($dirs->[-1]);
-exit 1 unless @parent && $parent[4] == $> && ($parent[2] & 0777) == 0700;
-my $name = fd_path($dirs->[-1]) . '/' . $leaf;
-my $flags = O_WRONLY | O_NONBLOCK | ($expected eq 'append' ? O_APPEND : 0);
-my $output;
-if (sysopen(my $object, $name, O_PATH | O_NOFOLLOW)) {
-    my @s = stat($object);
-    exit 1 unless @s && S_ISREG($s[2]) && $s[3] == 1 && $s[0] == $dev &&
-        $s[4] == $> && !($s[2] & 0022) && mount_id($object) eq $mount;
-    sysopen($output, fd_path($object), $flags) or exit 1;
-    my @opened = stat($output);
-    exit 1 unless @opened && $opened[0] == $s[0] && $opened[1] == $s[1] &&
-        $opened[3] == 1 && mount_id($output) eq $mount;
-    truncate($output, 0) or exit 1 if $expected eq 'replace';
-} else {
-    exit 1 unless $! == ENOENT;
-    sysopen($output, $name, $flags | O_NOFOLLOW | O_CREAT | O_EXCL, 0600) or exit 1;
-}
-open(STDOUT, '>&', $output) or exit 1;
-exec { '/usr/bin/cat' } qw(/usr/bin/cat --) or exit 1;
-`;
-
-export function pipelineReadCommand(
-  targetId: string,
-  path: string,
-  boundary?: ResourceBoundary,
-  trustedRoot?: string,
-): string | undefined {
-  const allowed = boundary ?? {
-    targetId,
-    namespace: { kind: "host" as const, id: "" },
-    root,
-    exclusions: [],
-  };
-  if (
-    allowed.targetId !== targetId ||
-    allowed.namespace.kind !== "host" ||
-    (boundary && allowed.namespace.id !== targetId) ||
-    resourceAccess({ boundary: allowed, path, op: "read" }, "read") === "deny" ||
-    (trustedRoot !== undefined && (boundary || !trustedRootPattern.test(trustedRoot)))
-  )
-    return;
-  return command(
-    read,
-    path,
-    allowed.root,
-    boundary ? "explicit" : "protected",
-    trustedRoot ?? "",
-    "",
-  );
-}
-
-export function pipelineWriteCommand(directory: string, path: string, mode: "replace" | "append") {
-  if (!path.startsWith(directory + "/") || path.slice(directory.length + 1).includes("/")) return;
-  return command(writePipeline, path, directory, "explicit", "", mode);
 }
 
 const identityLine = new RegExp(
@@ -412,40 +346,14 @@ export async function startResourceRead(
 
 export async function startResourcePage(
   target: PinnedTarget,
-  proof: ResourceProof,
-  args: {
-    directory: boolean;
-    stamp: string;
-    offset: number;
-    line: number;
-    last: number;
-    mask: string;
-  },
+  args: { path: string; stamp: string; offset: number; mask: string },
   { diagnostics, spawn, signal }: ReadOptions = {},
 ): Promise<SshResult> {
   try {
-    const prepared = checked.get(proof);
-    if (prepared?.target !== target || !permits(proof, args.directory ? "list" : "read")) {
-      return { status: "notStarted", code: "PERMISSION" };
-    }
-    checked.delete(proof);
     if (signal?.revoked) return { status: "notStarted", code: "CANCELLED" };
     const request = Object.freeze({
       target,
-      command: command(
-        walk + pageScript,
-        prepared.path,
-        prepared.root,
-        prepared.mode,
-        prepared.trustedRoot,
-        prepared.identity,
-        args.directory ? "directory" : "file",
-        args.stamp,
-        String(args.offset),
-        String(args.line),
-        String(args.last),
-        args.mask,
-      ),
+      command: command(pageScript, args.path, args.stamp, String(args.offset), args.mask),
     });
     diagnostics ??= await prepareSshDiagnostics();
     const channel = diagnostics;

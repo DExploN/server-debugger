@@ -18,7 +18,7 @@ import { controlledExecutor } from "../fixtures/executor";
 import { gate } from "../fixtures/gate";
 import { prod, stage, targets } from "../fixtures/session";
 
-async function setup(atBarrier = false, toolId: "hostname" | "ssh-command" = "hostname") {
+async function setup(atBarrier = false) {
   const directory = await mkdtemp(join(tmpdir(), "tool-races-"));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const session = createSession(targets, "fixture-session");
@@ -27,10 +27,11 @@ async function setup(atBarrier = false, toolId: "hostname" | "ssh-command" = "ho
   const scope = session.scope(chatId);
   const profileId = "fixture-profile";
   const catalog = createCatalog(parseManifest);
-  const raw: unknown = JSON.parse(
-    await readFile(new URL(`../../plugins/${toolId}/plugin.json`, import.meta.url), "utf8"),
+  const toolId = "hostname.legacy";
+  const raw: Record<string, unknown> = JSON.parse(
+    await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
   );
-  expect(catalog.register(raw)).toMatchObject({ code: "OK" });
+  expect(catalog.register({ ...raw, id: toolId })).toMatchObject({ code: "OK" });
   const tool = catalog.describe(scope, toolId);
   if (!tool) throw new Error("Expected hostname fixture");
 
@@ -96,7 +97,7 @@ async function setup(atBarrier = false, toolId: "hostname" | "ssh-command" = "ho
   const args = {
     toolId: tool.id,
     revision: tool.revision,
-    args: { target: prod.alias, ...(toolId === "ssh-command" && { command: "whoami" }) },
+    args: { target: prod.alias },
   };
   return {
     approval,

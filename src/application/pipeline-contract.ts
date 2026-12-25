@@ -15,23 +15,17 @@ export function pipelineInput(tool: ToolSpec, id: Stage["toolId"]) {
   const argument = tool.input[name];
   if (
     tool.id !== id ||
+    tool.program ||
     tool.templates.length !== 1 ||
     template?.target !== "target" ||
     template.executable !== shape.executable ||
     JSON.stringify(template.args) !== JSON.stringify(shape.args) ||
     tool.result.type !== "text" ||
-    Object.entries(tool.input).some(
-      ([key, field]) =>
-        key !== "target" &&
-        key !== name &&
-        (id !== "cat" ||
-          field.required ||
-          !["start_line", "end_line", "continuation"].includes(key)),
-    ) ||
+    Object.keys(tool.input).length !== 2 ||
     target?.type !== "string" ||
     !target.required ||
     !argument?.required ||
-    argument.type !== (id === "tail" ? "number" : "string")
+    argument.type !== (id === "cat" || id === "grep" ? "string" : "number")
   )
     return;
   return { target, argument };
@@ -40,11 +34,11 @@ export function pipelineInput(tool: ToolSpec, id: Stage["toolId"]) {
 export function pipelineLimits(
   catalog: Catalog,
   scope: Scope,
+  alias: string,
   stages: readonly Stage[],
-): { readonly limits: PipelineLimits; readonly templateInputs: readonly ToolSpec["input"][] } {
+): PipelineLimits {
   let maxBytes = 4096;
   let streams: ToolSpec["streams"] = ["stdout", "stderr"];
-  const templateInputs: ToolSpec["input"][] = [];
   for (const stage of stages) {
     const tool = catalog.describe(scope, stage.toolId);
     const input = tool && pipelineInput(tool, stage.toolId);
@@ -59,16 +53,11 @@ export function pipelineLimits(
           value.length >= argument.minLength &&
           value.length <= argument.maxLength
         : argument.type === "number" && value >= argument.min && value <= argument.max;
-    if (
-      !valid ||
-      stage.target.length < target.minLength ||
-      stage.target.length > target.maxLength
-    ) {
+    if (!valid || alias.length < target.minLength || alias.length > target.maxLength) {
       throw new TypeError("Pipeline argument exceeds template limits");
     }
-    templateInputs.push(tool.input);
     maxBytes = Math.min(maxBytes, tool.result.maxBytes);
     streams = streams.filter((stream) => tool.streams.includes(stream));
   }
-  return { limits: { maxBytes, streams }, templateInputs };
+  return { maxBytes, streams };
 }

@@ -128,6 +128,7 @@ export function openSsh(
   spawn: SshSpawn = spawnProcess,
   cancellation?: Scope["signal"],
   outputLimit = maxOutput,
+  stderrLimit?: number,
 ): Promise<SshResult> {
   if (cancellation?.revoked || target.current?.() === false) {
     const code = cancellation?.revoked ? "CANCELLED" : "PERMISSION";
@@ -172,8 +173,7 @@ export function openSsh(
   return new Promise<SshResult>((resolve) => {
     const log = Buffer.alloc(maxDiagnostics + 1);
     let logBytes = 0;
-    let outputBytes = 0;
-    let remainingTextBytes = outputLimit;
+    const outputBudget = { bytes: outputLimit, text: outputLimit };
     let sawStdout = false;
     let exited = false;
     let interrupted: StopReason | undefined;
@@ -198,15 +198,15 @@ export function openSsh(
       }
     }
 
-    function capture() {
+    function capture(budget: typeof outputBudget) {
       const decoder = new StringDecoder("utf8");
       let text = "";
       let truncated = false;
       return {
         collect: (chunk: Buffer) => {
           if (interrupted) return;
-          const retained = Math.min(chunk.length, outputLimit - outputBytes);
-          outputBytes += retained;
+          const retained = Math.min(chunk.length, budget.bytes);
+          budget.bytes -= retained;
           if (retained > 0) text += decoder.write(chunk.subarray(0, retained));
           truncated ||= retained < chunk.length;
         },
@@ -217,20 +217,20 @@ export function openSsh(
           // The decoder may be holding the start of a character at the byte limit.
           if (!truncated) text += decoder.end();
           // Replacement characters for malformed input can expand the decoded output.
-          if (Buffer.byteLength(text) > remainingTextBytes) {
-            text = new StringDecoder("utf8").write(
-              Buffer.from(text).subarray(0, remainingTextBytes),
-            );
+          if (Buffer.byteLength(text) > budget.text) {
+            text = new StringDecoder("utf8").write(Buffer.from(text).subarray(0, budget.text));
             truncated = true;
           }
-          remainingTextBytes -= Buffer.byteLength(text);
+          budget.text -= Buffer.byteLength(text);
           return text;
         },
       };
     }
 
-    const stdout = capture();
-    const stderr = capture();
+    const stdout = capture(outputBudget);
+    const stderr = capture(
+      stderrLimit === undefined ? outputBudget : { bytes: stderrLimit, text: stderrLimit },
+    );
     const timer = setTimeout(() => interrupt("TIMEOUT"), timeoutMs);
     const poll = setInterval(readDiagnostics, 25);
     function onExit() {
