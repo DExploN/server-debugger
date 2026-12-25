@@ -92,7 +92,8 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     timeoutMs: 5000,
   });
   const privateRead = testCase === "private-match";
-  assert.ok(privateRead || testCase === "read" || testCase === "limited");
+  const privateHead = testCase === "private-head";
+  assert.ok(privateRead || privateHead || testCase === "read" || testCase === "limited");
   const results = createResults(session);
   const operatorIds: string[] = [];
   const ssh = createSshCommands({
@@ -101,7 +102,9 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     session,
     catalog,
     facts,
-    classifyOutput: (plan) => (plan.effect === "read" && !privateRead ? ["public"] : ["private"]),
+    ...(!privateHead && {
+      classifyOutput: (plan) => (plan.effect === "read" && !privateRead ? ["public"] : ["private"]),
+    }),
     spawn(file, args, options) {
       assert.equal(options.shell, false);
       starts++;
@@ -126,8 +129,12 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   );
   const stage = (toolId: string) => ({ toolId, revision: revisions.get(toolId)! });
   const path = privateRead ? `${fixtures}/pipeline-one` : log;
-  const stages =
-    testCase === "read"
+  const stages = privateHead
+    ? [
+        { ...stage("cat"), path: `${fixtures}/input ' ;.env` },
+        { ...stage("head"), lines: 10 },
+      ]
+    : testCase === "read"
       ? [
           { ...stage("cat"), path: `${fixtures}/input ' ;.env` },
           { ...stage("head"), lines: 3 },
@@ -197,7 +204,17 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     return;
   }
   const output = "output" in reply ? reply.output : undefined;
-  if (testCase === "read") {
+  if (privateHead) {
+    assert.equal(
+      output?.stdout?.value,
+      "match | > first\nmiss\nmatch | > third\n" + "match | > outside\n".repeat(7),
+    );
+    assert.equal(output?.stderr, undefined);
+    assert.equal(output?.truncated, undefined);
+    assert.equal(entries[0]?.stdout, undefined);
+    assert.equal(entries[0]?.stderr, undefined);
+    assert.equal(operatorIds.length, 0);
+  } else if (testCase === "read") {
     assert.equal(output?.stdout?.value, "match | > first\nmatch | > third\n");
     assert.match(output?.stderr?.value ?? "", /^cat=(0|141) head=0 grep=0$/);
     assert.equal(output?.code, 0);

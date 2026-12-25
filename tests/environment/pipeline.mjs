@@ -13,7 +13,7 @@ export async function runPipelineCases(run, test) {
     `${fixtures}/pipeline-one`,
     `${fixtures}/input ' ;.env`,
   ]);
-  for (const scenario of ["read", "limited", "private-match"]) {
+  for (const scenario of ["read", "limited", "private-match", "private-head"]) {
     await test([`SD_PIPELINE_CASE=${scenario}`]);
     await checkAccessLogs(run, 1);
     assert.equal(await run.readProtected(prod), expectedProtectedBytes);

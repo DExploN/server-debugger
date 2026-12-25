@@ -8,7 +8,11 @@ import { openSsh, prepareSshDiagnostics, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
 
 interface CommandOptions {
-  readonly pipeline?: { readonly commands: readonly string[]; readonly names: readonly string[] };
+  readonly pipeline?: {
+    readonly commands: readonly string[];
+    readonly names: readonly string[];
+    readonly allowPrivateStdout?: boolean;
+  };
   readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
   readonly spawn?: SshSpawn;
   readonly classifyOutput?: (plan: Plan, stream: "stdout" | "stderr") => readonly DataClass[];
@@ -240,6 +244,16 @@ export async function startCommand(
 
       const stdout = stream("stdout", status === "ok" ? result.stdout : undefined);
       const stderr = stream("stderr", stageStatus || undefined);
+      if (classification === "public" || (pipeline.allowPrivateStdout && stdout)) {
+        return {
+          status,
+          code: result.code,
+          ...(reason !== undefined && { reason }),
+          ...(stdout && { stdout }),
+          ...(stderr && { stderr }),
+          ...(truncated && { truncated: true as const }),
+        };
+      }
       const fields: [string, string][] = [
         ["status", status],
         ["code", String(result.code)],
@@ -253,16 +267,6 @@ export async function startCommand(
           { id: 0, cells: fields.map(([, value]) => ({ value, sources: ["private"] as const })) },
         ],
       };
-      if (classification === "public") {
-        return {
-          status,
-          code: result.code,
-          ...(reason !== undefined && { reason }),
-          ...(stdout && { stdout }),
-          ...(stderr && { stderr }),
-          ...(truncated && { truncated: true as const }),
-        };
-      }
       return { status: "withheld", operatorTable };
     }
     const fallback =

@@ -15,7 +15,7 @@ import {
 } from "../../domain/action";
 import type { Plan } from "../../domain/action";
 import { evaluate } from "../../domain/policy";
-import { pipelineTemplate } from "../../domain/pipeline";
+import { isCatHeadPipeline, pipelineTemplate } from "../../domain/pipeline";
 import { permits } from "../../domain/resource";
 import type { ResourceBoundary, ResourceProof } from "../../domain/resource";
 import { prepareSshDiagnostics, type SshSpawn } from "./client";
@@ -132,6 +132,10 @@ function createSshAdapter(
             return ["exec", executable, ...args, value].join(" ");
           }),
           names: command.stages.map(({ toolId }) => toolId),
+          allowPrivateStdout:
+            request.diagnostic === true &&
+            request.pluginRecipient === undefined &&
+            isCatHeadPipeline(command.stages),
         };
       } else if (command.kind === "text") {
         if (!allowText) throw new Error("Unsupported SSH action");

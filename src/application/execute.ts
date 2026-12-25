@@ -3,6 +3,7 @@ import { isCatTemplate, isListTemplate } from "../domain/action";
 import type { Action, Plan } from "../domain/action";
 import { containerOperation } from "../domain/container";
 import { classify, truncateValue, utf8Size } from "../domain/disclosure";
+import { isCatHeadPipeline } from "../domain/pipeline";
 import { evaluate } from "../domain/policy";
 import type { Facts } from "../domain/policy";
 import { samePlan, snapshotPlan } from "./approval";
@@ -358,8 +359,9 @@ export function createExecution(ports: ExecutionPorts) {
       const privateRead =
         diagnostic &&
         status === "ok" &&
-        command?.kind === "template" &&
-        (isCatTemplate(command.template) || isListTemplate(command.template));
+        ((command?.kind === "template" &&
+          (isCatTemplate(command.template) || isListTemplate(command.template))) ||
+          (command?.kind === "pipeline" && isCatHeadPipeline(command.stages)));
       if (outcome.page && diagnostic) {
         const stdout = responseText(outcome.stdout, privateRead, 128 * 1024);
         return stdout === undefined
