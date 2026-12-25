@@ -94,7 +94,11 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
   const tools = attachThreadTools<DiagnosticInput>(transport, thread.threadId, {
     parse: parseInput,
     execute(turnId, callId, input, guard) {
-      return handleToolCall(thread.tools, { ...thread, turnId }, callId, input, guard);
+      const scope = thread.tools.actionScope
+        ? thread.tools.actionScope(thread.scope)
+        : thread.scope;
+      if (!scope) return Promise.resolve(refused);
+      return handleToolCall(thread.tools, { ...thread, scope, turnId }, callId, input, guard);
     },
   });
   const unsubscribe = thread.scope.signal.subscribe(tools.end);

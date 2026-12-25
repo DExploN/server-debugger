@@ -35,6 +35,7 @@ import {
   hasFields,
   isServerSelection,
   isSessionIdentifier,
+  isSessionRevision,
   isSessionView,
   sessionChannels,
   sessionVersion,
@@ -336,12 +337,20 @@ export function registerIpc({
     }, "title"),
     [sessionChannels.setServers]: withAction(
       (value) => {
-        if (!isSessionIdentifier(value.chatId) || !isServerSelection(value.serverIds))
+        if (
+          !isSessionIdentifier(value.chatId) ||
+          !isServerSelection(value.serverIds) ||
+          (value.revision !== null && !isSessionRevision(value.revision))
+        ) {
           return denied;
-        return complete(actions.setServers(value.chatId, value.serverIds));
+        }
+        return complete(
+          actions.setServers(value.chatId, value.serverIds, value.revision ?? undefined),
+        );
       },
       "chatId",
       "serverIds",
+      "revision",
     ),
     [sessionChannels.decideContainer]: withAction(
       (value) => {

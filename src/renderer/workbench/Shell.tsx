@@ -38,7 +38,11 @@ function Workbench() {
   const { retry } = useChatStore();
   const status = failed
     ? "Не удалось прочитать сессию."
-    : session?.targetRegistryReason && registryMessages[session.targetRegistryReason];
+    : session?.targetImport?.status === "unavailable"
+      ? "Не удалось прочитать конфигурацию SSH. Диагностика приостановлена."
+      : session?.targetImport?.status === "loading"
+        ? "Загружается конфигурация SSH."
+        : session?.targetRegistryReason && registryMessages[session.targetRegistryReason];
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState<string>();
   const [narrow, setNarrow] = useState(() => window.matchMedia(narrowViewport).matches);

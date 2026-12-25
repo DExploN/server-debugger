@@ -15,8 +15,21 @@ import {
 } from "../fixtures/codex/policy-peer";
 
 it("projects scoped wire notifications and interrupts the original active turn", async () => {
-  const desktop = createSession([], "fixture");
+  const desktop = createSession(
+    {
+      status: "ready",
+      revision: 1,
+      targets: [
+        { id: "stage", alias: "Stage" },
+        { id: "other", alias: "Other" },
+      ],
+    },
+    "fixture",
+  );
   const chat = desktop.openChat("A");
+  const other = desktop.openChat("B");
+  desktop.setServers(chat, ["stage"], desktop.snapshot().revision);
+  desktop.setServers(other, ["other"], desktop.snapshot().revision);
   const peer = fixture({ "turn/interrupt": {} });
   const sessions = createAgentSessions(desktop, async (scope) =>
     verifyDiagnostic(
@@ -24,6 +37,8 @@ it("projects scoped wire notifications and interrupts the original active turn",
         profileId: "fixture",
         scope,
         tools: {
+          actionScope: desktop.actionScope,
+          selectedAliases: desktop.selectedAliases,
           search: () => [],
           describe: () => undefined,
           invokeTool: () => Promise.resolve({ status: "ok" }),
@@ -33,6 +48,12 @@ it("projects scoped wire notifications and interrupts the original active turn",
   );
   const id = await sessions.sendMessage(chat, "fixture");
   expect(id).toBe(turn.id);
+  expect(peer.requests.find(({ method }) => method === "thread/start")).toMatchObject({
+    params: {
+      baseInstructions:
+        'Use only the diagnostic tools provided by Server Debugger.\nSelected SSH aliases: ["Stage"].',
+    },
+  });
   const params = { threadId: "thread", turnId: id, itemId: "item", delta: "text" };
   peer.emit({ method: "item/agentMessage/delta", params: { ...params, threadId: "foreign" } });
   peer.emit({ method: "item/agentMessage/delta", params: { ...params, turnId: "foreign" } });

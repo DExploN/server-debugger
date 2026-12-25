@@ -36,6 +36,7 @@ export async function privateDesktopEnv(profile: TestProfileDir): Promise<Record
 export async function launchDesktop(
   profile: TestProfileDir,
   entry = "desktop-main",
+  extraEnv: Record<string, string> = {},
 ): Promise<ElectronApplication> {
   await requireDesktopContainer();
   const electronDir = process.env.ELECTRON_OVERRIDE_DIST_PATH;
@@ -49,7 +50,7 @@ export async function launchDesktop(
     executablePath: resolve(electronDir, "electron"),
     chromiumSandbox: false,
     args: [resolve(process.env.SD_OUT ?? ".", "dist", "main", `${entry}.cjs`)],
-    env: { ...env, XDG_CACHE_HOME: cache, MESA_SHADER_CACHE_DIR: cache },
+    env: { ...env, ...extraEnv, XDG_CACHE_HOME: cache, MESA_SHADER_CACHE_DIR: cache },
   });
 }
 

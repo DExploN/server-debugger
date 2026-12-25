@@ -28,6 +28,9 @@ export function createDiagnosticCatalog({
   ] as const satisfies readonly SdkCapability[];
   const access = { revision: {}, capabilities };
   return {
+    actionScope: session.actionScope,
+    selectedAliases: (scope) =>
+      session.snapshot().targetImport ? session.selectedAliases(scope) : undefined,
     search,
     describe,
     async invokeTool(scope, call, options) {

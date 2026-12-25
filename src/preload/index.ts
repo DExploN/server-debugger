@@ -27,6 +27,7 @@ import {
   isContainerLogView,
   isServerSelection,
   isSessionIdentifier,
+  isSessionRevision,
   isSessionView,
   sessionChannels,
   sessionVersion,
@@ -326,11 +327,19 @@ const ide: Ide = {
     }
     throw new Error("Unable to open the chat");
   },
-  async setServers(chatId, serverIds) {
-    if (!isSessionIdentifier(chatId) || !isServerSelection(serverIds)) {
+  async setServers(chatId, serverIds, revision) {
+    if (
+      !isSessionIdentifier(chatId) ||
+      !isServerSelection(serverIds) ||
+      (revision !== undefined && !isSessionRevision(revision))
+    ) {
       throw new TypeError("Invalid server selection");
     }
-    await mutate(sessionChannels.setServers, { chatId, serverIds: [...serverIds] });
+    await mutate(sessionChannels.setServers, {
+      chatId,
+      serverIds: [...serverIds],
+      revision: revision ?? null,
+    });
   },
   async decideContainer(requestId, allow) {
     if (!isSessionIdentifier(requestId) || typeof allow !== "boolean") {

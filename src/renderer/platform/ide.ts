@@ -130,8 +130,8 @@ export const ide: Ide = {
     if (!isSessionIdentifier(id)) throw new Error("Invalid chat ID");
     return id;
   },
-  async setServers(chatId, serverIds) {
-    if ((await window.ide.setServers(chatId, serverIds)) !== undefined) {
+  async setServers(chatId, serverIds, revision) {
+    if ((await window.ide.setServers(chatId, serverIds, revision)) !== undefined) {
       throw new Error("Invalid server selection response");
     }
   },

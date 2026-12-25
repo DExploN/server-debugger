@@ -11,6 +11,12 @@ export interface Target {
   readonly alias: string;
 }
 
+export type TargetImport = Readonly<{ targets: readonly Target[]; revision: number }> &
+  (
+    | Readonly<{ status: "loading" | "ready" }>
+    | Readonly<{ status: "unavailable"; reason: "unreadable" | "invalid-config" | "closed" }>
+  );
+
 export interface Scope {
   readonly sessionId: string;
   readonly chatId: ChatId;
@@ -37,6 +43,11 @@ interface ContainerRequest {
 interface SessionSnapshot {
   sessionId: string;
   revision: number;
+  targetImport?: {
+    revision: number;
+    status: TargetImport["status"];
+    servers: { id: string; label: string }[];
+  };
   chats: {
     id: ChatId;
     title: string;
@@ -55,9 +66,13 @@ type Release = () => Promise<void>;
 
 export interface Session {
   openChat(title: string): ChatId;
-  setServers(id: ChatId, ids: readonly string[]): void;
+  setServers(id: ChatId, ids: readonly string[], revision?: number): void;
+  updateTargets(this: void, snapshot: TargetImport): void;
+  selectedAliases(this: void, scope: Scope): readonly string[];
+  contextScope(id: ChatId): Scope;
+  actionScope(this: void, context: Scope): Scope | undefined;
   scope(id: ChatId): Scope;
-  current(scope: Scope): boolean;
+  current(this: void, scope: Scope): boolean;
   own(scope: Scope, release: Release): () => void;
   bindContainerRoute(
     scope: Scope,
@@ -80,7 +95,7 @@ export interface Session {
   decideContainer(requestId: string, allow: boolean): void;
   cancelContainerRequests(): void;
   snapshot(): SessionSnapshot;
-  onChange(callback: Listener): () => void;
+  onChange(this: void, callback: Listener): () => void;
   invalidate(): void;
   closeChat(id: ChatId): Promise<void>;
   close(): Promise<void>;
@@ -293,6 +308,8 @@ interface Chat {
   readonly cleanup: Set<Promise<void>>;
   readonly failures: unknown[];
   scope: ScopeState;
+  context: ScopeState;
+  selectionRevision: number;
   finished: boolean;
 }
 
@@ -326,10 +343,14 @@ function notify(listeners: Set<Listener>): void {
 let nextSessionId = 0;
 
 export function createSession(
-  targets: readonly Target[],
+  targets: readonly Target[] | TargetImport,
   sessionId = `local:${++nextSessionId}`,
 ): Session {
-  const targetIds = new Set(targets.map(({ id }) => id));
+  let imported = "status" in targets ? targets : undefined;
+  let registry = new Map(
+    ("status" in targets ? targets.targets : targets).map((target) => [target.id, target]),
+  );
+  let registryRevision = 0;
   const chats = new Map<ChatId, Chat>();
   const scopes = new WeakMap<Scope, { chat: Chat; state: ScopeState }>();
   const listeners = new Set<Listener>();
@@ -347,12 +368,19 @@ export function createSession(
 
   function currentGrants(scope: Scope): Grants | undefined {
     const owner = scopes.get(scope);
-    if (owner && !owner.state.revoked) return owner.chat.grants;
+    if (
+      owner &&
+      owner.chat.scope === owner.state &&
+      !owner.state.revoked &&
+      (!imported || imported.status === "ready")
+    ) {
+      return owner.chat.grants;
+    }
   }
 
   const requests = createContainerRequests(sessionId, currentGrants, changed);
 
-  function newScope(chatId: ChatId, generation: number): ScopeState {
+  function newScope(chatId: ChatId, generation: number, context?: ScopeState): ScopeState {
     const state: ScopeState = {
       scope: Object.freeze({
         sessionId,
@@ -371,8 +399,8 @@ export function createSession(
       }),
       revoked: false,
       listeners: new Set(),
-      resources: new Set(),
-      registered: new WeakSet(),
+      resources: context?.resources ?? new Set(),
+      registered: context?.registered ?? new WeakSet(),
     };
     return state;
   }
@@ -395,14 +423,45 @@ export function createSession(
     pending.add(cleanup);
   }
 
-  function revoke(chat: Chat, serverIds: ReadonlySet<string>): ScopeState {
-    const state = chat.scope;
-    state.revoked = true;
+  function revokeSelection(chat: Chat, serverIds: ReadonlySet<string>): ScopeState[] {
+    const { scope, context } = chat;
+    scope.revoked = context.revoked = true;
     chat.grants.serverIds = serverIds;
     requests.revoke(chat.grants);
-    for (const release of state.resources) releaseResource(chat, release);
-    state.resources.clear();
+    for (const release of scope.resources) releaseResource(chat, release);
+    scope.resources.clear();
+    return scope === context ? [scope] : [scope, context];
+  }
+
+  function registerScope(chat: Chat, state: ScopeState) {
+    scopes.set(state.scope, { chat, state });
     return state;
+  }
+
+  // Retire action authority while the selection still owns its open resources.
+  function replaceActionScope(id: ChatId, chat: Chat) {
+    const old = chat.scope;
+    old.revoked = true;
+    requests.revoke(chat.grants);
+    chat.scope = registerScope(chat, newScope(id, old.scope.generation + 1, chat.context));
+    return old;
+  }
+
+  function replaceSelection(id: ChatId, chat: Chat, serverIds: ReadonlySet<string>) {
+    const revoked = revokeSelection(chat, serverIds);
+    const context = registerScope(chat, newScope(id, chat.scope.scope.generation + 1));
+    chat.context = context;
+    chat.scope = imported
+      ? registerScope(chat, newScope(id, context.scope.generation, context))
+      : context;
+    return revoked;
+  }
+
+  function actionScope(context: Scope): Scope | undefined {
+    const owner = scopes.get(context);
+    if (owner && owner.chat.context === owner.state && currentGrants(owner.chat.scope.scope)) {
+      return owner.chat.scope.scope;
+    }
   }
 
   function notifyRevoked(state: ScopeState): void {
@@ -412,7 +471,7 @@ export function createSession(
 
   function beginClose(id: ChatId, chat: Chat) {
     chats.delete(id);
-    const state = revoke(chat, new Set());
+    const states = revokeSelection(chat, new Set());
     const closing = Promise.resolve().then(async () => {
       while (chat.cleanup.size) await Promise.all(chat.cleanup);
       chat.finished = true;
@@ -421,7 +480,7 @@ export function createSession(
       if (failures.length) throw new AggregateError(failures, "Chat cleanup failed");
     });
     closingChats.set(id, closing);
-    return { state, closing };
+    return { states, closing };
   }
 
   return {
@@ -433,33 +492,80 @@ export function createSession(
         title,
         grants: { serverIds: new Set(), containerDecisions: new Map() },
         scope: state,
+        context: state,
+        selectionRevision: revision + 1,
         cleanup: new Set(),
         failures: [],
         finished: false,
       };
-      scopes.set(state.scope, { chat, state });
+      registerScope(chat, state);
+      if (imported) chat.scope = registerScope(chat, newScope(id, 0, state));
       chats.set(id, chat);
       changed();
       return id;
     },
-    setServers(id, ids) {
+    setServers(id, ids, seen) {
       const chat = chats.get(id);
       if (!chat) throw new Error("Unknown chat");
-      const serverIds = new Set(ids);
-      if ([...serverIds].some((serverId) => !targetIds.has(serverId))) {
-        throw new Error("Unknown target");
+      if (
+        imported &&
+        (seen === undefined ||
+          !Number.isSafeInteger(seen) ||
+          seen < Math.max(registryRevision, chat.selectionRevision) ||
+          seen > revision)
+      ) {
+        throw new Error("Server selection is stale");
       }
       const previous = chat.grants.serverIds;
+      const serverIds = new Set(ids);
+      if (
+        [...serverIds].some(
+          (id) =>
+            !registry.has(id) || (imported && imported.status !== "ready" && !previous.has(id)),
+        )
+      ) {
+        throw new Error("Unknown or unavailable target");
+      }
       if (serverIds.size === previous.size && [...serverIds].every((id) => previous.has(id))) {
         return;
       }
 
-      const revoked = revoke(chat, serverIds);
-      const state = newScope(id, revoked.scope.generation + 1);
-      chat.scope = state;
-      scopes.set(state.scope, { chat, state });
+      chat.selectionRevision = revision + 1;
+      const revoked = replaceSelection(id, chat, serverIds);
       changed();
-      notifyRevoked(revoked);
+      for (const state of revoked) notifyRevoked(state);
+    },
+    updateTargets(snapshot) {
+      if (closingSession || !imported || snapshot.revision <= imported.revision) return;
+      const availabilityChanged = (imported.status === "ready") !== (snapshot.status === "ready");
+      imported = snapshot;
+      if (snapshot.status === "ready") {
+        registry = new Map(snapshot.targets.map((target) => [target.id, target]));
+      }
+      registryRevision = revision + 1;
+      const revoked: ScopeState[] = [];
+      for (const [id, chat] of chats) {
+        const previous = chat.grants.serverIds;
+        const selected = new Set([...previous].filter((serverId) => registry.has(serverId)));
+        if (selected.size !== previous.size) {
+          revoked.push(...replaceSelection(id, chat, selected));
+        } else if (availabilityChanged) {
+          revoked.push(replaceActionScope(id, chat));
+        }
+      }
+      changed();
+      for (const state of revoked) notifyRevoked(state);
+    },
+    selectedAliases(scope) {
+      const action = actionScope(scope) ?? scope;
+      const selected = currentGrants(action)?.serverIds;
+      return [...registry.values()].filter(({ id }) => selected?.has(id)).map(({ alias }) => alias);
+    },
+    actionScope,
+    contextScope(id) {
+      const chat = chats.get(id);
+      if (!chat) throw new Error("Unknown chat");
+      return chat.context.scope;
     },
     scope(id) {
       const chat = chats.get(id);
@@ -488,6 +594,13 @@ export function createSession(
       return {
         sessionId,
         revision,
+        ...(imported && {
+          targetImport: {
+            revision: imported.revision,
+            status: imported.status,
+            servers: [...registry.values()].map(({ id, alias }) => ({ id, label: alias })),
+          },
+        }),
         chats: Array.from(chats, ([id, chat]) => ({
           id,
           title: chat.title,
@@ -504,16 +617,16 @@ export function createSession(
     closeChat(id) {
       const chat = chats.get(id);
       if (!chat) return closingChats.get(id) ?? Promise.resolve();
-      const { state, closing } = beginClose(id, chat);
+      const { states, closing } = beginClose(id, chat);
       changed();
-      notifyRevoked(state);
+      for (const state of states) notifyRevoked(state);
       return closing;
     },
     close() {
       if (closingSession) return closingSession;
       const closed = Promise.withResolvers<void>();
       closingSession = closed.promise;
-      const revoked = Array.from(chats, ([id, chat]) => beginClose(id, chat).state);
+      const revoked = Array.from(chats, ([id, chat]) => beginClose(id, chat).states).flat();
       closed.resolve(
         Promise.allSettled(closingChats.values()).then(async (results) => {
           while (lateCleanup.size) await Promise.all(lateCleanup);

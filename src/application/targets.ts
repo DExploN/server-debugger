@@ -9,11 +9,7 @@ export type ResolveResource<T extends Target> = (
 
 const targetName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
-export type TargetImport = Readonly<{ targets: readonly Target[]; revision: number }> &
-  (
-    | Readonly<{ status: "loading" | "ready" }>
-    | Readonly<{ status: "unavailable"; reason: "unreadable" | "invalid-config" | "closed" }>
-  );
+export type { TargetImport } from "./session";
 
 export function importedTargets(aliases: Iterable<string>): readonly Target[] {
   const targets = new Map<string, Target>();

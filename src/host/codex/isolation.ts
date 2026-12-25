@@ -384,6 +384,7 @@ export async function openAgent(
     if (account.type !== "chatgpt" || !plans.includes(String(account.planType))) {
       throw new CodexError("AUTH_REQUIRED");
     }
+    const aliases = diagnostic?.tools.selectedAliases?.(diagnostic.scope);
     const result = await rpc(
       {
         method: "thread/start",
@@ -396,7 +397,8 @@ export async function openAgent(
           isolatedDynamicTools: true,
           baseInstructions: development
             ? developmentInstructions
-            : "Use only the diagnostic tools provided by Server Debugger.",
+            : "Use only the diagnostic tools provided by Server Debugger." +
+              (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
           developerInstructions: "",
           environments: [],
           dynamicTools: development ? developmentTools() : diagnosticTools(),
@@ -495,6 +497,10 @@ export async function openAgent(
           typeof text !== "string"
         )
           throw new CodexError("DENIED");
+        const scope = binding?.tools.actionScope
+          ? binding.tools.actionScope(binding.scope)
+          : binding?.scope;
+        if (binding && !scope) throw new CodexError("DENIED");
         starting = true;
         try {
           await checkPolicy(development ? authorized : undefined);
@@ -504,7 +510,7 @@ export async function openAgent(
               confirmation: Promise.withResolvers(),
               completed: false,
               earlyCompletions: new Set(),
-              current: development ? authorized : () => true,
+              current: development ? authorized : () => !scope?.signal.revoked,
             };
           }
           const reply = await rpc(

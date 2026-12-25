@@ -103,6 +103,12 @@ export interface ChatAction {
   readonly containerLog?: true;
 }
 
+interface TargetImportView {
+  readonly revision: number;
+  readonly status: "loading" | "ready" | "unavailable";
+  readonly servers: readonly ServerView[];
+}
+
 interface DiagnosticsView {
   readonly servers: readonly ServerView[];
   readonly actions: readonly ChatAction[];
@@ -113,6 +119,7 @@ export interface SessionView {
   readonly revision: number;
   readonly chats: readonly ChatView[];
   readonly diagnostics?: DiagnosticsView;
+  readonly targetImport?: TargetImportView;
   readonly targetRegistryReason?: TargetRegistryReason;
 }
 
@@ -127,7 +134,7 @@ export interface Ide
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   openChat(title: string): Promise<string>;
-  setServers(chatId: string, serverIds: readonly string[]): Promise<void>;
+  setServers(chatId: string, serverIds: readonly string[], revision?: number): Promise<void>;
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
   readContainerLog(chatId: string, seq: number): Promise<ContainerLogView>;
@@ -135,6 +142,10 @@ export interface Ide
 
 export function isSessionIdentifier(value: unknown): value is string {
   return typeof value === "string" && value.length <= 256 && value.trim().length > 0;
+}
+
+export function isSessionRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 export function isServerSelection(value: unknown): value is readonly string[] {
@@ -174,17 +185,27 @@ function isChat(value: unknown): value is ChatView {
   );
 }
 
+function isServer(value: unknown): value is ServerView {
+  return (
+    hasFields(value, "id", "label") &&
+    isSessionIdentifier(value.id) &&
+    isSessionIdentifier(value.label)
+  );
+}
+
+function isTargetImport(value: unknown): value is TargetImportView {
+  return (
+    hasFields(value, "revision", "status", "servers") &&
+    isSessionRevision(value.revision) &&
+    (value.status === "loading" || value.status === "ready" || value.status === "unavailable") &&
+    isArrayOf(value.servers, isServer, 256)
+  );
+}
+
 function isDiagnostics(value: unknown): value is DiagnosticsView {
   return (
     hasFields(value, "servers", "actions") &&
-    isArrayOf(
-      value.servers,
-      (server): server is ServerView =>
-        hasFields(server, "id", "label") &&
-        isSessionIdentifier(server.id) &&
-        isSessionIdentifier(server.label),
-      256,
-    ) &&
+    isArrayOf(value.servers, isServer, 256) &&
     isArrayOf(
       value.actions,
       (action): action is ChatAction =>
@@ -229,18 +250,26 @@ function isDiagnostics(value: unknown): value is DiagnosticsView {
 }
 
 export function isSessionView(value: unknown): value is SessionView {
+  if (value === null || typeof value !== "object") return false;
+  const keys = ["diagnostics", "targetRegistryReason", "targetImport"] as const;
   return (
-    (hasFields(value, "sessionId", "revision", "chats") ||
-      (hasFields(value, "sessionId", "revision", "chats", "diagnostics") &&
-        isDiagnostics(value.diagnostics)) ||
-      (hasFields(value, "sessionId", "revision", "chats", "targetRegistryReason") &&
+    hasFields(
+      value,
+      "sessionId",
+      "revision",
+      "chats",
+      ...keys.filter((key) => Object.hasOwn(value, key)),
+    ) &&
+    (!Object.hasOwn(value, "diagnostics") || isDiagnostics(value.diagnostics)) &&
+    (!Object.hasOwn(value, "targetImport") || isTargetImport(value.targetImport)) &&
+    (!Object.hasOwn(value, "targetRegistryReason") ||
+      (!Object.hasOwn(value, "diagnostics") &&
+        !Object.hasOwn(value, "targetImport") &&
         (value.targetRegistryReason === "missing-profile-files" ||
           value.targetRegistryReason === "invalid-profile" ||
           value.targetRegistryReason === "empty-list"))) &&
     isSessionIdentifier(value.sessionId) &&
-    typeof value.revision === "number" &&
-    Number.isSafeInteger(value.revision) &&
-    value.revision >= 0 &&
+    isSessionRevision(value.revision) &&
     isArrayOf(value.chats, isChat)
   );
 }

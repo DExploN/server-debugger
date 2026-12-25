@@ -1,6 +1,9 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, test, vi } from "vitest";
+import { createApproval } from "../../src/application/approval";
 import { createSession } from "../../src/application/session";
+import type { ApprovalPrompt } from "../../src/contracts/approval";
+import type { Plan } from "../../src/domain/action";
 import { isSessionView } from "../../src/contracts/session";
 import { pendingRequest, prod, stage, submitInvalidCommand, targets } from "../fixtures/session";
 
@@ -287,4 +290,128 @@ test("a container request expires without retaining a decision", async () => {
     await session.close();
     vi.useRealTimers();
   }
+});
+
+test("import revisions revoke affected chats and reject a stale selection after alias return", async () => {
+  const session = createSession({ status: "loading", revision: 0, targets: [] });
+  const first = session.openChat("A");
+  const second = session.openChat("B");
+  const independent = session.openChat("C");
+  const select = (chat: string, ...ids: string[]) =>
+    session.setServers(chat, ids, session.snapshot().revision);
+  const view = () => session.snapshot().chats.map(({ serverIds }) => serverIds);
+
+  expect(view()).toEqual([[], [], []]);
+  expect(() => select(first, stage.id)).toThrow();
+  session.updateTargets({ status: "ready", revision: 1, targets });
+  select(first, stage.id);
+  select(second, stage.id);
+  select(independent, prod.id);
+  const firstScope = session.scope(first);
+  const secondScope = session.scope(second);
+  const independentScope = session.scope(independent);
+  expect(session.selectedAliases(firstScope)).toEqual([stage.alias]);
+
+  const close = vi.fn(async () => {});
+  session.own(secondScope, close);
+  session.updateTargets({ status: "ready", revision: 2, targets });
+  expect(session.scope(first)).toBe(firstScope);
+  expect(session.scope(second)).toBe(secondScope);
+  select(first);
+  expect(view()).toEqual([[], [stage.id], [prod.id]]);
+  expect(session.current(secondScope)).toBe(true);
+
+  const seen = session.snapshot().revision;
+  const pending = session.requestContainer(secondScope, stage.id, "nginx");
+  const request = await pendingRequest(session, second, stage.id, "nginx");
+  select(first, stage.id);
+  session.updateTargets({
+    status: "ready",
+    revision: 3,
+    targets: [prod, { id: "renamed", alias: "renamed" }],
+  });
+  expect(view()).toEqual([[], [], [prod.id]]);
+  expect(session.current(secondScope)).toBe(false);
+  expect(session.current(independentScope)).toBe(true);
+  expect(await pending).toBe(false);
+  expect(close).toHaveBeenCalledOnce();
+  expect(() => session.decideContainer(request, true)).toThrow();
+  session.updateTargets({ status: "ready", revision: 4, targets });
+  session.updateTargets({ status: "ready", revision: 3, targets: [] });
+  expect(() => session.setServers(second, [stage.id], seen)).toThrow();
+  expect(() => session.setServers(second, [stage.id])).toThrow();
+  expect(view()).toEqual([[], [], [prod.id]]);
+  select(second, stage.id);
+  expect(view()).toEqual([[], [stage.id], [prod.id]]);
+  await session.close();
+});
+
+test("import failure preserves checked aliases and suppresses approvals until a fresh attempt", async () => {
+  const session = createSession({ status: "ready", revision: 1, targets });
+  const a = session.openChat("A");
+  const b = session.openChat("B");
+  session.setServers(a, [stage.id], session.snapshot().revision);
+  session.setServers(b, [prod.id], session.snapshot().revision);
+  const old = session.scope(a);
+  const context = session.contextScope(a);
+  const close = vi.fn(async () => {});
+  session.own(old, close);
+  expect(session.actionScope(context)).toBe(old);
+  const plan: Plan = {
+    scope: old,
+    callId: "fixture",
+    utilityVersion: "1",
+    effect: "unknown",
+    delivery: "private",
+    action: {
+      kind: "ssh",
+      targetIds: [stage.id],
+      resources: [],
+      command: { kind: "text", text: "fixture" },
+    },
+  };
+  const published = Promise.withResolvers<ApprovalPrompt>();
+  const dismiss = vi.fn();
+  let verdict: "auto" | "confirm" = "auto";
+  const approval = createApproval({
+    current: session.current,
+    binding: () => ({ documentId: 1, routeRevision: 1 }),
+    evaluate: () => verdict,
+    revise: () => undefined,
+    publish: published.resolve,
+    dismiss,
+    onChange: session.onChange,
+    maxPending: 1,
+    timeoutMs: 1000,
+  });
+  const issued = await approval.propose(plan);
+  if (issued.kind !== "approved") throw new Error("Missing ticket");
+  verdict = "confirm";
+  const pending = approval.propose(plan);
+  const prompt = await published.promise;
+  session.updateTargets({ status: "unavailable", revision: 2, reason: "unreadable", targets });
+  const paused = session.snapshot();
+  expect(isSessionView(paused)).toBe(true);
+  expect(paused.chats.map(({ serverIds }) => serverIds)).toEqual([[stage.id], [prod.id]]);
+  expect(await pending).toEqual({ kind: "deny" });
+  expect(dismiss).toHaveBeenCalledWith(prompt.id);
+  expect(() => session.setServers(a, [stage.id, prod.id], paused.revision)).toThrow();
+  const suspendedScope = session.scope(a);
+  expect(session.actionScope(context)).toBeUndefined();
+  expect(context.signal.revoked).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+  expect(await approval.propose({ ...plan, scope: suspendedScope })).toEqual({ kind: "deny" });
+  session.setServers(b, [], paused.revision);
+  session.updateTargets({ status: "ready", revision: 3, targets });
+  expect(session.current(suspendedScope)).toBe(false);
+  expect(session.contextScope(a)).toBe(context);
+  expect(session.actionScope(context)).toBe(session.scope(a));
+  expect(session.actionScope(context)).not.toBe(old);
+  expect(close).not.toHaveBeenCalled();
+  expect(session.selectedAliases(session.scope(a))).toEqual([stage.alias]);
+  expect(session.selectedAliases(session.scope(b))).toEqual([]);
+  expect(approval.consume(issued.ticket, issued.plan)).toBe(false);
+  expect(dismiss).toHaveBeenCalledOnce();
+  await session.close();
+  expect(close).toHaveBeenCalledOnce();
 });

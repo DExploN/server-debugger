@@ -108,13 +108,15 @@ test("chat commands require the current binding and validate their IPC arguments
     },
     {
       port: "setServers",
-      valid: { chatId: "chat-id", serverIds: ["stage"] },
+      valid: { chatId: "chat-id", serverIds: ["stage"], revision: 5 },
       invalid: [
-        { chatId: "chat-id", serverIds: "stage" },
-        { chatId: "chat-id", serverIds: [42] },
-        { chatId: "", serverIds: ["stage"] },
+        { chatId: "chat-id", serverIds: "stage", revision: 5 },
+        { chatId: "chat-id", serverIds: [42], revision: 5 },
+        { chatId: "", serverIds: ["stage"], revision: 5 },
+        { chatId: "chat-id", serverIds: ["stage"], revision: -1 },
+        { chatId: "chat-id", serverIds: ["stage"] },
       ],
-      arguments: ["chat-id", ["stage"]],
+      arguments: ["chat-id", ["stage"], 5],
     },
     {
       port: "decideContainer",

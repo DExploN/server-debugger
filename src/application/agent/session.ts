@@ -133,7 +133,7 @@ export function createAgentSessions(
         chats.delete(id);
         continue;
       }
-      const { generation } = desktop.scope(id);
+      const { generation } = desktop.contextScope(id);
       if (chat.generation === generation) continue;
       chat.generation = generation;
       if (!chat.thread) continue;
@@ -258,14 +258,15 @@ export function createAgentSessions(
     const { chatId } = scope;
     if (
       !authorized() ||
-      scope.signal.revoked ||
+      !desktop.current(scope) ||
       !canSend(chatId) ||
       typeof text !== "string" ||
       text.length > maxMessageLength ||
       !text.trim()
     )
       throw new Error("Message denied");
-    const chat = get(scope);
+    const context = desktop.contextScope(chatId);
+    const chat = get(context);
     if (
       chat.busy ||
       (chat.thread && chat.availability !== "connected") ||
@@ -275,11 +276,13 @@ export function createAgentSessions(
     chat.busy = true;
     try {
       chat.buffered = { events: [], textLength: 0 };
-      const link = chat.link ?? (await connect(chat, scope, authorized));
-      const live = () => canSend(chatId) && !scope.signal.revoked && chat.link === link;
-      if (!authorized() || !live()) throw new Error("Chat unavailable");
-      const turn = await link.port.startTurn(text, () => authorized() && live());
-      if (!live() || !chat.buffered || chat.turns.has(turn.id)) throw new Error("Turn unavailable");
+      const permitted = () => authorized() && desktop.current(scope) && canSend(chatId);
+      const link = chat.link ?? (await connect(chat, context, permitted));
+      const connected = () => !context.signal.revoked && chat.link === link;
+      if (!permitted() || !connected()) throw new Error("Chat unavailable");
+      const turn = await link.port.startTurn(text, () => permitted() && connected());
+      if (!connected() || !chat.buffered || chat.turns.has(turn.id))
+        throw new Error("Turn unavailable");
       chat.partial ||= turn.partial === true;
       // Early messages must reconcile before applying a terminal RPC result.
       mergeTurn(chat, { ...turn, status: "inProgress" });
@@ -325,15 +328,23 @@ export function createAgentSessions(
     },
     async resume(chatId: ChatId, authorized = () => true) {
       const scope = desktop.scope(chatId);
-      if (!authorized()) throw new Error("Chat unavailable");
-      const chat = get(scope);
+      if (!authorized() || !desktop.current(scope) || !canSend(chatId)) {
+        throw new Error("Chat unavailable");
+      }
+      const context = desktop.contextScope(chatId);
+      const chat = get(context);
       if (chat.busy) throw new Error("Chat busy");
       if (!chat.link && chat.thread && !chat.thread.ephemeral) {
         chat.busy = true;
         chat.buffered = { events: [], textLength: 0 };
         let link: Link | undefined;
         try {
-          link = await connect(chat, scope, authorized, chat.thread.id);
+          link = await connect(
+            chat,
+            context,
+            () => authorized() && desktop.current(scope),
+            chat.thread.id,
+          );
           const current = () => authorized() && !scope.signal.revoked && chat.link === link;
           const saved = await link.port.restore?.(current);
           if (!saved || !current() || !chat.buffered) throw new Error("History unavailable");

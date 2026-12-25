@@ -2,6 +2,7 @@ import { operatorTurn } from "./operator-session";
 import { desktopStudio } from "./desktop-studio";
 import { desktopApproval } from "./desktop-approval";
 import { createAgentSessions } from "../../src/application/agent/session";
+import { observeSshAliases } from "../../src/host/ssh/import";
 import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { createSession } from "../../src/application/session";
@@ -15,7 +16,15 @@ import { openWindow, prepareDesktop } from "../../src/main/window";
 import { targets } from "./session";
 
 const changes = new EventEmitter();
-const session = createSession(targets, "local");
+const importing = process.env.SD_DESKTOP_TEST_IMPORT === "1";
+const session = createSession(
+  importing ? { status: "loading", revision: 0, targets: [] } : targets,
+  "local",
+);
+const aliases = importing
+  ? observeSshAliases(app.getPath("home"), session.updateTargets)
+  : undefined;
+const diagnosticAliases = new Map<string, readonly string[]>();
 const firstRead = Promise.withResolvers<void>();
 const entered = Promise.withResolvers<void>();
 let holdNext = false;
@@ -59,6 +68,12 @@ function snapshot(): SessionView {
 }
 
 const controls = {
+  async refreshTargets() {
+    await aliases?.refresh();
+  },
+  diagnosticAliases(chatId: string) {
+    return diagnosticAliases.get(chatId);
+  },
   setClock(ms: number) {
     clock = () => ms;
   },
@@ -143,6 +158,7 @@ app
     agent = createAgentSessions(
       session,
       (scope) => {
+        if (importing) diagnosticAliases.set(scope.chatId, session.selectedAliases(scope));
         const closed = Promise.withResolvers<void>();
         return Promise.resolve({
           threadId: `thread-${scope.chatId}`,
@@ -205,6 +221,8 @@ app
         };
       },
     });
+    const stopImport = () => aliases?.close();
+    void closing.then(stopImport, stopImport);
     await win.loadURL("app://ide/index.html");
   })
   .catch((error: unknown) => {

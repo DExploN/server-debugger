@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
 import { prod, stage } from "../fixtures/session";
-import { privateDesktopEnv, test } from "./desktop-fixture";
+import { launchDesktop, privateDesktopEnv, test } from "./desktop-fixture";
 
 test("preserves access requests in one document and revokes them on reload", async ({
   desktop,
@@ -136,6 +136,110 @@ test("preserves access requests in one document and revokes them on reload", asy
 
   await page.evaluate((chatId) => window.ide.closeChat(chatId), id);
   expect((await page.evaluate(() => window.ide.snapshot())).chats).toEqual([]);
+});
+
+test("imported SSH aliases survive a read error and lose selection when removed", async ({
+  profile,
+}) => {
+  const ssh = join(dirname(profile), "home", ".ssh");
+  await mkdir(ssh, { recursive: true });
+  const config = join(ssh, "config");
+  const included = join(ssh, "targets");
+  const declarations =
+    "Host Stage\n  HostName first.test\nHost Prod\n  HostName independent.test\n";
+  await writeFile(config, "Include targets\n");
+  await writeFile(included, declarations);
+  const desktop = await launchDesktop(profile, "desktop-main", { SD_DESKTOP_TEST_IMPORT: "1" });
+  try {
+    const page = await desktop.firstWindow();
+    const read = () => page.evaluate(() => window.ide.snapshot());
+    const refresh = () => desktop.evaluate(() => desktopTest.refreshTargets());
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await expect.poll(async () => (await read()).targetImport?.status).toBe("ready");
+    const id = await page.evaluate(() => window.ide.openChat("Imported"));
+    const draft = page.getByRole("textbox", { name: "Сообщение" });
+    await draft.fill("Синтетическая диагностика");
+    await button("Серверы").click();
+    const stage = page.getByRole("checkbox", { name: "Stage", exact: true });
+    await expect(stage).not.toBeChecked();
+    await stage.check();
+    await button("Применить").click();
+    await button("Отправить").click();
+    await expect
+      .poll(() => desktop.evaluate((_, chat) => desktopTest.diagnosticAliases(chat), id))
+      .toEqual(["Stage"]);
+    await expect(draft).toHaveValue("");
+    await draft.fill("Сохранить черновик");
+
+    const old = await read();
+    await writeFile(included, declarations.replace("first.test", "second.test"));
+    await refresh();
+    const moved = await read();
+    expect(moved.targetImport?.revision).toBeGreaterThan(old.targetImport?.revision ?? 0);
+    expect(moved.chats[0]?.serverIds).toEqual(["stage"]);
+    expect(moved.chats[0]?.agent?.availability).toBe("connected");
+
+    const access = page.getByRole("region", { name: "Разрешить доступ к контейнеру?" });
+    const pending = desktop.evaluate(
+      (_, chat) => desktopTest.requestContainer(chat, "stage", "nginx"),
+      id,
+    );
+    await expect(access).toBeVisible();
+    const request = (await read()).chats[0]?.containerRequests[0]?.requestId ?? "";
+    const agent = moved.chats[0]?.agent;
+    expect(agent?.turns).toHaveLength(1);
+    await writeFile(included, 'Host "broken\n');
+    await refresh();
+    await expect(access).toHaveCount(0);
+    expect(await pending).toBe(false);
+    await expect(button("Отправить")).toBeDisabled();
+    expect((await read()).chats[0]?.agent).toEqual(agent);
+    await expect(
+      page.evaluate((id) => window.ide.decideContainer(id, true), request),
+    ).rejects.toThrow();
+    await writeFile(included, declarations);
+    await refresh();
+    expect((await read()).chats[0]).toMatchObject({ serverIds: ["stage"], agent });
+    await expect(button("Отправить")).toBeEnabled();
+
+    await writeFile(included, 'Host "broken\n');
+    await refresh();
+    await expect(button("Отправить")).toBeDisabled();
+    await button("Серверы").click();
+    await expect(stage).toBeChecked();
+    await expect(page.getByRole("checkbox", { name: "Prod", exact: true })).toBeDisabled();
+    await stage.uncheck();
+    await button("Применить").click();
+    await expect.poll(async () => (await read()).chats[0]?.serverIds).toEqual([]);
+
+    await writeFile(included, declarations);
+    await refresh();
+    await button("Серверы").click();
+    await stage.check();
+    await button("Применить").click();
+    const beforeRemoval = await read();
+    expect(beforeRemoval.chats[0]?.serverIds).toEqual(["stage"]);
+    await rm(config);
+    await refresh();
+    const removed = await read();
+    expect(removed.targetImport).toMatchObject({ status: "ready", servers: [] });
+    expect(removed.chats[0]?.serverIds).toEqual([]);
+    await button("Серверы").click();
+    await expect(page.getByRole("checkbox")).toHaveCount(0);
+    await writeFile(config, "Include targets\n");
+    await refresh();
+    await expect(page.getByText("Список изменился. Откройте выбор серверов заново.")).toBeVisible();
+    await expect(
+      page.evaluate(({ chatId, revision }) => window.ide.setServers(chatId, ["stage"], revision), {
+        chatId: id,
+        revision: beforeRemoval.revision,
+      }),
+    ).rejects.toThrow();
+    expect((await read()).chats[0]?.serverIds).toEqual([]);
+    await expect(draft).toHaveValue("Сохранить черновик");
+  } finally {
+    await desktop.close();
+  }
 });
 
 test("start:isolated sends a private cache location to Electron before startup", async ({
