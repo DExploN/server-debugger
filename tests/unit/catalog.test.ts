@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
 import hostnameManifest from "../../plugins/hostname/plugin.json";
+import listManifest from "../../plugins/ls/plugin.json";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
@@ -468,9 +469,13 @@ test("cat maps model input to a pinned SSH read", async ({ profile }) => {
   await checkFilePlan(profile, catManifest, { start_line: 2, end_line: 5 });
 });
 
+test("ls maps model input to a pinned SSH read", async ({ profile }) => {
+  await checkFilePlan(profile, listManifest, { mask: "*.conf" });
+});
+
 async function checkFilePlan(
   profile: string,
-  manifest: typeof catManifest,
+  manifest: typeof catManifest | typeof listManifest,
   parameters: Record<string, string | number>,
 ) {
   const { a, session, catalog } = await openCatalogFixture(profile);

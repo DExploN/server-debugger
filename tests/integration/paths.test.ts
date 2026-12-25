@@ -17,7 +17,8 @@ const log = "/var/log/nginx/access.log";
 const protectedLog = "/var/log/nginx/root-only.log";
 const pageFile = "/home/tester/work/pages/line ; sample";
 const binaryFile = "/home/tester/work/pages/binary";
-const pageResources = [pageFile, binaryFile];
+const listing = "/home/tester/work/listing";
+const pageResources = [pageFile, binaryFile, listing];
 const blocked = [
   "/var/log/nginx/final-link.log",
   "/var/log/nginx/via-link/access.log",
@@ -110,6 +111,12 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const tool = catalog.describe(scope, registered.tool.id);
   const template = tool?.templates[0];
   assert.ok(tool && template);
+  const ls = catalog.register(
+    JSON.parse(await readFile(new URL("../../plugins/ls/plugin.json", import.meta.url), "utf8")),
+  );
+  assert.equal(ls.code, "OK");
+  const listTool = catalog.describe(scope, "ls");
+  assert.ok(listTool?.templates[0]);
 
   const grants = await openTemplateGrants(join(directory, "grants.json"));
   const review = grants.review({
@@ -120,6 +127,15 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     description: tool.description,
     effect: "read",
   });
+  const listReview = grants.review({
+    utilityId: listTool.id,
+    executable: listTool.templates[0].executable,
+    args: listTool.templates[0].args,
+    input: listTool.input,
+    description: listTool.description,
+    effect: "read",
+  });
+  listReview.allowTemplate(listReview.key);
   const targetIds = new Set<string>(targets.map(({ id }) => id));
   const facts = (): Facts => ({
     targetIds,
@@ -159,6 +175,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     maxValueBytes: 4096,
     describe: ({ action }) => ({ chat: "File reads", target: action.targetIds[0] ?? "" }),
   });
+  let excludeChild = false;
   const ssh = createSshCommands({
     system,
     sshPath,
@@ -172,7 +189,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
         targetId: id,
         namespace: { kind: "host", id },
         root: "/home/tester/work",
-        exclusions: [],
+        exclusions: excludeChild ? [`${listing}/.hidden`] : [],
       };
     },
     classifyOutput({ action }, stream) {
@@ -379,9 +396,52 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       Buffer.from("\0ÿ".repeat(65536), "latin1"),
     );
 
+    const listArgs = { path: listing, mask: "a*" };
+    const listFirst = await requestPage(listTool, listArgs);
+    assert.ok(listFirst.status === "ok" && listFirst.page?.continuation);
+    const listCursor = listFirst.page.continuation;
+    const listLast = await requestPage(listTool, { ...listArgs, continuation: listCursor });
+    assert.ok(listLast.status === "ok" && listLast.page?.end);
+    const names = [listFirst, listLast].flatMap((page) => {
+      const entries = JSON.parse(page.output?.stdout?.value ?? "[]") as { name: string }[];
+      return entries.map(({ name }) => name);
+    });
+    assert.deepEqual(
+      names,
+      Array.from({ length: 501 }, (_, i) => "a" + String(i).padStart(3, "0")),
+    );
+    for (const [mask, expected] of [
+      [".*", [{ name: ".hidden", type: "file" }]],
+      ["link", [{ name: "link", type: "symlink", link: "nested" }]],
+      ["name*", [{ name: "name\nwith-break", type: "file" }]],
+      ["missing*", []],
+    ] as const) {
+      const listed = await requestPage(listTool, { path: listing, mask });
+      assert.ok(listed.status === "ok" && listed.page?.end);
+      const rows = JSON.parse(listed.output?.stdout?.value ?? "[]") as Record<string, unknown>[];
+      assert.deepEqual(
+        rows.map(({ name, type, link }) => ({
+          name,
+          type,
+          ...(typeof link === "string" && { link }),
+        })),
+        expected,
+      );
+    }
+    assert.deepEqual(
+      await requestPage(listTool, { ...listArgs, mask: "b*", continuation: listCursor }),
+      { status: "denied", code: "SOURCE_CHANGED" },
+    );
+    excludeChild = true;
+    assert.deepEqual(await requestPage(listTool, { path: listing }), {
+      status: "denied",
+      code: "PREPARE_FAILED",
+    });
+    excludeChild = false;
     await runFixture("change-pages");
     for (const reply of [
       await requestPage(tool, { ...range, continuation }),
+      await requestPage(listTool, { ...listArgs, continuation: listCursor }),
     ]) {
       assert.equal(reply.status, "error");
       assert.ok("reason" in reply && reply.reason === "SOURCE_CHANGED");
