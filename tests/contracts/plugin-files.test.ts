@@ -13,15 +13,16 @@ import { sdkFixture } from "../fixtures/sdk";
 import { prod } from "../fixtures/session";
 import { versionDirectory } from "../fixtures/plugins/versions";
 
-test("reload keeps template grants and discards unanswered decisions on update or removal", async () => {
+test("reload requires a fresh edition grant and discards unanswered decisions on update or removal", async () => {
   const f = await sdkFixture();
   const id = "hostname.fixture";
   const files = await versionDirectory(id);
   await files.write("plugin.json", JSON.stringify({ ...hostname, id }));
+  const report = vi.fn();
   const watch = watchPlugins({
     projectRoot: files.root,
     catalog: f.catalog,
-    report: vi.fn(),
+    report,
     intervalMs: 60_000,
   });
   const current = () => f.catalog.describe(f.scope, id);
@@ -40,6 +41,9 @@ test("reload keeps template grants and discards unanswered decisions on update o
     evaluate: (plan) => evaluate(plan, facts()),
     revise: () => undefined,
     publish,
+    allowTemplate(template) {
+      grants.add(templateKey(template));
+    },
     maxPending: 3,
     timeoutMs: 2000,
   });
@@ -88,8 +92,15 @@ test("reload keeps template grants and discards unanswered decisions on update o
     expect(() => approval.decide(old.id, { kind: "allow" })).toThrow("no longer active");
     await expect(pending).resolves.toMatchObject({ status: "denied" });
     expect(start).not.toHaveBeenCalled();
-    await expect(invoke(f.scope, call("same-template"))).resolves.toMatchObject({ status: "ok" });
-    expect(publish).toHaveBeenCalledOnce();
+    shown = Promise.withResolvers<ApprovalPrompt>();
+    const ungranted = invoke(f.scope, call("new-edition"));
+    const fresh = await shown.promise;
+    if (!fresh.templateId) throw new Error("Expected a fresh template approval");
+    approval.decideTemplate(fresh.templateId, true);
+    await expect(ungranted).resolves.toMatchObject({ status: "denied" });
+    expect(start).not.toHaveBeenCalled();
+    await expect(invoke(f.scope, call("granted-edition"))).resolves.toMatchObject({ status: "ok" });
+    expect(publish).toHaveBeenCalledTimes(2);
 
     const widened = {
       ...migrated,
@@ -115,7 +126,7 @@ test("reload keeps template grants and discards unanswered decisions on update o
     await expect(started).resolves.toMatchObject({ status: "ok" });
     const waiting = invoke(f.scope, call("wider-template"));
     const prompt = await shown.promise;
-    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledTimes(3);
     const pluginRoot = join(files.root, "plugins");
     const replacement = join(files.root, "previous-plugins");
     const beforeRemoval = current()!.revision;
@@ -135,6 +146,10 @@ test("reload keeps template grants and discards unanswered decisions on update o
     await watch.scan();
     expect(current()).toMatchObject({ description: widened.description });
     expect(current()!.revision).not.toBe(beforeRemoval);
+    await files.write("plugin.json", "{");
+    await watch.scan();
+    expect(report).toHaveBeenCalledWith(id, "INVALID_JSON");
+    expect(current()).toBeUndefined();
   } finally {
     complete.resolve({ status: "ok" });
     await watch.close();

@@ -276,11 +276,6 @@ export function createExecution(ports: ExecutionPorts) {
     ) {
       return denied;
     }
-    if (review.kind === "develop") {
-      const canDevelop = () => current() && (review.current?.() ?? true);
-      if (canDevelop()) await ports.onDevelop?.(review, canDevelop).catch(() => {});
-      return denied;
-    }
     const { plan, ticket } = review;
     const { transportFingerprint } = prepared;
     const action = samePlan(initial.plan, plan)

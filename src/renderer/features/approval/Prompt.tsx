@@ -11,18 +11,11 @@ import type { ServerView } from "../../../contracts/session";
 interface PromptProps {
   prompt: WorkbenchPrompt;
   disabled?: boolean;
-  onDevelop?(this: void, id: string): Promise<void>;
   servers?: readonly ServerView[];
   fallbackFocus?(this: void): void;
 }
 
-export function Prompt({
-  prompt,
-  disabled,
-  servers,
-  onDevelop,
-  fallbackFocus,
-}: PromptProps): ReactElement {
+export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps): ReactElement {
   const titleId = useId();
   const used = useRef(false);
   const panel = useRef<HTMLElement>(null);
@@ -182,9 +175,6 @@ export function Prompt({
           prompt={prompt}
           disabled={Boolean(disabled || pending)}
           onReply={(decision) => answer(() => ide.replyPrompt(id, decision))}
-          onDevelop={() =>
-            answer(() => (onDevelop ? onDevelop(id) : ide.replyPrompt(id, { kind: "develop" })))
-          }
           onTemplate={(allow) => answer(() => ide.decideTemplate(prompt.templateId, allow))}
         />
       )}

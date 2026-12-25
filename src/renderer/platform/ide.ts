@@ -2,13 +2,6 @@ import { isArchiveLoad, isArchiveName, isAuditEntries } from "../../contracts/au
 import { isContainerLogView, isSessionIdentifier, isSessionView } from "../../contracts/session";
 import { isCopyResult, isDiffView, sameFile } from "../../contracts/files";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
-import {
-  isDevThread,
-  isPublishResult,
-  isDraft,
-  isDraftUpdate,
-  isPluginList,
-} from "../../contracts/development";
 import type { Ide } from "../../contracts/session";
 
 declare global {
@@ -54,47 +47,6 @@ export const ide: Ide = {
   async requestCopy(diffId) {
     const result = await window.ide.requestCopy(diffId);
     if (!isCopyResult(result)) throw new Error("Invalid copy response");
-    return result;
-  },
-  async listPlugins() {
-    const cards = await window.ide.listPlugins();
-    if (!isPluginList(cards)) throw new Error("INVALID");
-    return cards;
-  },
-  async editPlugin(source) {
-    const draft = await window.ide.editPlugin(source);
-    if (!isDraft(draft) || (source && draft.id !== source.id)) throw new Error("INVALID");
-    return draft;
-  },
-  async readDraft(draftId) {
-    const draft = await window.ide.readDraft(draftId);
-    if (!isDraft(draft) || draft.id !== draftId) throw new Error("INVALID");
-    return draft;
-  },
-  async updateDraft(draftId, revision, fields) {
-    const result = await window.ide.updateDraft(draftId, revision, fields);
-    if (!isDraftUpdate(result) || (!("code" in result) && result.id !== draftId))
-      throw new Error("INVALID");
-    return result;
-  },
-  async developPrompt(id) {
-    const draft = await window.ide.developPrompt(id);
-    if (!isDraft(draft)) throw new Error("INVALID");
-    return draft;
-  },
-  async startDevelopment(draftId) {
-    const thread = await window.ide.startDevelopment(draftId);
-    if (!isDevThread(thread) || thread.draftId !== draftId)
-      throw new Error("Invalid development thread");
-    return thread;
-  },
-  async requestChange(draftId, text) {
-    if ((await window.ide.requestChange(draftId, text)) !== undefined)
-      throw new Error("Invalid change response");
-  },
-  async publishDraft(draftId, base, revision) {
-    const result = await window.ide.publishDraft(draftId, base, revision);
-    if (!isPublishResult(result)) throw new Error("Invalid publication response");
     return result;
   },
   async sendMessage(chatId, text) {

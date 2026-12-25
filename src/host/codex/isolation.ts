@@ -1,24 +1,18 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentConnection } from "../../application/agent/session.js";
-import type { DevelopmentFiles } from "../../application/agent/development.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
 import type { Scope } from "../../application/session.js";
 import { isAgentId } from "../../contracts/agent.js";
 import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
-import {
-  attachDevelopmentTools,
-  developmentInstructions,
-  developmentTools,
-} from "./development-tools.js";
 import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
 import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
-import type { AgentContext, AgentMode, PreparedCodex } from "./process.js";
+import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
 import { CodexVersionError } from "./version.js";
 
-export type { AgentContext, AgentMode } from "./process.js";
+export type { AgentContext } from "./process.js";
 
 type ErrorCode =
   | "ISOLATION_UNVERIFIED"
@@ -62,7 +56,6 @@ export type VerifiedSession = Readonly<
 const states = new WeakMap<
   AgentPort,
   {
-    mode: AgentMode;
     verify(): Promise<VerifiedSession>;
   }
 >();
@@ -213,18 +206,14 @@ function checkLocalConfiguration(value: Record<string, unknown>) {
 }
 
 export async function openAgent(
-  mode: AgentMode,
   context: AgentContext,
   diagnostic?: DiagnosticContext,
-  development?: DevelopmentFiles,
   openingCurrent = () => true,
 ): Promise<AgentPort> {
-  if ((diagnostic && mode !== "diagnostic") || (development && mode !== "development"))
-    throw new CodexError("DENIED");
   const binding = diagnostic && { ...diagnostic };
   let prepared: PreparedCodex | undefined;
   try {
-    prepared = await context.prepare(mode, openingCurrent);
+    prepared = await context.prepare(openingCurrent);
   } catch (error) {
     if (error instanceof CodexVersionError) {
       console.error(error.message);
@@ -251,7 +240,7 @@ export async function openAgent(
   let closed = false;
   let closing: Promise<void> | undefined;
   let nextId = 0;
-  let tools: ReturnType<typeof attachDevelopmentTools> | undefined;
+  let tools: ReturnType<typeof attachDynamicTools> | undefined;
   let unsubscribeScope: (() => void) | undefined;
   const { transport } = connection;
   const completion = Promise.withResolvers<void>();
@@ -357,7 +346,6 @@ export async function openAgent(
 
   let verification: Promise<VerifiedSession> | undefined;
   states.set(port, {
-    mode,
     verify() {
       if (closed) return Promise.reject(new CodexError("DENIED"));
       verification ??= verify().catch(async (error: unknown) => {
@@ -370,7 +358,6 @@ export async function openAgent(
   return port;
 
   async function verify(): Promise<VerifiedSession> {
-    if (mode === "development" && !development) throw new CodexError("DENIED");
     await checkPolicy(openingCurrent);
     const status = await rpc(
       { method: "account/read", params: { refreshToken: false } },
@@ -395,13 +382,12 @@ export async function openAgent(
           sandbox: "read-only",
           ephemeral: true,
           isolatedDynamicTools: true,
-          baseInstructions: development
-            ? developmentInstructions
-            : "Use only the diagnostic tools provided by Server Debugger." +
-              (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
+          baseInstructions:
+            "Use only the diagnostic tools provided by Server Debugger." +
+            (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
           developerInstructions: "",
           environments: [],
-          dynamicTools: development ? developmentTools() : diagnosticTools(),
+          dynamicTools: diagnosticTools(),
         },
       },
       "POLICY_UNVERIFIED",
@@ -424,7 +410,6 @@ export async function openAgent(
     if (!isAgentId(threadId)) throw new CodexError("POLICY_UNVERIFIED");
 
     if (binding) tools = attachDynamicTools(transport, { ...binding, threadId });
-    if (development) tools = attachDevelopmentTools(transport, threadId, development);
     let active:
       | {
           id?: string;
@@ -499,7 +484,7 @@ export async function openAgent(
           throw new CodexError("DENIED");
         starting = true;
         try {
-          await checkPolicy(development ? authorized : undefined);
+          await checkPolicy();
           if (!authorized() || binding?.scope.signal.revoked) throw new CodexError("DENIED");
           const aliases = binding?.tools.selectedAliases?.(binding.scope);
           if (tools) {
@@ -507,7 +492,7 @@ export async function openAgent(
               confirmation: Promise.withResolvers(),
               completed: false,
               earlyCompletions: new Set(),
-              current: development ? authorized : () => !binding?.scope.signal.revoked,
+              current: () => !binding?.scope.signal.revoked,
             };
           }
           const reply = await rpc(
@@ -570,12 +555,6 @@ type OmitId<T> = T extends ClientRequest ? Omit<T, "id"> : never;
 
 export async function verifyDiagnostic(port: AgentPort): Promise<VerifiedSession> {
   const state = states.get(port);
-  if (!state || state.mode !== "diagnostic") throw new CodexError("DENIED");
-  return state.verify();
-}
-
-export async function verifyDevelopment(port: AgentPort): Promise<VerifiedSession> {
-  const state = states.get(port);
-  if (!state || state.mode !== "development") throw new CodexError("DENIED");
+  if (!state) throw new CodexError("DENIED");
   return state.verify();
 }

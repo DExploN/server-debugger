@@ -1,4 +1,3 @@
-import type { Resolution } from "../application/approval";
 import { createApproval } from "../application/approval";
 import type { FormPorts } from "../application/plugins/forms";
 import type { Session } from "../application/session";
@@ -13,7 +12,7 @@ import type { SessionView } from "../contracts/session";
 import { containerCommandText, containerRestartId, nginxLogsId } from "../domain/container";
 import type { Template } from "../domain/action";
 
-function commandPrompt(prompt: ApprovalPrompt, canDevelop: boolean): CommandPrompt {
+function commandPrompt(prompt: ApprovalPrompt): CommandPrompt {
   const { action, id, targetIds, warning, effect } = prompt;
   if (action.kind !== "ssh" || action.redirect || action.command.kind === "pipeline") {
     throw new Error("This operation has no approval card");
@@ -78,7 +77,6 @@ function commandPrompt(prompt: ApprovalPrompt, canDevelop: boolean): CommandProm
     warning: warning ?? "",
     edited: prompt.edited === true,
     editable: prompt.editable === true,
-    develop: canDevelop && command.kind === "text",
     templateId: prompt.templateId ?? "",
     arguments: args,
   };
@@ -88,7 +86,6 @@ export function createWorkbenchApproval(
   session: Session,
   options: {
     allowTemplate?(this: void, template: Template): void;
-    canDevelop?: boolean;
     timeoutMs?: number;
   } = {},
 ) {
@@ -130,7 +127,6 @@ export function createWorkbenchApproval(
     revise: () => undefined,
     publish: (prompt) => {
       const { action, id, chatId } = prompt;
-      const develop = options.canDevelop === true;
       const cancel = () => approval.cancel(id);
       if (action.kind === "sftp") {
         const from = { serverId: action.source.targetId, path: action.source.path };
@@ -144,7 +140,7 @@ export function createWorkbenchApproval(
         }
         return;
       }
-      publish(chatId, commandPrompt(prompt, develop), cancel);
+      publish(chatId, commandPrompt(prompt), cancel);
     },
     dismiss,
     onChange: (notify) => session.onChange(notify),
@@ -183,17 +179,6 @@ export function createWorkbenchApproval(
         return views.length ? { ...chat, prompts: views } : chat;
       });
     },
-    develop<T>(
-      id: string,
-      transfer: (
-        resolution: Extract<Resolution, { kind: "develop" }>,
-        current: () => boolean,
-      ) => Promise<T>,
-    ) {
-      const view = prompts.get(id)?.view;
-      if (!document || !view || view.kind !== "command" || !view.develop) throw new Error("DENIED");
-      return approval.develop(id, transfer);
-    },
     replyPrompt(id: string, decision: PromptDecision) {
       const pending = prompts.get(id);
       const view = pending?.view;
@@ -207,7 +192,6 @@ export function createWorkbenchApproval(
         return;
       }
       if (
-        (decision.kind === "develop" && !view.develop) ||
         (decision.kind === "allow" && view.targetIds.length !== 1) ||
         (decision.kind === "edit" &&
           (!view.editable || !view.targetIds.includes(decision.serverId)))

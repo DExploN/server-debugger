@@ -92,7 +92,7 @@ test("real App Server verifies the clean configuration and requires login", asyn
       return Promise.resolve(lease);
     },
   });
-  const port = await openAgent("diagnostic", context);
+  const port = await openAgent(context);
   onTestFinished(() => port.close());
   expect(seen?.args).toEqual(["app-server"]);
   expect(seen?.env).not.toHaveProperty("SSH_AUTH_SOCK");
@@ -118,13 +118,13 @@ test("opt-in local App Server uses the supplied profile and requires ChatGPT log
   const reserve = vi.fn(async () => undefined);
   const host = createCodexHost(directory, reserve, undefined, { binary, home, codexHome: home });
   onTestFinished(() => host.close());
-  const port = await host.openAgent("diagnostic");
+  const port = await host.openAgent();
   await expect(verifyDiagnostic(port)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
   expect(reserve).not.toHaveBeenCalled();
   expect(await readFile(profile, "utf8")).toBe(settings);
 
   await writeFile(profile, 'openai_base_url = "http://127.0.0.1:1"\n');
-  const redirected = await host.openAgent("diagnostic");
+  const redirected = await host.openAgent();
   await expect(verifyDiagnostic(redirected)).rejects.toMatchObject({ code: "POLICY_UNVERIFIED" });
   expect(reserve).not.toHaveBeenCalled();
 });
@@ -159,9 +159,9 @@ test("local diagnosis opens a tools-only thread with a configured MCP and hooks"
     local: { binary, home, codexHome: home },
   });
   const calls: ClientRequest[] = [];
-  const port = await openAgent("diagnostic", {
-    async prepare(mode) {
-      const prepared = await context.prepare(mode);
+  const port = await openAgent({
+    async prepare(current) {
+      const prepared = await context.prepare(current);
       if (!prepared) return;
       return {
         ...prepared,
@@ -246,7 +246,7 @@ test("releases the profile when App Server exits between RPCs", async () => {
       });
     },
   });
-  const port = await openAgent("diagnostic", context);
+  const port = await openAgent(context);
   onTestFinished(() => port.close());
   if (!pid || !launched) throw new Error("Expected a running App Server");
   const path = launched.sessionDirectory;
@@ -284,7 +284,7 @@ test("a corrupt frame between RPCs closes the still-running App Server", async (
       });
     },
   });
-  const port = await openAgent("diagnostic", context);
+  const port = await openAgent(context);
   onTestFinished(() => port.close());
   if (!corrupt || !pid || !launched) throw new Error("Expected a live connection");
   const childPid = pid;
@@ -338,8 +338,8 @@ test("adapter checks the real thread before the first synthetic provider payload
     },
   });
   const syntheticContext: AgentContext = {
-    async prepare(mode) {
-      const prepared = await context.prepare(mode);
+    async prepare(current) {
+      const prepared = await context.prepare(current);
       if (!prepared) return;
       return {
         ...prepared,
@@ -407,7 +407,7 @@ test("adapter checks the real thread before the first synthetic provider payload
       };
     },
   };
-  const port = await openAgent("diagnostic", syntheticContext, {
+  const port = await openAgent(syntheticContext, {
     profileId: "fixture",
     scope,
     tools: {
@@ -469,7 +469,6 @@ test("rejects unavailable launchers before starting App Server", async () => {
   let starts = 0;
   await expect(
     openAgent(
-      "diagnostic",
       codexContext({
         directory,
         binary,
@@ -546,7 +545,7 @@ test.each([
       };
     });
     try {
-      const opened = host.openAgent("diagnostic");
+      const opened = host.openAgent();
       const shutdown = host.close();
       await expect(opened).rejects.toMatchObject({ code, cleanupFailed: blockRemoval });
       expect(starts).toBe(stage === "prepare" ? 0 : 1);
@@ -583,7 +582,6 @@ test("uses the production factory and checks the real preflight argv", async () 
     argv = args;
   });
   const port = openAgent(
-    "diagnostic",
     codexContext({
       directory,
       binary,
@@ -612,7 +610,7 @@ test("uses the production factory and checks the real preflight argv", async () 
   if (status === "namespace-denied") {
     expect(result).toMatchObject({ error: { code: "ISOLATION_UNVERIFIED" } });
     expect(starts).toBe(0);
-    await expect(host.openAgent("diagnostic")).rejects.toMatchObject({
+    await expect(host.openAgent()).rejects.toMatchObject({
       code: "ISOLATION_UNVERIFIED",
     });
     return;
@@ -622,7 +620,7 @@ test("uses the production factory and checks the real preflight argv", async () 
   if (!("value" in result)) throw result.error;
   onTestFinished(() => result.value.close());
   await expect(verifyDiagnostic(result.value)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
-  await expect(verifyDiagnostic(await host.openAgent("diagnostic"))).rejects.toMatchObject({
+  await expect(verifyDiagnostic(await host.openAgent())).rejects.toMatchObject({
     code: "AUTH_REQUIRED",
   });
 });

@@ -34,7 +34,7 @@ it("projects scoped wire notifications and interrupts the original active turn",
   const peer = fixture(replies);
   const sessions = createAgentSessions(desktop, async (scope) =>
     verifyDiagnostic(
-      await openAgent("diagnostic", peer.context, {
+      await openAgent(peer.context, {
         profileId: "fixture",
         scope,
         tools: {
@@ -126,7 +126,7 @@ describe("diagnostic policy", () => {
         },
       }),
     );
-    await host.openAgent("diagnostic");
+    await host.openAgent();
     closed.resolve();
     await host.close();
     expect(closes).toBe(0);
@@ -158,9 +158,7 @@ describe("diagnostic policy", () => {
       { peer: fixture({ "account/read": new Error("fixture") }), code: "AUTH_UNVERIFIED" },
     ];
     for (const { peer, code } of cases) {
-      await expect(
-        openAgent("diagnostic", peer.context).then(verifyDiagnostic),
-      ).rejects.toMatchObject({ code });
+      await expect(openAgent(peer.context).then(verifyDiagnostic)).rejects.toMatchObject({ code });
       expect(peer.calls.filter((call) => /^(thread|turn)\//.test(call))).toEqual([]);
       expect(peer.spawns).toBe(code === "ISOLATION_UNVERIFIED" ? 0 : 1);
       expect(peer.closed).toBe(peer.spawns);
@@ -169,7 +167,7 @@ describe("diagnostic policy", () => {
 
   it("binds input to the verified thread and rejects resume and raw RPC", async () => {
     const peer = fixture();
-    const port = await openAgent("diagnostic", peer.context);
+    const port = await openAgent(peer.context);
     await expect(port.resume("old")).rejects.toMatchObject({ code: "DENIED" });
     expect(port).not.toHaveProperty("request");
     const session = await verifyDiagnostic(port);
@@ -191,7 +189,7 @@ describe("diagnostic policy", () => {
     const desktop = createSession([], "fixture");
     const scope = desktop.scope(desktop.openChat("A"));
     const invokeTool = vi.fn(() => Promise.resolve({ status: "ok" } as const));
-    const port = await openAgent("diagnostic", peer.context, {
+    const port = await openAgent(peer.context, {
       profileId: "fixture",
       scope,
       tools: {
@@ -250,7 +248,7 @@ describe("diagnostic policy", () => {
 
   it("denies disallowed input without sending any RPC", async () => {
     const peer = fixture();
-    const port = await openAgent("diagnostic", peer.context);
+    const port = await openAgent(peer.context);
     const session = await verifyDiagnostic(port);
     const sent = peer.calls.length;
     await expect(
@@ -281,7 +279,7 @@ describe("diagnostic policy", () => {
         ...override,
       },
     });
-    const port = await openAgent("diagnostic", peer.context);
+    const port = await openAgent(peer.context);
     await expect(verifyDiagnostic(port)).rejects.toMatchObject({ code: "POLICY_UNVERIFIED" });
     expect(peer.calls).not.toContain("turn/start");
     expect(peer.closed).toBe(1);
@@ -293,16 +291,16 @@ describe("diagnostic policy", () => {
       const config: Record<string, unknown> = { ...effective.config };
       delete config[key];
       const peer = fixture({ "config/read": { ...effective, config } });
-      await expect(
-        openAgent("diagnostic", peer.context).then(verifyDiagnostic),
-      ).rejects.toMatchObject({ code: "POLICY_UNVERIFIED" });
+      await expect(openAgent(peer.context).then(verifyDiagnostic)).rejects.toMatchObject({
+        code: "POLICY_UNVERIFIED",
+      });
       expect(peer.calls).not.toContain("thread/start");
     },
   );
 
   it("preserves AUTH_REQUIRED when cleanup fails and never retries the lease", async () => {
     const peer = fixture({ "account/read": { ...signedIn, account: null } }, true, true);
-    const port = await openAgent("diagnostic", peer.context);
+    const port = await openAgent(peer.context);
     await expect(verifyDiagnostic(port)).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
     await expect(port.close()).rejects.toMatchObject({ code: "ISOLATION_UNVERIFIED" });
     await expect(port.closed).rejects.toMatchObject({ code: "ISOLATION_UNVERIFIED" });
@@ -311,8 +309,8 @@ describe("diagnostic policy", () => {
 
   it("remembers a failed cleanup after the transport dies without retrying it", async () => {
     const peer = fixture({}, true, true);
-    const host = trackCodexPorts((mode) => openAgent(mode, peer.context));
-    const port = await host.openAgent("diagnostic");
+    const host = trackCodexPorts(() => openAgent(peer.context));
+    const port = await host.openAgent();
     const session = await verifyDiagnostic(port);
     const sent = peer.calls.length;
     peer.disconnect();
@@ -331,7 +329,7 @@ describe("diagnostic policy", () => {
   it("rechecks effective settings after thread creation and revokes input on a change", async () => {
     const overrides: Record<string, unknown> = {};
     const peer = fixture(overrides);
-    const session = await verifyDiagnostic(await openAgent("diagnostic", peer.context));
+    const session = await verifyDiagnostic(await openAgent(peer.context));
     overrides["config/read"] = {
       ...effective,
       config: { ...effective.config, mcp_servers: { foreign: { enabled: true } } },

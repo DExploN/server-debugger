@@ -6,8 +6,6 @@ import { createTransport } from "./transport.js";
 import type { Transport } from "./transport.js";
 import { CodexVersionError, readCodexVersion, selectCodexVersion } from "./version.js";
 
-export type AgentMode = "diagnostic" | "development";
-
 export const diagnosticSettings = {
   approval_policy: "never",
   sandbox_mode: "read-only",
@@ -23,7 +21,6 @@ export const diagnosticSettings = {
 } as const;
 
 export type CodexLaunch = Readonly<{
-  mode: AgentMode;
   binary: string;
   version: string;
   args: readonly ["app-server"];
@@ -60,7 +57,7 @@ export type PreparedCodex = {
 };
 
 export type AgentContext = {
-  prepare(mode: AgentMode, current?: () => boolean): Promise<PreparedCodex | undefined>;
+  prepare(current?: () => boolean): Promise<PreparedCodex | undefined>;
 };
 
 export class CodexPreparationCleanupError extends Error {
@@ -127,8 +124,8 @@ export function codexContext(options: {
 }): AgentContext {
   const { directory, binary, reserve } = options;
   return {
-    async prepare(mode, current = () => true) {
-      const local = mode === "diagnostic" ? options.local : undefined;
+    async prepare(current = () => true) {
+      const local = options.local;
       if (local && (!isAbsolute(local.home) || !isAbsolute(local.codexHome))) return;
       const executablePath = local?.binary ?? binary;
       if (process.platform !== "linux" || !isAbsolute(directory) || !isAbsolute(executablePath))
@@ -172,7 +169,7 @@ export function codexContext(options: {
           `Cannot confirm the local Codex executable version. Install release ${version}.`,
         );
       if (!current()) return;
-      const sessionDirectory = await mkdtemp(join(directory, mode + "-"));
+      const sessionDirectory = await mkdtemp(join(directory, "diagnostic-"));
       let runtime: Awaited<ReturnType<ReserveCodexRuntime>>;
       let transport: Transport | undefined;
       let cleanup: Promise<void> | undefined;
@@ -204,7 +201,6 @@ export function codexContext(options: {
           await writeFile(join(codexHome, "config.toml"), profile, { flag: "wx", mode: 0o400 });
 
         const launch: CodexLaunch = Object.freeze({
-          mode,
           binary: executablePath,
           version,
           cwd,

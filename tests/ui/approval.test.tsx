@@ -47,7 +47,6 @@ test("three different decisions", () => {
     warning: "",
     edited: false,
     editable: false,
-    develop: false,
     templateId: "",
     arguments: [],
   };

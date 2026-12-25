@@ -1,5 +1,5 @@
 import { hasFields } from "./shape";
-import { isPluginSourcePath, pluginExamples } from "./draft-path";
+import { isPluginSourcePath, pluginExamples } from "./plugin-path";
 import type { SdkCapability } from "./sdk";
 
 export interface ToolSummary {
@@ -41,7 +41,7 @@ export interface PluginProgram {
   readonly files: Readonly<Record<string, string>>;
 }
 
-export { pluginExamples } from "./draft-path";
+export { pluginExamples } from "./plugin-path";
 const sdkCapabilities: readonly SdkCapability[] = [
   "ssh",
   "ssh-proposal",

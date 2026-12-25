@@ -1,6 +1,5 @@
 import { isAuditFilter, isLogSource } from "../contracts/audit";
 import type { createArchiveActions } from "./archive";
-import type { createPluginWorkspace } from "../host/plugins/workspace";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
 import type { createComparisons } from "./comparisons";
@@ -16,20 +15,7 @@ import type {
   WebFrameMain,
 } from "electron";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
-import {
-  isDraftBase,
-  isDraftId,
-  isDevThread,
-  isPublishResult,
-  isDraft,
-  isDraftFields,
-  isDraftRevision,
-  isDraftSource,
-  isDraftUpdate,
-  isPluginList,
-} from "../contracts/development";
 import type { createAgentSessions } from "../application/agent/session";
-import type { createDevelopment } from "../application/agent/development";
 import type { Session } from "../application/session";
 import {
   hasFields,
@@ -51,12 +37,6 @@ interface Services {
   archives?: ReturnType<typeof createArchiveActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
-  studio?: Pick<
-    ReturnType<typeof createPluginWorkspace>,
-    "listPlugins" | "editPlugin" | "readView" | "updateDraft"
-  >;
-  development?: Omit<ReturnType<typeof createDevelopment>, "history"> &
-    Partial<Pick<ReturnType<typeof createDevelopment>, "history">>;
   actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat"> &
     Partial<Pick<Session, "cancelContainerRequests">>;
 }
@@ -86,10 +66,8 @@ export function registerIpc({
   onSessionChange,
   actions,
   agent,
-  studio,
   archives,
   readContainerLog,
-  development,
   approval,
   comparisons,
 }: Services): () => void {
@@ -364,12 +342,7 @@ export function registerIpc({
     [sessionChannels.replyPrompt]: serviceAction(
       approval,
       async (service, { id, decision }) => {
-        if (
-          !isSessionIdentifier(id) ||
-          !isPromptDecision(decision) ||
-          (studio && decision.kind === "develop")
-        )
-          return denied;
+        if (!isSessionIdentifier(id) || !isPromptDecision(decision)) return denied;
         return complete(service.replyPrompt(id, decision));
       },
       "id",
@@ -466,99 +439,6 @@ export function registerIpc({
       const value = await service.listChats();
       return isChatList(value) ? { ok: true, value } : denied;
     }),
-    [sessionChannels.listPlugins]: serviceAction(studio, async (service) => {
-      const value = await service.listPlugins();
-      return isPluginList(value) ? { ok: true, value } : denied;
-    }),
-    [sessionChannels.editPlugin]: serviceAction(
-      studio,
-      async (service, { source }, current) => {
-        if (!isDraftSource(source)) return denied;
-        const id = source?.id ?? `draft-${randomUUID()}`;
-        const value = await service.editPlugin({ id, requireInstalled: source !== null }, current);
-        return isDraft(value) && value.id === id ? { ok: true, value } : denied;
-      },
-      "source",
-    ),
-    [sessionChannels.readDraft]: serviceAction(
-      studio,
-      async (service, { draftId }, current) => {
-        if (!isDraftId(draftId)) return denied;
-        const draft = await service.readView(draftId, current);
-        const value = { ...draft, turns: (await development?.history?.(draftId)) ?? [] };
-        return isDraft(value) && value.id === draftId ? { ok: true, value } : denied;
-      },
-      "draftId",
-    ),
-    [sessionChannels.updateDraft]: serviceAction(
-      studio,
-      async (service, { draftId, revision, fields }, current) => {
-        if (!isDraftId(draftId) || !isDraftRevision(revision) || !isDraftFields(fields))
-          return denied;
-        const value = await service.updateDraft(draftId, revision, fields, current);
-        return isDraftUpdate(value) && ("code" in value || value.id === draftId)
-          ? { ok: true, value }
-          : denied;
-      },
-      "draftId",
-      "revision",
-      "fields",
-    ),
-    [sessionChannels.developPrompt]: serviceAction(
-      studio,
-      async (service, { id }, current) => {
-        if (!approval || !isSessionIdentifier(id) || !current()) return denied;
-        const draftId = `draft-${randomUUID()}`;
-        const value = await approval.develop(id, (resolution, canTransfer) =>
-          service.editPlugin(
-            { id: draftId, resolution, includeSource: true },
-            () => current() && canTransfer(),
-          ),
-        );
-        return isDraft(value) && value.id === draftId ? { ok: true, value } : denied;
-      },
-      "id",
-    ),
-    [sessionChannels.startDevelopment]: serviceAction(
-      development,
-      async (service, { draftId }, current) => {
-        if (!isDraftId(draftId)) return denied;
-        const value = await service.startDevelopment(draftId, current);
-        return isDevThread(value) && value.draftId === draftId ? { ok: true, value } : denied;
-      },
-      "draftId",
-    ),
-    [sessionChannels.requestChange]: serviceAction(
-      development,
-      async (service, { draftId, text }, current) => {
-        if (!isDraftId(draftId) || !isAgentInput(text)) return denied;
-        await service.requestChange(draftId, text, current);
-        return accepted;
-      },
-      "draftId",
-      "text",
-    ),
-    [sessionChannels.publishDraftRevision]: serviceAction(
-      development,
-      async (service, { draftId, base, revision }, current) => {
-        if (!isDraftId(draftId) || !isDraftBase(base) || !isDraftRevision(revision)) return denied;
-        const value = await service.publishDraft(draftId, base, current, revision);
-        return isPublishResult(value) ? { ok: true, value } : denied;
-      },
-      "draftId",
-      "base",
-      "revision",
-    ),
-    [sessionChannels.publishDraft]: serviceAction(
-      development,
-      async (service, { draftId, base }, current) => {
-        if (studio || !isDraftId(draftId) || !isDraftBase(base)) return denied;
-        const value = await service.publishDraft(draftId, base, current);
-        return isPublishResult(value) ? { ok: true, value } : denied;
-      },
-      "draftId",
-      "base",
-    ),
     [sessionChannels.changePair]: serviceAction(
       comparisons,
       async (service, { id, from, to }) =>
@@ -694,8 +574,6 @@ export function attachSession(
       | "agent"
       | "readContainerLog"
       | "archives"
-      | "development"
-      | "studio"
       | "approval"
       | "comparisons"
     >
@@ -707,10 +585,8 @@ export function attachSession(
     onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
     actions: session,
     ...(overrides?.agent && { agent: overrides.agent }),
-    ...(overrides?.studio && { studio: overrides.studio }),
     ...(overrides?.readContainerLog && { readContainerLog: overrides.readContainerLog }),
     ...(overrides?.archives && { archives: overrides.archives }),
-    ...(overrides?.development && { development: overrides.development }),
     ...(overrides?.approval && { approval: overrides.approval }),
     ...(overrides?.comparisons && { comparisons: overrides.comparisons }),
   });

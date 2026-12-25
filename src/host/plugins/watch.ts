@@ -51,10 +51,9 @@ export function watchPlugins({
   // Reopen from the root on each scan so directory replacement cannot strand the watcher.
   const observed = new Map<
     string,
-    { readonly fingerprint: string; retryAt?: number; building?: boolean } | undefined
+    { readonly fingerprint: string; retryAt?: number } | undefined
   >();
   const diagnostics = new Map<string, string>();
-  const installations = new Map<string, object>();
   const scans = new Set<Promise<void>>();
   let stopped = false;
   let reading = false;
@@ -75,13 +74,12 @@ export function watchPlugins({
       if (stopped) return;
       diagnostics.delete("");
       for (const [id, previous] of known) {
-        if (ids.has(id) || installations.has(id) || observed.get(id) !== previous) continue;
+        if (ids.has(id) || observed.get(id) !== previous) continue;
         observed.delete(id);
         diagnostics.delete(id);
         catalog.remove(id);
       }
       for (const id of ids) {
-        if (installations.has(id)) continue;
         catalog.observe(id);
         const previous = observed.get(id);
         if (!observed.has(id)) observed.set(id, undefined);
@@ -90,7 +88,7 @@ export function watchPlugins({
           snapshot = await readPluginSnapshot(projectRoot, id);
         } catch (error) {
           if (stopped) break;
-          if (installations.has(id) || observed.get(id) !== previous) continue;
+          if (observed.get(id) !== previous) continue;
           observed.set(id, undefined);
           catalog.retireRead(id);
           catalog.invalidate(id);
@@ -98,14 +96,13 @@ export function watchPlugins({
           continue;
         }
         if (stopped) break;
-        if (installations.has(id) || observed.get(id) !== previous) continue;
         const { fingerprint } = snapshot;
         if (
           previous?.fingerprint === fingerprint &&
           (previous.retryAt === undefined || previous.retryAt > now())
         )
           continue;
-        const attempt: NonNullable<typeof previous> = { fingerprint, building: true };
+        const attempt: NonNullable<typeof previous> = { fingerprint };
         if (previous?.fingerprint !== fingerprint) catalog.retireRead(id);
         observed.set(id, attempt);
         const work = catalog
@@ -123,13 +120,11 @@ export function watchPlugins({
           .then(
             (result) => {
               if (observed.get(id) !== attempt || stopped) return;
-              attempt.building = false;
               if (result === "superseded") observed.set(id, undefined);
               else diagnostics.delete(id);
             },
             (error: unknown) => {
               if (stopped || observed.get(id) !== attempt) return;
-              attempt.building = false;
               const failure = reason(error);
               if (failure === "ISOLATION_UNAVAILABLE") attempt.retryAt = now() + 1000;
               reportOnce(id, failure);
@@ -158,42 +153,10 @@ export function watchPlugins({
   return {
     ready,
     scan,
-    states(this: void) {
-      return new Map(
-        [...observed.keys(), ...installations.keys()].map(
-          (id) =>
-            [
-              id,
-              installations.has(id) || observed.get(id)?.building
-                ? "building"
-                : diagnostics.has(id)
-                  ? "invalid"
-                  : "ready",
-            ] as const,
-        ),
-      );
-    },
-    beginInstall(this: void, id: string) {
-      if (stopped || installations.has(id)) throw new Error("CONFLICT");
-      const token = {};
-      installations.set(id, token);
-      catalog.invalidate(id);
-      return (fingerprint?: string) => {
-        if (installations.get(id) !== token) return;
-        installations.delete(id);
-        if (fingerprint !== undefined) {
-          observed.set(id, { fingerprint });
-          diagnostics.delete(id);
-        } else if (observed.has(id)) {
-          observed.set(id, undefined);
-        }
-      };
-    },
     async close() {
       stopped = true;
       clearInterval(timer);
       for (const id of observed.keys()) catalog.invalidate(id);
-      for (const id of installations.keys()) catalog.invalidate(id);
       await Promise.all(scans);
     },
   };

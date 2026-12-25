@@ -5,11 +5,10 @@ import { dirname, isAbsolute, join } from "node:path";
 import { Writable } from "node:stream";
 import { codexContext } from "./process.js";
 import type { LocalCodex, ReserveCodexRuntime } from "./process.js";
-import { CodexError, openAgent, verifyDevelopment, verifyDiagnostic } from "./isolation.js";
+import { CodexError, openAgent, verifyDiagnostic } from "./isolation.js";
 import { CodexVersionError } from "./version.js";
-import type { AgentMode, AgentPort, DiagnosticContext } from "./isolation.js";
+import type { AgentPort, DiagnosticContext } from "./isolation.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
-import type { DevelopmentFiles } from "../../application/agent/development.js";
 import type { Scope } from "../../application/session.js";
 
 async function trustedExecutable(file: string) {
@@ -188,28 +187,24 @@ export function createCodexHost(
     reserve,
     ...(local && { local }),
   });
-  const host = trackCodexPorts((mode, scope, development, current) => {
+  const host = trackCodexPorts((scope) => {
     const diagnostic: DiagnosticContext | undefined =
-      mode === "diagnostic" && tools && scope
-        ? { profileId: "local-diagnostic", scope, tools }
-        : undefined;
-    if (tools && mode === "diagnostic" && (!scope || scope.signal.revoked)) {
+      tools && scope ? { profileId: "local-diagnostic", scope, tools } : undefined;
+    if (tools && (!scope || scope.signal.revoked)) {
       return Promise.reject(new CodexError("DENIED"));
     }
     return openAgent(
-      mode,
       {
-        async prepare(mode, authorized) {
+        async prepare(authorized) {
           await mkdir(directory, { mode: 0o700 }).catch((error: unknown) => {
             if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST")
               throw error;
           });
-          return context.prepare(mode, authorized);
+          return context.prepare(authorized);
         },
       },
       diagnostic,
-      development,
-      current,
+      scope && (() => !scope.signal.revoked),
     );
   });
   return {
@@ -217,37 +212,22 @@ export function createCodexHost(
     async openDiagnosticThread(this: void, scope: Scope, savedThread?: string) {
       // The private mount is per process, and resume cannot supply isolatedDynamicTools.
       if (savedThread !== undefined) throw new CodexError("DENIED");
-      const port = await host.openAgent("diagnostic", scope);
+      const port = await host.openAgent(scope);
       return verifyDiagnostic(port);
-    },
-    async openDevelopmentThread(this: void, files: DevelopmentFiles, current: () => boolean) {
-      return verifyDevelopment(await host.openAgent("development", undefined, files, current));
     },
   };
 }
 
-export function trackCodexPorts(
-  open: (
-    mode: AgentMode,
-    scope?: Scope,
-    development?: DevelopmentFiles,
-    current?: () => boolean,
-  ) => Promise<AgentPort>,
-) {
+export function trackCodexPorts(open: (scope?: Scope) => Promise<AgentPort>) {
   const ports = new Set<AgentPort>();
   const opening = new Set<Promise<AgentPort>>();
   let shuttingDown = false;
   let shutdown: Promise<void> | undefined;
   let cleanupFailed = false;
   return {
-    openAgent(
-      mode: AgentMode,
-      scope?: Scope,
-      development?: DevelopmentFiles,
-      current?: () => boolean,
-    ) {
+    openAgent(scope?: Scope) {
       if (shuttingDown) return Promise.reject(new Error("Codex host is closed"));
-      const pending = open(mode, scope, development, current).then((port) => {
+      const pending = open(scope).then((port) => {
         ports.add(port);
         port.closed.then(
           () => ports.delete(port),

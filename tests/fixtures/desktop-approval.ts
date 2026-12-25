@@ -23,12 +23,7 @@ import { createContainerEngine, nginx } from "./container-engine";
 import { desktopComparison } from "./desktop-comparison";
 import { stage, targets } from "./session";
 
-export async function desktopApproval(
-  session: Session,
-  directory: string,
-  draftSources: (string | undefined)[],
-  now: () => number,
-) {
+export async function desktopApproval(session: Session, directory: string, now: () => number) {
   const catalog = createCatalog(parseManifest);
   for (const id of [nginxLogsId, sshCommandId, compareId]) {
     const result = catalog.register(await readPluginManifest(process.cwd(), id));
@@ -49,7 +44,6 @@ export async function desktopApproval(
   const executedTexts: string[] = [];
   const executedInputs: (string | undefined)[] = [];
   const prompts = createWorkbenchApproval(session, {
-    canDevelop: true,
     allowTemplate(template) {
       const review = (template.edition ? editions : grants).review(template);
       review.allowTemplate(review.key);
@@ -320,7 +314,6 @@ export async function desktopApproval(
             grantCount,
             executedTexts,
             executedInputs,
-            draftSources,
           },
           settled: Object.fromEntries(settled),
           toolReplies: Object.fromEntries(toolReplies),

@@ -4,7 +4,6 @@ import { hasFields, isArrayOf } from "./shape";
 export { hasFields } from "./shape";
 import { isAgentSessionView } from "./agent";
 import type { AgentActions, AgentSessionView } from "./agent";
-import type { DevelopmentActions, StudioActions } from "./development";
 import { isCompareProposal, type CompareProposal, type FileActions } from "./files";
 import type { ArchiveActions } from "./audit";
 
@@ -30,18 +29,9 @@ export const sessionChannels = {
   interrupt: "session:interrupt:v1",
   resume: "session:resume:v1",
   listChats: "session:listChats:v1",
-  listPlugins: "session:listPlugins:v1",
-  editPlugin: "session:editPlugin:v1",
-  readDraft: "session:readDraft:v1",
-  updateDraft: "session:updateDraft:v1",
-  developPrompt: "session:developPrompt:v1",
-  startDevelopment: "session:startDevelopment:v1",
-  requestChange: "session:requestChange:v1",
   replyPrompt: "session:replyPrompt:v1",
   replyFields: "session:replyFields:v1",
   decideTemplate: "session:decideTemplate:v1",
-  publishDraftRevision: "session:publishDraftRevision:v1",
-  publishDraft: "session:publishDraft:v1",
   changePair: "session:changePair:v1",
   compareFiles: "session:compareFiles:v1",
   requestCopy: "session:requestCopy:v1",
@@ -140,14 +130,7 @@ export interface SessionView {
   readonly targetImport?: TargetImportView;
 }
 
-export interface Ide
-  extends
-    AgentActions,
-    DevelopmentActions,
-    StudioActions,
-    ApprovalActions,
-    FileActions,
-    ArchiveActions {
+export interface Ide extends AgentActions, ApprovalActions, FileActions, ArchiveActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   openChat(title: string): Promise<string>;

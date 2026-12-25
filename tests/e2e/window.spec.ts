@@ -20,6 +20,7 @@ test("preserves access requests in one document and revokes them on reload", asy
       require: typeof Reflect.get(window, "require"),
     };
   });
+  await expect(page.getByRole("button", { name: "Плагины", exact: true })).toHaveCount(0);
   expect(bridge).toEqual({
     methods: [
       "auditEntries",
@@ -28,28 +29,20 @@ test("preserves access requests in one document and revokes them on reload", asy
       "compareFiles",
       "decideContainer",
       "decideTemplate",
-      "developPrompt",
-      "editPlugin",
       "exportLog",
       "interrupt",
       "listChats",
-      "listPlugins",
       "loadArchive",
       "onChange",
       "openChat",
-      "publishDraft",
       "readContainerLog",
-      "readDraft",
       "replyFields",
       "replyPrompt",
-      "requestChange",
       "requestCopy",
       "resume",
       "sendMessage",
       "setServers",
       "snapshot",
-      "startDevelopment",
-      "updateDraft",
     ],
     require: "undefined",
   });

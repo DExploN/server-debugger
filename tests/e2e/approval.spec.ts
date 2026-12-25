@@ -194,8 +194,8 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   await start("text-edit", "hostname");
   await expect(card.getByRole("alert")).toHaveText(riskText);
   const obsolete = await id();
+  await expect(button("Создать плагин")).toHaveCount(0);
   await text.fill("whoami");
-  await expect(button("Создать плагин")).toBeDisabled();
   await expect(button("Выполнить")).toHaveCount(0);
   await button("Проверить редакцию").click();
   await expect(card.getByRole("status")).toHaveText("Проверьте новую редакцию команды.");
@@ -221,21 +221,12 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
     journal: [{ text: "whoami" }],
   });
 
-  await start("text-develop", "hostname");
-  await text.fill("whoami");
-  await button("Проверить редакцию").click();
-  await expect(card.getByRole("status")).toBeVisible();
-  await button("Создать плагин").click();
-  await settled("text-develop").toBe("denied");
-  await expect(page.getByRole("heading", { name: "Черновик утилиты" })).toBeVisible();
-  expect(await report()).toMatchObject({ draftSources: ["whoami"], executedTexts: ["whoami"] });
-
-  await page.getByRole("button", { name: "К чату" }).click();
   await start("text-denied", "psql");
   await expect(card).toBeVisible();
   await card.getByRole("button", { name: "Отмена", exact: true }).click();
   await settled("text-denied").toBe("denied");
   await expect(card).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Сообщение" })).toBeFocused();
 
   await start("text-escape", "hostname");
   await text.press("Escape");

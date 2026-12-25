@@ -202,7 +202,7 @@ test("edit revoke race and duplicate approval", async () => {
   expect(approval.pendingCount()).toBe(0);
 });
 
-test("warns on each unknown script and gives no ticket for denial or development", async () => {
+test("warns on each unknown script and gives no ticket for denial", async () => {
   const { approval, actualTexts, plan, nextPrompt, prompts, start } = setup();
   const script = plan("/opt/diagnostics.sh");
   const first = approval.propose({ ...script, approved: true } as Plan);
@@ -232,12 +232,6 @@ test("warns on each unknown script and gives no ticket for denial or development
   ).toMatchObject({ kind: "deny" });
   expect(prompts).toHaveLength(2);
 
-  const developing = approval.propose(plan("hostname"));
-  const developPrompt = await nextPrompt();
-  approval.decide(developPrompt.id, { kind: "develop" });
-  expect(await developing).toMatchObject({ kind: "develop" });
-  expect(await developing).not.toHaveProperty("ticket");
-  submitInvalidCommand(() => approval.decide(developPrompt.id, { kind: "allow" }));
   expect(actualTexts).toEqual(["/opt/diagnostics.sh"]);
   expect(approval.pendingCount()).toBe(0);
 });
@@ -366,7 +360,7 @@ test.each([false, true])(
   },
 );
 
-test.each(["deny", "develop", "close", "throw", "undelivered"] as const)(
+test.each(["deny", "close", "throw", "undelivered"] as const)(
   "clears pending approvals and timers on %s",
   async (exit) => {
     vi.useFakeTimers();
@@ -380,8 +374,8 @@ test.each(["deny", "develop", "close", "throw", "undelivered"] as const)(
       const prompt = await nextPrompt();
       if (exit === "close") await session.closeChat(a);
       if (exit === "undelivered") delivery.reject(new Error("Transport disconnected"));
-      if (exit === "deny" || exit === "develop") approval.decide(prompt.id, { kind: exit });
-      expect(await outcome).toMatchObject({ kind: exit === "develop" ? "develop" : "deny" });
+      if (exit === "deny") approval.decide(prompt.id, { kind: exit });
+      expect(await outcome).toMatchObject({ kind: "deny" });
       submitInvalidCommand(() => approval.decide(prompt.id, { kind: "allow" }));
       expect(approval.pendingCount()).toBe(0);
       expect(vi.getTimerCount()).toBe(0);

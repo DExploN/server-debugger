@@ -1,5 +1,3 @@
-@import "../features/plugins/studio.css";
-
 :root {
   --ink: #242528;
   --muted: #75787f;
@@ -197,10 +195,6 @@ svg {
   overflow: auto;
   padding-inline: 4px;
   margin-inline: -4px;
-}
-
-.plugins {
-  margin-top: 12px;
 }
 
 #diagnostics {

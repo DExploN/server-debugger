@@ -8,18 +8,6 @@ import {
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
-import {
-  isDraftBase,
-  isDraftId,
-  isDevThread,
-  isPublishResult,
-  isDraft,
-  isDraftFields,
-  isDraftRevision,
-  isDraftSource,
-  isDraftUpdate,
-  isPluginList,
-} from "../contracts/development";
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
@@ -99,8 +87,7 @@ type MutationChannel = (typeof sessionChannels)[
   | "replyFields"
   | "changePair"
   | "closeChat"
-  | "interrupt"
-  | "requestChange"];
+  | "interrupt"];
 type BoundChannel =
   | (typeof sessionChannels)[
       | "snapshot"
@@ -110,18 +97,10 @@ type BoundChannel =
       | "sendMessage"
       | "resume"
       | "listChats"
-      | "listPlugins"
-      | "editPlugin"
-      | "readDraft"
-      | "updateDraft"
-      | "developPrompt"
       | "readContainerLog"
       | "auditEntries"
       | "loadArchive"
-      | "exportLog"
-      | "startDevelopment"
-      | "publishDraftRevision"
-      | "publishDraft"]
+      | "exportLog"]
   | MutationChannel;
 
 async function invokeBound(
@@ -228,58 +207,6 @@ const ide: Ide = {
   async requestCopy(diffId) {
     if (!isSessionIdentifier(diffId)) throw new TypeError("Invalid file comparison ID");
     return readAgent(sessionChannels.requestCopy, isCopyResult, { diffId });
-  },
-  listPlugins() {
-    return readAgent(sessionChannels.listPlugins, isPluginList);
-  },
-  async editPlugin(source) {
-    if (!isDraftSource(source)) throw new Error("INVALID");
-    const draft = await readAgent(sessionChannels.editPlugin, isDraft, { source });
-    if (source && draft.id !== source.id) throw new Error("INVALID");
-    return draft;
-  },
-  async readDraft(draftId) {
-    if (!isDraftId(draftId)) throw new Error("INVALID");
-    const draft = await readAgent(sessionChannels.readDraft, isDraft, { draftId });
-    if (draft.id !== draftId) throw new Error("INVALID");
-    return draft;
-  },
-  async updateDraft(draftId, revision, fields) {
-    if (!isDraftId(draftId) || !isDraftRevision(revision) || !isDraftFields(fields))
-      throw new Error("INVALID");
-    const result = await readAgent(sessionChannels.updateDraft, isDraftUpdate, {
-      draftId,
-      revision,
-      fields,
-    });
-    if (!("code" in result) && result.id !== draftId) throw new Error("INVALID");
-    return result;
-  },
-  developPrompt(id) {
-    if (!isSessionIdentifier(id)) throw new Error("INVALID");
-    return readAgent(sessionChannels.developPrompt, isDraft, { id });
-  },
-  async startDevelopment(draftId) {
-    if (!isDraftId(draftId)) throw new TypeError("Invalid draft ID");
-    const thread = await readAgent(sessionChannels.startDevelopment, isDevThread, { draftId });
-    if (thread.draftId !== draftId) throw new Error("Invalid development thread");
-    return thread;
-  },
-  async requestChange(draftId, text) {
-    if (!isDraftId(draftId) || !isAgentInput(text)) throw new TypeError("Invalid change request");
-    await mutate(sessionChannels.requestChange, { draftId, text });
-  },
-  async publishDraft(draftId, base, revision) {
-    if (!isDraftId(draftId) || !isDraftBase(base)) throw new TypeError("Invalid draft revision");
-    if (revision !== undefined) {
-      if (!isDraftRevision(revision)) throw new Error("INVALID");
-      return readAgent(sessionChannels.publishDraftRevision, isPublishResult, {
-        draftId,
-        base,
-        revision,
-      });
-    }
-    return readAgent(sessionChannels.publishDraft, isPublishResult, { draftId, base });
   },
   async sendMessage(chatId, text) {
     if (!isSessionIdentifier(chatId) || !isAgentInput(text))

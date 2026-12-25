@@ -39,11 +39,7 @@ export function frame(routingId: number, parent: object | null = null) {
   };
 }
 
-export function setup(
-  agent?: Parameters<typeof registerIpc>[0]["agent"],
-  development?: Parameters<typeof registerIpc>[0]["development"],
-  studio?: Parameters<typeof registerIpc>[0]["studio"],
-) {
+export function setup(agent?: Parameters<typeof registerIpc>[0]["agent"]) {
   let destroyed = false;
   const contents = Object.assign(new EventEmitter(), {
     id: 1,
@@ -62,8 +58,6 @@ export function setup(
     webContents: contents as unknown as WebContents,
     actions,
     ...(agent && { agent }),
-    ...(development && { development }),
-    ...(studio && { studio }),
     readSession: vi.fn(async () => view),
     onSessionChange(callback: () => void) {
       changes.on("change", callback);

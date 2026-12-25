@@ -100,10 +100,11 @@ it("projects owned text, bounds a repeated cursor and keeps operation records in
   }
 });
 
-it("rejects temporary, foreign and development metadata before contacting the thread", async () => {
+it("rejects temporary, foreign and non-diagnostic metadata before contacting the thread", async () => {
   for (const metadata of [
     { ...owned, ephemeral: true },
-    { ...owned, mode: "development" as const },
+    { ...owned, mode: "development" },
+    { ...owned, mode: "unknown" },
     { ...owned, profileId: "different" },
     { ...owned, chatId: "different" },
     { ...owned, threadId: "different" },

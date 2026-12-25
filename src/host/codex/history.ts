@@ -100,7 +100,7 @@ interface ThreadMetadata {
   threadId: string;
   profileId: string;
   chatId: string;
-  mode: "diagnostic" | "development";
+  mode: string;
   ephemeral: boolean;
 }
 

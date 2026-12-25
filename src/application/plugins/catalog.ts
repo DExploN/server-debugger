@@ -173,9 +173,6 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         afterStart: () => parent?.afterStart?.() ?? parent?.current() ?? true,
       };
     },
-    published() {
-      return tools.values().map(({ tool }) => ({ ...summary(tool), version: tool.version }));
-    },
     search(this: void, _scope: Scope, query: string): ToolSummary[] {
       const term = query.trim().toLowerCase();
       return values()

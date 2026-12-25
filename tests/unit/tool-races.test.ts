@@ -12,12 +12,10 @@ import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { attachDynamicTools } from "../../src/host/codex/dynamic";
-import { createPluginWorkspace } from "../../src/host/plugins/workspace";
 import { settleIO } from "../fixtures/codex/peer";
 import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
 import { controlledExecutor } from "../fixtures/executor";
 import { gate } from "../fixtures/gate";
-import { versionDirectory } from "../fixtures/plugins/versions";
 import { prod, stage, targets } from "../fixtures/session";
 
 async function setup(atBarrier = false, toolId: "hostname" | "ssh-command" = "hostname") {
@@ -252,62 +250,5 @@ test.each([false, true])(
         ]),
       );
     }
-  },
-);
-
-test.each([false, true])(
-  "development handoff holds RPC authority until transfer (withdrawn: %s)",
-  async (withdrawn) => {
-    const { approval, args, executor, peer, nextPrompt } = await setup(false, "ssh-command");
-    const project = await versionDirectory();
-    onTestFinished(project.close);
-    const workspace = createPluginWorkspace({
-      projectRoot: project.root,
-      stateRoot: project.root,
-      catalog: createCatalog(parseManifest),
-      installer: "/unused",
-      beginInstall: () => () => {},
-    });
-    peer.call("develop", "execute_tool", args);
-    peer.item("execute_tool", args);
-    const { id } = await nextPrompt();
-    const barrier = gate();
-    const transfer = approval.develop(id, async (resolution, current) => {
-      await barrier.wait();
-      return workspace.editPlugin({ id: "handoff", resolution, includeSource: true }, current);
-    });
-    const outcome = withdrawn
-      ? expect(transfer).rejects.toThrow("DENIED")
-      : expect(transfer).resolves.toMatchObject({ id: "handoff", source: "whoami" });
-    try {
-      await settleIO();
-      expect(peer.replies()).toEqual([]);
-      expect(() => approval.decide(id, { kind: "allow" })).toThrow(
-        "Development transfer in progress",
-      );
-      if (withdrawn) {
-        peer.withdraw("develop");
-        await settleIO();
-      }
-    } finally {
-      barrier.release();
-    }
-    await outcome;
-    if (withdrawn) expect(await workspace.readDraft("handoff")).toBeUndefined();
-    else {
-      expect((await workspace.readDraft("handoff"))?.draft.source).toBe("whoami");
-      await vi.waitFor(() =>
-        expect(peer.replies()).toMatchObject([
-          {
-            id: "develop",
-            result: {
-              success: false,
-              contentItems: [{ text: '{"status":"denied"}' }],
-            },
-          },
-        ]),
-      );
-    }
-    expect(executor.starts).toHaveLength(0);
   },
 );

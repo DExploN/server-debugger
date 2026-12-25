@@ -89,7 +89,7 @@ export interface ApprovalPrompt {
 }
 
 export type Decision =
-  | { readonly kind: "allow" | "deny" | "develop" }
+  | { readonly kind: "allow" | "deny" }
   | { readonly kind: "edit"; readonly input: unknown };
 
 export type PromptDecision =
@@ -136,14 +136,13 @@ export interface CommandPrompt {
   readonly warning: string;
   readonly edited: boolean;
   readonly editable: boolean;
-  readonly develop: boolean;
   readonly templateId: string;
   readonly arguments: readonly string[];
 }
 
 export function isPromptDecision(value: unknown): value is PromptDecision {
   return hasFields(value, "kind")
-    ? value.kind === "allow" || value.kind === "deny" || value.kind === "develop"
+    ? value.kind === "allow" || value.kind === "deny"
     : hasFields(value, "kind", "command", "serverId") &&
         value.kind === "edit" &&
         typeof value.command === "string" &&
@@ -227,7 +226,6 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
       "warning",
       "edited",
       "editable",
-      "develop",
       "templateId",
       "arguments",
     ) &&
@@ -242,7 +240,6 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
     (value.effect === "read" || value.effect === "write" || value.effect === "unknown") &&
     typeof value.edited === "boolean" &&
     typeof value.editable === "boolean" &&
-    typeof value.develop === "boolean" &&
     bounded(value.templateId, 256) &&
     isArrayOf(value.arguments, (argument): argument is string => bounded(argument, 65536), 128)
   );

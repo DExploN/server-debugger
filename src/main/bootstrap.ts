@@ -5,16 +5,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
-import {
-  createCompiledPluginInvoker,
-  createFileTools,
-  readTemplate,
-} from "../application/plugins/invoke";
+import { createFileTools, readTemplate } from "../application/plugins/invoke";
 import { createArchiveActions } from "./archive";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
-import { createDevelopment } from "../application/agent/development";
-import { createDiagnosticCatalog } from "../application/agent/diagnostic-catalog";
 import { createCatalog } from "../application/plugins/catalog";
 import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
@@ -23,12 +17,11 @@ import { openAudit } from "../host/audit/jsonl";
 import { createCodexHost } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
 import { buildPlugin, type SourceSet } from "../host/plugins/build";
-import { pluginLimits, watchPlugins } from "../host/plugins/watch";
-import { createPluginWorkspace } from "../host/plugins/workspace";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
 import { observeSshAliases } from "../host/ssh/import";
 import { createContainerLogs } from "./container-logs";
+import { openDiagnosticPlugins } from "./plugins";
 import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
@@ -130,37 +123,11 @@ async function startDesktop() {
   const build = app.isPackaged
     ? (input: SourceSet) => buildPlugin(input, app.getAppPath())
     : buildPlugin;
-  const watcher =
-    isAbsolute(projectRoot) &&
-    (app.isPackaged ? sourceRoot?.isDirectory() : sourceRoot?.isFile()) &&
-    watchPlugins({
-      projectRoot,
-      catalog,
-      build,
-      ...(plugins && { runPlugin: plugins.runPlugin }),
-      report: (id, reason) =>
-        console.warn(id ? `Plugin ${id}: ${reason}` : `Plugin catalog: ${reason}`),
-    });
-  if (watcher) await watcher.ready;
-  else console.warn("Plugin catalog unavailable: expected the application project root");
-  const drafts =
-    watcher &&
-    createPluginWorkspace({
-      projectRoot,
-      stateRoot: app.getPath("userData"),
-      catalog,
-      build,
-      installer: resolve(__dirname, "../workers/plugin-install"),
-      beginInstall: watcher.beginInstall,
-      states: watcher.states,
-      ...(plugins && { runPlugin: plugins.runPlugin }),
-    });
   const prompts = createWorkbenchApproval(session, {
     allowTemplate(template) {
       const review = (template.edition ? pluginGrants : templateGrants).review(template);
       review.allowTemplate(review.key);
     },
-    canDevelop: Boolean(drafts),
   });
   const aliases = observeSshAliases(home, session.updateTargets);
   const transport = { system: { aliases }, sshPath, session };
@@ -194,29 +161,30 @@ async function startDesktop() {
     (scope, pair, request, tool) => comparisons.offer(scope, pair, request, tool),
   );
   const comparisons = createComparisons(session, files, randomUUID, () => false);
+  const project =
+    isAbsolute(projectRoot) && (app.isPackaged ? sourceRoot?.isDirectory() : sourceRoot?.isFile())
+      ? {
+          projectRoot,
+          build,
+          report: (id: string, reason: string) =>
+            console.warn(id ? `Plugin ${id}: ${reason}` : `Plugin catalog: ${reason}`),
+        }
+      : undefined;
+  if (!project) console.warn("Plugin catalog unavailable: expected the application project root");
+  const { watcher, tools } = await openDiagnosticPlugins(
+    { session, catalog, forms: prompts.forms, invokeTool: files.invoke },
+    project,
+    plugins ? plugins.runPlugin : undefined,
+  );
   const localCodex = process.env.SD_CODEX_LOCAL;
   const codex = createCodexHost(
     app.getPath("userData"),
     undefined,
-    createDiagnosticCatalog({
-      session,
-      catalog,
-      forms: prompts.forms,
-      invokeTool: files.invoke,
-      ...(plugins && {
-        run: createCompiledPluginInvoker(catalog.acquire, pluginLimits, plugins.runPlugin),
-      }),
-    }),
+    tools,
     localCodex
       ? { binary: localCodex, home, codexHome: process.env.CODEX_HOME ?? join(home, ".codex") }
       : undefined,
   );
-  const development =
-    drafts &&
-    createDevelopment(drafts, codex.openDevelopmentThread, (notify, ms) => {
-      const timer = setTimeout(notify, ms);
-      return () => clearTimeout(timer);
-    });
   const win = openWindow();
   win.once("closed", () => aliases.close());
   const canSend = (chatId: string) => {
@@ -237,8 +205,6 @@ async function startDesktop() {
         audit.entries(filter),
       ),
       comparisons,
-      ...(development && { development }),
-      ...(drafts && { studio: drafts }),
       readSession: async () => {
         const entries = await audit.entries({});
         const snapshot = session.snapshot();

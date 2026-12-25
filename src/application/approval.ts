@@ -27,7 +27,6 @@ export interface Ticket {
 
 export type Resolution =
   | { readonly kind: "deny" }
-  | { readonly kind: "develop"; readonly plan: Plan; readonly current?: () => boolean }
   | { readonly kind: "approved"; readonly plan: Plan; readonly ticket: Ticket };
 
 interface Binding {
@@ -301,8 +300,6 @@ export function createApproval(ports: ApprovalPorts) {
       review: Review;
       finish: (decision: Decision) => void;
       templateId: string | undefined;
-      verdict: Verdict;
-      developing?: true;
     }
   >();
   const tickets = new WeakMap<Ticket, { review: Review; verdict: ApprovedVerdict }>();
@@ -388,7 +385,7 @@ export function createApproval(ports: ApprovalPorts) {
       ports.dismiss?.(id);
     }
 
-    pending.set(id, { review, finish, templateId, verdict });
+    pending.set(id, { review, finish, templateId });
     try {
       unsubscribe = subscribe(review, cancel);
       if (!pending.has(id)) unsubscribe();
@@ -479,11 +476,6 @@ export function createApproval(ports: ApprovalPorts) {
         if (decision.kind === "allow") {
           return approve(review, verdict === "auto" ? "confirm" : verdict);
         }
-        if (decision.kind === "develop") {
-          const shown = review;
-          const current = () => isCurrent(shown) && evaluateReview(shown) === verdict;
-          return current() ? { kind: "develop", plan: shown.plan, current } : deny;
-        }
         if (decision.kind !== "edit") return deny;
 
         const revised = checks
@@ -523,7 +515,6 @@ export function createApproval(ports: ApprovalPorts) {
 
   function decide(id: string, decision: Decision): void {
     const waiting = pending.get(id);
-    if (waiting?.developing) throw new Error("Development transfer in progress");
     if (waiting && canDecide(waiting.review, waiting.templateId)) {
       try {
         const answer =
@@ -537,37 +528,6 @@ export function createApproval(ports: ApprovalPorts) {
     }
     waiting?.finish(deny);
     throw new Error("Approval prompt is no longer active");
-  }
-
-  async function develop<T>(
-    id: string,
-    transfer: (
-      resolution: Extract<Resolution, { kind: "develop" }>,
-      current: () => boolean,
-    ) => Promise<T>,
-  ): Promise<T> {
-    const waiting = pending.get(id);
-    if (!waiting || waiting.developing) throw new Error("DENIED");
-    const { review, verdict } = waiting;
-    const { action } = review.plan;
-    const current = () =>
-      pending.get(id) === waiting && isCurrent(review) && evaluateReview(review) === verdict;
-    if (
-      action.kind !== "ssh" ||
-      action.command.kind !== "text" ||
-      action.redirect ||
-      action.targetIds.length !== 1 ||
-      !current()
-    )
-      throw new Error("DENIED");
-    waiting.developing = true;
-    try {
-      const value = await transfer({ kind: "develop", plan: review.plan, current }, current);
-      if (!current()) throw new Error("DENIED");
-      return value;
-    } finally {
-      waiting.finish(deny);
-    }
   }
 
   function decideTemplate(id: string, allow: boolean): void {
@@ -616,8 +576,6 @@ export function createApproval(ports: ApprovalPorts) {
     propose,
     decide,
     decideTemplate,
-    develop,
-    isDeveloping: (id: string) => pending.get(id)?.developing === true,
     consume,
     cancel: (id: string) => pending.get(id)?.finish(deny),
     pendingCount: () => pending.size,

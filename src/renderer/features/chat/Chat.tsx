@@ -13,10 +13,7 @@ const statuses = {
   withheld: "Результат скрыт",
 };
 
-export function Chat({
-  chatId,
-  onDevelop,
-}: ChatProps & { onDevelop?(this: void, id: string): Promise<void> }) {
+export function Chat({ chatId }: ChatProps) {
   const { chat, actions, ready, servers } = useChat(chatId);
   function focusAfterPrompt() {
     const region = document.getElementById("messages");
@@ -54,7 +51,6 @@ export function Chat({
           disabled={!ready}
           prompt={prompt}
           servers={selected}
-          {...(onDevelop && { onDevelop })}
         />
       ))}
       {chat?.comparisons?.map((proposal) => (

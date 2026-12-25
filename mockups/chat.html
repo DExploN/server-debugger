@@ -82,26 +82,6 @@ textarea{width:100%;resize:vertical;display:block}
 .compose-actions{gap:1px}
 .compose-actions button{font-size:13px;color:#676c75;padding:7px 5px;gap:5px}
 .compose-actions [data-action=results]{color:var(--blue);font-weight:600;padding-inline:9px;background:#f1f5ff}
-#pluginsNav{margin-top:12px}
-#pluginsNav.active{background:#e6edff;color:#194abb}
-#utilities{overflow:auto}
-#catalog{padding-block:40px}
-#catalog h2{font-size:24px}
-#catalog p{margin-top:8px;color:#5e6470}
-#catalog .approval{padding:19px;overflow-wrap:anywhere}
-#catalog .db{flex:none}
-#catalog .summary{flex:1;min-width:0}
-#studio{display:grid;grid-template-columns:minmax(0,1fr) minmax(325px,39%);flex:1;min-height:0}
-#studio[hidden]{display:none}
-#discussion{display:flex;flex-direction:column;padding:0 24px;min-width:0;min-height:0}
-#conversation{flex:1;overflow:auto;overflow-wrap:anywhere;padding-block:12px}
-#discussion form{margin:12px 0 24px}
-#wish{resize:none;border:none;padding:6px;margin-bottom:8px}
-#spec{overflow:auto;background:#f8f9fb;border-left:1px solid var(--line);padding:24px;overflow-wrap:anywhere}
-#spec pre{background:white;border:1px solid var(--line)}
-#spec input,#spec textarea{background:white;border:1px solid var(--line);border-radius:8px;padding:9px}
-#spec .field{margin:14px 0 6px}
-#spec .primary{width:100%;margin:18px 0 10px}
 .compose-actions .send{height:34px;width:34px;border-radius:50%;background:var(--blue);color:#fff}
 .send:disabled{background:#e7e9ed;opacity:1;color:#969ba4}
 dialog{width:min(688px,95vw);max-height:94dvh;border:1px solid #dedfe2;padding:0;border-radius:19px;color:inherit;box-shadow:0 18px 95px #141e3930}
@@ -161,7 +141,6 @@ select{font:inherit;color:inherit;background:white;border:1px solid #d6d9df;padd
   <button class="new border" data-action="new" data-icon="new">Новый чат</button>
   <button class="item" data-action="search" data-icon="search">Поиск <kbd class="end">Ctrl K</kbd></button>
   <nav aria-label="Чаты" id="chats"></nav>
-  <button class="item" id="pluginsNav" data-action="plugins" data-icon="puzzle">Плагины</button>
 </aside>
 <main id="diagnostics">
   <header class="row">
@@ -181,37 +160,6 @@ select{font:inherit;color:inherit;background:white;border:1px solid #d6d9df;padd
    </div>
   </footer>
 </main>
-<main id="utilities" hidden>
- <header class="row">
-  <button data-action="returnChat">← К чату</button>
-  <h1>Плагины</h1>
-  <button class="end border" id="toCatalog" data-action="plugins">Каталог</button>
- </header>
- <section class="width" id="catalog">
-  <div class="row spread"><h2>Серверные утилиты</h2><button class="primary" data-icon="new" data-action="newPlugin">Новый плагин</button></div>
-  <p>Агент запрашивает утилиту в ходе диагностики. Server Debugger проверяет разрешения и выполняет операцию на указанном сервере.</p>
-  <div id="toolsList"></div>
- </section>
- <section id="studio" hidden>
-  <div id="discussion">
-   <div id="conversation" aria-live="polite"></div>
-   <form class="composer" id="requestChange">
-    <textarea rows="2" id="wish" required aria-label="Пожелание агенту" placeholder="Например, добавь фильтр по коду 502"></textarea>
-    <div class="row"><span class="muted">Разработка с агентом · без выполнения</span><button class="primary end">Отправить</button></div>
-   </form>
-  </div>
-  <form id="spec">
-   <h2>Черновик утилиты</h2>
-   <label class="field" for="toolName">Название</label><input id="toolName" required>
-   <label class="field" for="purpose">Назначение</label><textarea rows="3" id="purpose" required></textarea>
-   <div id="context"></div>
-   <div class="field">Параметры и вывод</div>
-   <div id="changes"></div>
-   <button class="primary">Сохранить в каталог</button>
-   <p class="muted">Сохранение действует до перезагрузки страницы. Оно не даёт разрешения на запуск и не отменяет подтверждения.</p>
-  </form>
- </section>
-</main>
 <dialog id="modal" aria-labelledby="caption"></dialog>
 <script>
 const $ = id => document.getElementById(id)
@@ -222,7 +170,6 @@ const paths = {
  search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5',
  panel:'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M9 4v16',
  server:'M5 3h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM5 14h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2ZM7 6.5h.5M7 17.5h.5',
- puzzle:'M4 4h6a3 3 0 1 1 6 0h4v5a3 3 0 1 1 0 6v5h-6a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6Z',
  at:'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 8v6c0 5 6 2 6-2A10 10 0 1 0 16 21',
  up:'M12 20V4m-7 7 7-7 7 7',
  right:'m9 6 6 6-6 6', down:'m6 9 6 6 6-6', arrow:'M4 12h16m-6-6 6 6-6 6',
@@ -254,7 +201,7 @@ const restart='docker compose -p shop restart nginx'
 const targetSelect=(id,target='',label='Сервер')=>`<label>${label} <select required id="${id}"><option value="">Выберите сервер</option>${hosts.map(h=>`<option ${target===h?'selected':''}>${h}</option>`).join('')}</select></label>`
 const modal=$('modal'), draft=$('draft')
 function chatButton(c){
- return `<button class="item ${c===active&&$('utilities').hidden?'active':''}" data-index="${sessions.indexOf(c)}" ${c===active&&$('utilities').hidden?'aria-current="true"':''}>${icon('chat')}<span class="clip">${esc(c.name)}</span>${c===demo&&demo.status==='pending'?'<span class="dot amber end" aria-label="Нужно подтверждение"></span>':''}</button>`
+ return `<button class="item ${c===active?'active':''}" data-index="${sessions.indexOf(c)}" ${c===active?'aria-current="true"':''}>${icon('chat')}<span class="clip">${esc(c.name)}</span>${c===demo&&demo.status==='pending'?'<span class="dot amber end" aria-label="Нужно подтверждение"></span>':''}</button>`
 }
 function nav(){
  $('chats').innerHTML='<div class="section">Диагностика</div>'+sessions.map(chatButton).join('')
@@ -290,7 +237,6 @@ function render(bottom=false){
  else $('thread').scrollTop=0
 }
 function switchTo(c){
- returnChat()
  modal.close()
  active.draft=draft.value
  active=c
@@ -321,7 +267,7 @@ function review(initial=true,target='',original=initialSQL){
  `<label class="mode"><input type="radio" name="mode" value="${key}" ${key==='private'?'checked':''}><span>${label}<small>${help}</small></span></label>`).join('')}
  </fieldset>
  <div class="muted">Демо · Текст SQL попадёт в журнал. Закрытые строки в файл не записываются.</div>
- <div class="modal-foot row"><button class="quiet" type="button" data-action="plugin">${icon('puzzle')}Создать плагин</button>
+ <div class="modal-foot row">
  <button type="button" class="end" data-action="close">Отмена</button><button class="primary">Выполнить</button></div></form>`)
  $('review').onsubmit=e=>{
   e.preventDefault()
@@ -441,9 +387,9 @@ function ssh(original='',host=''){
  <label class="field" for="command">Команда SSH · можно изменить</label>
  <textarea id="command" required rows="3" spellcheck="false">${esc(original)}</textarea>
  <p class="muted">В консоль попадёт окончательная команда. Не вводите секреты.</p>
- <div class="modal-foot row"><button type="button" id="sshPlugin">Создать плагин</button>
+ <div class="modal-foot row">
  <button type="button" class="end" data-action="close">Отмена</button><button class="primary">Выполнить</button></div></form>`)
- $('sshPlugin').onclick=()=>fromCommand('command','SSH')
+ modal.addEventListener('close',()=>draft.focus(),{once:true})
  $('commandForm').onsubmit=e=>{
   e.preventDefault()
   if(!$('command').value.trim())return $('command').focus()
@@ -521,114 +467,6 @@ function search(){
  $('query').oninput()
  $('query').focus()
 }
-const tools=[
- {name:'Журнал nginx',purpose:'Ищет ошибки в последних строках журнала на одном или двух серверах.',changes:['По умолчанию за 2 минуты, до 50 строк']},
- {name:'Сравнение конфигураций nginx',purpose:'Сопоставляет файлы nginx.conf по SFTP. Замена файла требует отдельного подтверждения.',changes:['Источник и назначение','Различия по строкам']},
- {name:'Блокировки PostgreSQL',purpose:'Показывает ожидающие процессы и блокирующие PID после согласования SQL.',changes:['PID, приложение, время ожидания, блокирующий PID']}
-]
-let editing
-function returnChat(){
- $('utilities').hidden=true
- $('diagnostics').hidden=false
- $('pluginsNav').classList.remove('active')
- nav()
-}
-function plugins(){
- modal.close()
- $('diagnostics').hidden=true
- $('utilities').hidden=false
- $('pluginsNav').classList.add('active')
- nav()
- $('studio').hidden=$('toCatalog').hidden=true
- $('catalog').hidden=false
- $('toolsList').innerHTML=tools.map((tool,i)=>`
-  <article class="approval row">
-   <span class="db">${icon('terminal')}</span>
-   <div class="summary"><strong>${esc(tool.name||tool.work.name||'Новый плагин')}</strong>
-    ${tool.work?'<span class="muted"> · Черновик</span>':''}
-    <p>${esc(tool.purpose||tool.work.purpose||'Назначение пока не задано')}</p>
-    ${tool.changes?.length?`<div class="muted">${esc(tool.changes.join(' · '))}</div>`:''}</div>
-   <button class="border" data-tool="${i}">${tool.work?'Продолжить':'Редактировать'}</button>
-  </article>`).join('')
-}
-function fromCommand(id,kind){
- const field=$(id)
- if(!field.value.trim())return field.focus()
- field.setCustomValidity('')
- field.oninput=()=>field.setCustomValidity('')
- if(/(?:password|passwd|token|secret|api[_-]?key|authorization|--user|(?:^|\s)-u\s|mysql\b.*\s-p\S|sshpass\b|:\/\/[^\s/]+@|BEGIN .*PRIVATE KEY)/i.test(field.value)){
-  field.setCustomValidity('Уберите учётные данные из команды перед созданием плагина.')
-  return field.reportValidity()
- }
- editTool({context:field.value,kind,work:{name:'Проверка '+kind,purpose:kind==='SQL'?'Получить выборку после согласования запроса.':'Показать вывод команды и код завершения.',changes:[]}})
-}
-function editTool(tool){
- plugins()
- if(!tools.includes(tool))tools.unshift(tool)
- editing=tool
- const work=tool.work??={name:tool.name||'',purpose:tool.purpose||'',changes:[...(tool.changes||[])]}
- $('catalog').hidden=true
- $('studio').hidden=$('toCatalog').hidden=false
- $('toolName').value=work.name
- $('purpose').value=work.purpose
- $('context').innerHTML=tool.context?`<div class="field">Исходный текст · ${tool.kind}</div><pre>${esc(tool.context)}</pre>`:''
- $('conversation').innerHTML=assistant('Я помогу описать серверную утилиту. '+(tool.context?'Перенёс текст из согласования. ':'')+'Какие данные нужно вернуть?')+(tool.history||'')
- $('wish').value=work.wish||''
- $('spec').scrollTop=0
- updateDraft()
- $('wish').focus()
-}
-function updateDraft(){
- $('changes').textContent=editing.work.changes.join(' · ')||'Пока не заданы'
- $('conversation').scrollTop=$('conversation').scrollHeight
-}
-$('toolName').oninput=e=>editing.work.name=e.target.value
-$('purpose').oninput=e=>editing.work.purpose=e.target.value
-$('wish').oninput=e=>editing.work.wish=e.target.value
-function proposal(text){
- const code=text.match(/\b[1-5]\d\d\b/)
- const minutes=text.match(/(\d+)\s*мин/i)
- const lines=text.match(/(\d+)\s*строк/i)
- const changes=[]
- if(code)changes.push('Фильтр HTTP '+code[0])
- if(minutes)changes.push('Период за последние '+minutes[1]+' мин')
- if(lines)changes.push('Лимит строк — '+lines[1])
- if(/json/i.test(text))changes.push('Формат ответа JSON')
- if(/ошиб/i.test(text)&&!code)changes.push('Только записи с ошибками')
- if(/диск/i.test(text))changes.push('Точка монтирования, свободное место и процент заполнения')
- if(/hostname|имя сервера/i.test(text))changes.push('Имя сервера в каждой строке')
- if(/время|длительн/i.test(text))changes.push('Время выполнения в миллисекундах')
- return changes.join(' · ')||'Поле отчёта «'+text+'»'
-}
-console.assert(proposal('код 502 за 5 минут')==='Фильтр HTTP 502 · Период за последние 5 мин')
-$('wish').onkeydown=e=>{
- if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('requestChange').requestSubmit()}
-}
-$('requestChange').onsubmit=e=>{
- e.preventDefault()
- const text=$('wish').value.trim()
- if(!text)return
- const work=editing.work
- const change=proposal(text)
- work.changes.push(change)
- if(!work.name)work.name=$('toolName').value=/диск/i.test(text)?'Использование диска':text.slice(0,48)
- if(!work.purpose)work.purpose=$('purpose').value=text
- const turn=user(text)+assistant('Добавил в черновик пункт <strong>'+esc(change)+'</strong>.')
- editing.history=(editing.history||'')+turn
- $('conversation').insertAdjacentHTML('beforeend',turn)
- work.wish=$('wish').value=''
- updateDraft()
-}
-$('spec').onsubmit=e=>{
- e.preventDefault()
- const {name,purpose,changes}=editing.work
- if(!name.trim())return $('toolName').focus()
- if(!purpose.trim())return $('purpose').focus()
- Object.assign(editing,{name,purpose,changes})
- delete editing.work
- plugins()
-}
-
 const actions={
  close:()=>modal.close(),sidebar:()=>{$('sidebar').hidden=!$('sidebar').hidden},
  new:()=>create({name:'Новый чат',answer:'Что проверить? Укажите prod-web, stage-web или оба сервера.'}),
@@ -638,13 +476,12 @@ const actions={
  table:()=>viewResult(demo.resultIndex),preview,back:()=>{note=$('note').value;picker()},
  all:()=>viewResult(demo.resultIndex),
  results:()=>show('Результаты чата',active.results?.map((r,i)=>`<button class="item border" data-result="${i}">${icon('db')}${r.host} · ${r.mode==='save'?'@result':r.mode==='agent'?'У агента':'Только вам'} <span class="clip">${esc(r.sql)}</span></button>`).join('')||'<p>В этом чате пока нет результатов запросов.</p>'),
- diff,plugins,returnChat,newPlugin:()=>editTool({}),plugin:()=>fromCommand('sql','SQL')
+ diff
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('button')
  if(!b){if(innerWidth<=800&&!e.target.closest('aside'))$('sidebar').hidden=true;return}
  if(b.dataset.index!==undefined)switchTo(sessions[b.dataset.index])
- else if(b.dataset.tool!==undefined)editTool(tools[b.dataset.tool])
  else if(b.dataset.result!==undefined)viewResult(+b.dataset.result)
  else if(b.dataset.copy)copy(b.dataset.copy)
  else if(b.dataset.action)actions[b.dataset.action]()

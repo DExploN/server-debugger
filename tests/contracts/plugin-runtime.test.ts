@@ -1,13 +1,19 @@
+import hostname from "../../plugins/hostname/plugin.json";
+import { toolResponse } from "../../src/application/agent/tools";
+import { attachDynamicTools } from "../../src/host/codex/dynamic";
+import { openDiagnosticPlugins } from "../../src/main/plugins";
+import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
+import { version, versionDirectory, versionedId } from "../fixtures/plugins/versions";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, open, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { buildPlugin } from "../../src/host/plugins/build";
 import { createPluginRuntime } from "../../src/host/plugins/runtime";
 import { createCompiledPluginInvoker } from "../../src/application/plugins/invoke";
@@ -560,3 +566,92 @@ test.each([false, true])(
     }
   },
 );
+
+test("checks external bundles and refreshes the catalog in a live diagnostic turn", async () => {
+  const f = await sdkFixture();
+  const files = await versionDirectory();
+  onTestFinished(files.close);
+  await files.install(version(1));
+  const declaration = "fixture.hostname";
+  await mkdir(join(files.root, "plugins", declaration));
+  await writeFile(
+    join(files.root, "plugins", declaration, "plugin.json"),
+    JSON.stringify({ ...hostname, id: declaration }),
+  );
+  await mkdir(join(files.root, "plugins", ".draft-leftover"));
+  const report = vi.fn();
+  const { watcher, tools } = await openDiagnosticPlugins(
+    { session: f.session, catalog: f.catalog, invokeTool: f.ports.invokeTool },
+    { projectRoot: files.root, report, intervalMs: 60_000 },
+    runtime.runPlugin,
+  );
+  if (!watcher) throw new Error("Missing watcher");
+  onTestFinished(() => watcher.close());
+  expect(report).not.toHaveBeenCalled();
+
+  const peer = await toolPeer();
+  const router = attachDynamicTools(peer.transport, {
+    scope: f.session.contextScope(f.scope.chatId),
+    profileId: "fixture",
+    threadId,
+    tools,
+  });
+  router.start(turnId);
+  onTestFinished(() => {
+    router.close();
+    peer.close();
+  });
+  async function request(id: number, tool: string, args: object) {
+    const callId = String(id);
+    peer.item(tool, args, { id: callId });
+    peer.call(id, tool, args, { callId });
+    await vi.waitFor(() => expect(peer.replies()).toHaveLength(id));
+    return peer.replies().at(-1);
+  }
+
+  const first = tools.describe(f.scope, versionedId)!;
+  expect(await request(1, "search_tools", { query: "fixture." })).toMatchObject({
+    id: 1,
+    result: { success: true, contentItems: [{ text: expect.stringContaining(declaration) }] },
+  });
+  expect(tools.describe(f.scope, declaration)).toMatchObject({ id: declaration });
+  expect(first.description).toBe("schema1");
+
+  await files.install(version(2, "export default () => missing;"));
+  await watcher.scan();
+  expect(report).toHaveBeenCalledWith(versionedId, "TYPE_ERROR");
+  expect(tools.describe(f.scope, versionedId)?.revision).toBe(first.revision);
+
+  await files.install(version(2));
+  await watcher.scan();
+  const next = tools.describe(f.scope, versionedId)!;
+  expect(next.revision).not.toBe(first.revision);
+  expect(await request(2, "describe_tool", { toolId: versionedId })).toEqual({
+    id: 2,
+    result: toolResponse(true, {
+      id: next.id,
+      name: next.name,
+      description: "schema2",
+      revision: next.revision,
+      input: {},
+    }),
+  });
+  expect(
+    await request(3, "execute_tool", { toolId: versionedId, revision: first.revision, args: {} }),
+  ).toEqual({
+    id: 3,
+    result: toolResponse(false, { code: "STALE", message: "Call describe_tool again" }),
+  });
+  expect(
+    await request(4, "execute_tool", { toolId: versionedId, revision: next.revision, args: {} }),
+  ).toEqual({
+    id: 4,
+    result: toolResponse(true, {
+      status: "ok",
+      output: { status: "ok", stdout: { value: "code2", sources: ["public"] } },
+    }),
+  });
+  await files.removeBundle();
+  await watcher.scan();
+  expect(tools.describe(f.scope, versionedId)).toBeUndefined();
+});

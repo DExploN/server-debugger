@@ -3,7 +3,7 @@ import type { ResultId, ResultView } from "../contracts/results";
 import type { SdkComparison } from "../contracts/sdk";
 import type { Plan } from "../domain/action";
 import type { Facts } from "../domain/policy";
-import type { ActionGuard, createApproval, Resolution } from "./approval";
+import type { ActionGuard, createApproval } from "./approval";
 import type { FilePreview } from "../contracts/files";
 import type { Audit, DiagnosticPage, Outcome } from "./audit-types";
 import type { createResults } from "./results";
@@ -101,10 +101,6 @@ export interface ExecutionPorts {
   readonly executor: Executor;
   readonly approval: Pick<ReturnType<typeof createApproval>, "propose" | "consume">;
   readonly maxPending: number;
-  onDevelop?(
-    resolution: Extract<Resolution, { kind: "develop" }>,
-    current: () => boolean,
-  ): Promise<void>;
   readonly results?: Pick<ReturnType<typeof createResults>, "save" | "read">;
   publishOperatorResult?(scope: Scope, resultId: ResultId): void;
   publishContainerLog?(scope: Scope, seq: number, output: ContainerLogView): void;

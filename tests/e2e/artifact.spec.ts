@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -7,49 +6,6 @@ import type {} from "../../src/renderer/platform/ide";
 import { privateDesktopEnv, test } from "./desktop-fixture";
 
 const packagePath = "/opt/server-debugger";
-
-async function writePlugin(project: string, id: string, scripted: boolean) {
-  const base = join(project, "plugins", id);
-  await mkdir(base, { recursive: true, mode: 0o700 });
-  const source = "export default () => 'artifact result';\n";
-  const examples = JSON.stringify([{ args: {}, stdout: "artifact result" }]);
-  const digest = (body: string) => createHash("sha256").update(body).digest("hex");
-  if (scripted) {
-    await mkdir(join(base, "tests"), { mode: 0o700 });
-    await writeFile(join(base, "index.ts"), source);
-    await writeFile(join(base, "tests/contract.json"), examples);
-  }
-  await writeFile(
-    join(base, "plugin.json"),
-    JSON.stringify({
-      id,
-      name: id,
-      description: "Synthetic artifact fixture",
-      version: "1.0.0",
-      sdkVersion: "1.0.0",
-      capabilities: ["ssh"],
-      result: { type: "text", maxBytes: 1024 },
-      ...(scripted
-        ? {
-            input: {},
-            streams: [],
-            templates: [],
-            entry: "index.ts",
-            files: {
-              "index.ts": digest(source),
-              "tests/contract.json": digest(examples),
-            },
-          }
-        : {
-            input: { target: { type: "string", required: true, minLength: 1, maxLength: 128 } },
-            templates: [
-              { id: "hostname", target: "target", executable: "/usr/bin/hostname", args: [] },
-            ],
-            streams: ["stdout"],
-          }),
-    }),
-  );
-}
 
 test("starts and closes the current portable application from an isolated directory", async ({
   profile,
@@ -61,11 +17,13 @@ test("starts and closes the current portable application from an isolated direct
     runId: string;
   };
   expect(manifest.runId).toBe(runId);
+  const workers = join(appPath, "dist/workers");
+  for (const component of ["index.cjs", "plugin-launcher", "sandbox.node"])
+    await expect(access(join(workers, component))).resolves.toBeUndefined();
+  await expect(access(join(workers, "plugin-install"))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(access("/workspace/src")).rejects.toMatchObject({ code: "ENOENT" });
   await expect(access("/home/node/out/dist")).rejects.toMatchObject({ code: "ENOENT" });
   const project = join(dirname(profile), "fixture-project");
-  await writePlugin(project, "artifact-simple", false);
-  await writePlugin(project, "artifact-program", true);
   const graph = JSON.parse(await readFile(join(appPath, "dist/main/graph.json"), "utf8")) as {
     chunks: Array<{ modules: string[] }>;
   };
@@ -82,6 +40,13 @@ test("starts and closes the current portable application from an isolated direct
   const oldTargets = JSON.stringify([{ id: "ofset-test", alias: "ofset-test" }]);
   const oldConfig = "Host legacy\n    HostName legacy.invalid\n";
 
+  await mkdir(project, { mode: 0o700 });
+  const legacyDraft = join(profile, "plugin-drafts");
+  const legacyStage = join(project, "plugins/.draft-old");
+  for (const directory of [legacyDraft, legacyStage]) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(join(directory, "fixture"), "existing plugin data");
+  }
   const sessions = new Set();
   let firstGrants: string | undefined;
   const archives = join(profile, "archives");
@@ -150,12 +115,11 @@ test("starts and closes the current portable application from an isolated direct
       expect(initial.targetImport).toMatchObject({ status: "ready", servers: [] });
       expect(initial.chats).toEqual([]);
       sessions.add(initial.sessionId);
-      expect(await page.evaluate(() => window.ide.listPlugins())).toEqual([
-        expect.objectContaining({ id: "artifact-program", status: "ready", version: "1.0.0" }),
-        expect.objectContaining({ id: "artifact-simple", status: "ready", version: "1.0.0" }),
-      ]);
       const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
       if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+      await expect(page.getByRole("button", { name: "Плагины", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Студия разработки" })).toHaveCount(0);
+      expect(await page.evaluate(() => "listPlugins" in window.ide)).toBe(false);
       await page.locator("button.new-chat").click();
       const input = page.getByRole("textbox", { name: "Сообщение" });
       await expect(page.locator('label[for="draft"]')).toHaveCount(0);
@@ -270,6 +234,8 @@ test("starts and closes the current portable application from an isolated direct
     }
   }
   expect(sessions.size).toBe(2);
+  for (const directory of [legacyDraft, legacyStage])
+    expect(await readFile(join(directory, "fixture"), "utf8")).toBe("existing plugin data");
   expect(await readFile(join(profile, "targets.json"), "utf8")).toBe(oldTargets);
   expect(await readFile(join(profile, "config"), "utf8")).toBe(oldConfig);
 });

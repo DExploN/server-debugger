@@ -226,88 +226,7 @@ test("unsubscribe explicitly and revoke subscriptions on navigation and destruct
   expect(contents.eventNames()).toEqual([]);
 });
 
-test("development requests use the confirmed document and drop late replies", async () => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const thread = { draftId: "draft", threadId: "dev-thread", base: null, turns: [] };
-  const startDevelopment = vi.fn(async () => thread);
-  const requestChange = vi.fn(async (_id: string, _text: string, current = () => true) => {
-    entered.resolve();
-    await release.promise;
-    expect(current()).toBe(false);
-  });
-  const publishDraft = vi.fn(async () => "published" as const);
-  const { bind, invoke, startNavigation, commitNavigation, contents } = setup(undefined, {
-    startDevelopment,
-    requestChange,
-    publishDraft,
-  });
-  const old = await bind("draft-document");
-  expect(await invoke("startDevelopment", { ...old, draftId: "../outside" })).toEqual(denied);
-  expect(await invoke("startDevelopment", { ...old, draftId: "draft", chatId: "other" })).toEqual(
-    denied,
-  );
-  expect(
-    await invoke("startDevelopment", { ...old, draftId: "draft" }, frame(3, contents.mainFrame)),
-  ).toEqual(denied);
-  expect(startDevelopment).not.toHaveBeenCalled();
-  expect(await invoke("startDevelopment", { ...old, draftId: "draft" })).toEqual({
-    ok: true,
-    value: thread,
-  });
-  const pending = invoke("requestChange", { ...old, draftId: "draft", text: "change" });
-  await entered.promise;
-  startNavigation();
-  commitNavigation();
-  const fresh = await bind("fresh-document");
-  release.resolve();
-  expect(await pending).toEqual(denied);
-  expect(await invoke("publishDraft", { ...old, draftId: "draft", base: null })).toEqual(denied);
-  expect(await invoke("publishDraft", { ...fresh, draftId: "draft", base: "invalid" })).toEqual(
-    denied,
-  );
-  expect(publishDraft).not.toHaveBeenCalled();
-  expect(await invoke("publishDraft", { ...fresh, draftId: "draft", base: null })).toEqual({
-    ok: true,
-    value: "published",
-  });
-});
-
-test("a studio document cannot publish without the working-copy revision", async () => {
-  const publishDraft = vi.fn(async () => "published" as const);
-  const { bind, invoke } = setup(
-    undefined,
-    {
-      startDevelopment: () => Promise.reject(new Error("Unexpected start")),
-      requestChange: () => Promise.reject(new Error("Unexpected change")),
-      publishDraft,
-    },
-    {
-      listPlugins: () => Promise.resolve([]),
-      editPlugin: () => Promise.reject(new Error("Unexpected edit")),
-      readView: () => Promise.reject(new Error("Unexpected read")),
-      updateDraft: () => Promise.reject(new Error("Unexpected update")),
-    },
-  );
-  const binding = await bind("studio-document");
-  const target = { ...binding, draftId: "draft", base: null };
-  expect(await invoke("publishDraft", target)).toEqual(denied);
-  expect(await invoke("publishDraftRevision", { ...target, revision: null })).toEqual(denied);
-  expect(publishDraft).not.toHaveBeenCalled();
-  const revision = "00000000-0000-0000-0000-000000000000";
-  expect(await invoke("publishDraftRevision", { ...target, revision })).toEqual({
-    ok: true,
-    value: "published",
-  });
-  expect(publishDraft).toHaveBeenCalledExactlyOnceWith(
-    "draft",
-    null,
-    expect.any(Function),
-    revision,
-  );
-});
-
-test("retired database channels and decisions are rejected by the Desktop contract", async () => {
+test("retired database and studio channels and decisions are rejected by the Desktop contract", async () => {
   const { bind, invoke, hasHandler } = setup();
   expect(await invoke("snapshot", await bind("legacy-operations"))).toEqual(snapshot);
   for (const name of [
@@ -318,9 +237,19 @@ test("retired database channels and decisions are rejected by the Desktop contra
     "previewCells",
     "discardPreview",
     "shareCells",
+    "listPlugins",
+    "editPlugin",
+    "readDraft",
+    "updateDraft",
+    "developPrompt",
+    "startDevelopment",
+    "requestChange",
+    "publishDraftRevision",
+    "publishDraft",
   ]) {
     expect(hasHandler(`session:${name}:v1`)).toBe(false);
   }
+  expect(isPromptDecision({ kind: "develop" })).toBe(false);
   expect(isPromptDecision({ kind: "beginSqlEdit" })).toBe(false);
   expect(
     isPromptDecision({

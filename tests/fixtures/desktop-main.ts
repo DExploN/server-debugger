@@ -1,5 +1,4 @@
 import { operatorTurn } from "./operator-session";
-import { desktopStudio } from "./desktop-studio";
 import { desktopApproval } from "./desktop-approval";
 import { createAgentSessions } from "../../src/application/agent/session";
 import { observeSshAliases } from "../../src/host/ssh/import";
@@ -41,7 +40,6 @@ let useOperator = false;
 let clock = Date.now;
 const now = () => clock();
 let archivePath: string | undefined;
-let studio: Awaited<ReturnType<typeof desktopStudio>>;
 
 function snapshot(): SessionView {
   const current = session.snapshot();
@@ -77,7 +75,6 @@ const controls = {
     archivePath = path;
   },
   archiveActivity: () => approvals.controls.report(),
-  studio: () => studio.controls,
   operator() {
     useOperator = true;
     liveAudit = true;
@@ -149,8 +146,7 @@ globalThis.desktopTest = controls;
 app
   .whenReady()
   .then(async () => {
-    studio = await desktopStudio(app.getPath("userData"), session);
-    approvals = await desktopApproval(session, app.getPath("userData"), studio.sshSources, now);
+    approvals = await desktopApproval(session, app.getPath("userData"), now);
     agent = createAgentSessions(
       session,
       (scope) => {
@@ -169,7 +165,7 @@ app
             if (importing) diagnosticAliases.set(scope.chatId, session.selectedAliases(scope));
             const id = crypto.randomUUID();
             const messages = useOperator
-              ? await operatorTurn(approvals, studio, scope, id, text)
+              ? await operatorTurn(approvals, scope, id, text)
               : undefined;
             return {
               id,
@@ -186,8 +182,6 @@ app
     closing = attachSession(win, session, {
       approval: approvals.prompts,
       readContainerLog: approvals.containerLogs.read,
-      studio: studio.studio,
-      development: studio.development,
       comparisons: approvals.comparison.comparisons,
       agent,
       archives: createArchiveActions(
