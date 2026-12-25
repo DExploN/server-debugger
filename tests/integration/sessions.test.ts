@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 const source = new URL("../../src/", import.meta.url).href;
@@ -155,13 +156,64 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
 
   const rawJournal = await journalFiles(core.profile);
   const privateExport = (await archive.exportLog(owner, { kind: "live" }, {})).bytes;
+  const archivePath = join(core.profile, "saved-export.jsonl");
+  await writeFile(archivePath, privateExport, { mode: 0o600 });
   const finalArchive = archive.load(owner, privateExport);
   const reexport = (await archive.exportLog(owner, { kind: "archive", id: finalArchive.id }, {}))
     .bytes;
   assert.deepEqual(reexport, privateExport);
   assert.deepEqual(leakSites({ rawJournal, privateExport, reexport }, [continuationMarker]), []);
+  const context = core.session.contextScope(a.chatId);
+  const onlyB = core.session.actionScope(context, ["test-stage"]);
+  const both = core.session.actionScope(context, ["test-prod", "test-stage"]);
+  assert.ok(onlyB && both);
+  const waiting = core.ssh(both, "selected-pair", "printf pair");
+  const stale = await operator.prompt();
+  const beforeRevocation = { ...starts };
+  core.session.setServers(a.chatId, ["server-2"]);
+  assert.equal((await waiting).status, "denied");
+  assert.deepEqual(starts, beforeRevocation);
+  assert.throws(() => approval.decide(stale.id, proceed));
+  const surviving = core.ssh(onlyB, "surviving-target", "printf stage", "test-stage");
+  await allow();
+  assert.equal((await surviving).status, "ok");
+  core.session.setServers(a.chatId, ["server-1", "server-2"]);
+  assert.equal(core.session.current(both), false);
+  assert.equal(core.session.current(onlyB), true);
   await core.session.closeChat(a.chatId);
   assert.equal(core.consoleOutput.read(a.chatId, diagnosticRow.seq), undefined);
+  await core.session.close();
+  const reopened = await initiate(core.profile, diagnosticRow.session);
+  try {
+    const rows = await reopened.audit.entries({});
+    const restored = rows.find(
+      ({ session, seq }) => session === diagnosticRow.session && seq === diagnosticRow.seq,
+    );
+    assert.equal(restored?.status, "error");
+    assert.equal(restored?.type === "SSH" && restored.code, 7);
+    assert.equal(reopened.consoleOutput.read(a.chatId, diagnosticRow.seq), undefined);
+    assert.deepEqual(leakSites({ rows }, [continuationMarker]), []);
+  } finally {
+    await reopened.session.close();
+  }
+  const restarted = await initiate(core.profile, randomUUID());
+  try {
+    assert.deepEqual(await restarted.audit.entries({}), []);
+    const saved = restarted.archive.load(owner, await readFile(archivePath));
+    const exported = await restarted.archive.exportLog(
+      owner,
+      { kind: "archive", id: saved.id },
+      {},
+    );
+    assert.deepEqual(exported.bytes, privateExport);
+    assert.ok(
+      readArchive(exported.bytes).entries.some(
+        (row) => "version" in row && row.seq === diagnosticRow.seq && row.status === "error",
+      ),
+    );
+  } finally {
+    await restarted.session.close();
+  }
   const report = { status: "ok", chronology: rows.map(({ seq, type }) => [seq, type]) };
   assert.equal(Buffer.concat(core.remoteStderr).toString(), privateStderr);
   assert.deepEqual(

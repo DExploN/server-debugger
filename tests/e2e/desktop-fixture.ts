@@ -45,7 +45,7 @@ export async function launchDesktop(
 
   const env = await privateDesktopEnv(profile);
   const cache = join(profile, "cache");
-  await mkdir(cache, { mode: 0o700 });
+  await mkdir(cache, { mode: 0o700, recursive: true });
   return _electron.launch({
     executablePath: resolve(electronDir, "electron"),
     chromiumSandbox: false,

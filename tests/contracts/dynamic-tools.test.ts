@@ -184,6 +184,21 @@ test("a target revoked and re-selected before draining cannot deliver the old ou
       ],
     },
   });
+  const next = { ...args, args: { target: "B" } };
+  peer.item("execute_tool", next, { id: "surviving" });
+  peer.call(43, "execute_tool", next, { callId: "surviving" });
+  await settleIO();
+  expect(invokeTool).toHaveBeenCalledTimes(2);
+  expect(peer.replies().at(-1)).toMatchObject({
+    id: 43,
+    result: {
+      success: true,
+      contentItems: [
+        expect.anything(),
+        { type: "inputText", text: '{"selectedAliases":["A","B"]}' },
+      ],
+    },
+  });
 });
 
 test("a completed call returns its status to an identical new RPC without replaying output", async () => {

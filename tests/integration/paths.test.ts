@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
@@ -18,7 +19,8 @@ const protectedLog = "/var/log/nginx/root-only.log";
 const pageFile = "/home/tester/work/pages/line ; sample";
 const binaryFile = "/home/tester/work/pages/binary";
 const listing = "/home/tester/work/listing";
-const pageResources = [pageFile, binaryFile, listing];
+const deniedDirectory = `${listing}/noread`;
+const pageResources = [pageFile, binaryFile, listing, deniedDirectory];
 const blocked = [
   "/var/log/nginx/final-link.log",
   "/var/log/nginx/via-link/access.log",
@@ -50,7 +52,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     { createApproval },
     { createExecution },
     { createCatalog },
-    { createToolInvoker },
+    { createToolInvoker, readTemplate },
     { createSession },
     { parseManifest },
     { evaluate },
@@ -111,12 +113,13 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const tool = catalog.describe(scope, registered.tool.id);
   const template = tool?.templates[0];
   assert.ok(tool && template);
-  const ls = catalog.register(
+  const lsManifest = parseManifest(
     JSON.parse(await readFile(new URL("../../plugins/ls/plugin.json", import.meta.url), "utf8")),
   );
-  assert.equal(ls.code, "OK");
-  const listTool = catalog.describe(scope, "ls");
-  assert.ok(listTool?.templates[0]);
+  const digest = (value: unknown) =>
+    createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const listTool = catalog.registerStock(lsManifest, digest(lsManifest));
+  assert.ok(listTool.templates[0]);
 
   const grants = await openTemplateGrants(join(directory, "grants.json"));
   const review = grants.review({
@@ -127,15 +130,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     description: tool.description,
     effect: "read",
   });
-  const listReview = grants.review({
-    utilityId: listTool.id,
-    executable: listTool.templates[0].executable,
-    args: listTool.templates[0].args,
-    input: listTool.input,
-    description: listTool.description,
-    effect: "read",
-  });
-  listReview.allowTemplate(listReview.key);
+  grants.seed(readTemplate(listTool, listTool.templates[0]));
   const targetIds = new Set<string>(targets.map(({ id }) => id));
   const facts = (): Facts => ({
     targetIds,
@@ -347,8 +342,12 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       truncated: false,
     });
     await runFixture("prepare-pages");
-    async function requestPage(selected: NonNullable<typeof tool>, args: Record<string, unknown>) {
-      const requestScope = session.actionScope(session.contextScope(chat), ["test-prod"]);
+    async function requestPage(
+      selected: NonNullable<typeof tool>,
+      args: Record<string, unknown>,
+      owner = chat,
+    ) {
+      const requestScope = session.actionScope(session.contextScope(owner), ["test-prod"]);
       assert.ok(requestScope);
       return invoke(
         requestScope,
@@ -356,7 +355,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
           key: {
             profileId: "paths",
             sessionId: scope.sessionId,
-            chatId: chat,
+            chatId: owner,
             dialogId: "paths",
             turnId: "pages",
             callId: `page-${++pageCall}`,
@@ -390,11 +389,25 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       code: "INVALID",
     });
     const binary = await requestPage(tool, { path: binaryFile });
-    assert.ok(binary.status === "ok" && binary.page?.format === "base64" && binary.page.end);
+    assert.ok(
+      binary.status === "ok" && binary.page?.format === "base64" && binary.page.continuation,
+    );
     assert.deepEqual(
       Buffer.from(binary.output?.stdout?.value ?? "", "base64"),
       Buffer.from("\0ÿ".repeat(65536), "latin1"),
     );
+    const binaryTail = await requestPage(tool, {
+      path: binaryFile,
+      continuation: binary.page.continuation,
+    });
+    assert.ok(binaryTail.status === "ok" && binaryTail.page?.end);
+    assert.equal(binaryTail.output?.stdout?.value, "Z");
+    const otherChat = session.openChat("Other file reader");
+    session.setServers(otherChat, ["test-prod"], session.snapshot().revision);
+    assert.deepEqual(await requestPage(tool, { ...range, continuation }, otherChat), {
+      status: "denied",
+      code: "SOURCE_CHANGED",
+    });
 
     const listArgs = { path: listing, mask: "a*" };
     const listFirst = await requestPage(listTool, listArgs);
@@ -402,6 +415,8 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     const listCursor = listFirst.page.continuation;
     const listLast = await requestPage(listTool, { ...listArgs, continuation: listCursor });
     assert.ok(listLast.status === "ok" && listLast.page?.end);
+    assert.equal((JSON.parse(listFirst.output?.stdout?.value ?? "[]") as unknown[]).length, 500);
+    assert.equal((JSON.parse(listLast.output?.stdout?.value ?? "[]") as unknown[]).length, 1);
     const names = [listFirst, listLast].flatMap((page) => {
       const entries = JSON.parse(page.output?.stdout?.value ?? "[]") as { name: string }[];
       return entries.map(({ name }) => name);
@@ -410,9 +425,29 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       names,
       Array.from({ length: 501 }, (_, i) => "a" + String(i).padStart(3, "0")),
     );
+    const longArgs = { path: listing, mask: "long*" };
+    const longFirst = await requestPage(listTool, longArgs);
+    assert.ok(longFirst.status === "ok" && longFirst.page?.continuation);
+    const longTail = await requestPage(listTool, {
+      ...longArgs,
+      continuation: longFirst.page.continuation,
+    });
+    assert.ok(longTail.status === "ok" && longTail.page?.end);
+    const longNames = [longFirst, longTail].flatMap((reply) => {
+      const output = reply.output?.stdout?.value ?? "";
+      assert.ok(Buffer.byteLength(output) <= 128 * 1024);
+      return (JSON.parse(output) as { name: string }[]).map(({ name }) => name);
+    });
+    assert.deepEqual(
+      longNames,
+      Array.from({ length: 450 }, (_, i) => `long${String(i).padStart(3, "0")}${"x".repeat(240)}`),
+    );
+    assert.equal((await requestPage(listTool, { path: deniedDirectory })).status, "error");
     for (const [mask, expected] of [
       [".*", [{ name: ".hidden", type: "file" }]],
       ["link", [{ name: "link", type: "symlink", link: "nested" }]],
+      ["nested", [{ name: "nested", type: "directory" }]],
+      ["child", []],
       ["name*", [{ name: "name\nwith-break", type: "file" }]],
       ["missing*", []],
     ] as const) {
@@ -446,6 +481,31 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       assert.equal(reply.status, "error");
       assert.ok("reason" in reply && reply.reason === "SOURCE_CHANGED");
     }
+    session.setServers(chat, ["test-stage"], session.snapshot().revision);
+    session.setServers(chat, ["test-prod", "test-stage"], session.snapshot().revision);
+    assert.deepEqual(
+      await requestPage(tool, {
+        path: binaryFile,
+        continuation: binary.page.continuation,
+      }),
+      { status: "denied", code: "SOURCE_CHANGED" },
+    );
+    assert.equal(prompts.length, 1);
+    catalog.observe(listTool.id);
+    const changed = { ...lsManifest, description: "Changed synthetic list" };
+    await catalog.refresh(
+      listTool.id,
+      async () => ({ raw: changed, fingerprint: digest(changed) }),
+      async () => true,
+    );
+    const localList = catalog.describe(session.scope(chat), listTool.id);
+    assert.ok(localList?.templates[0]);
+    assert.deepEqual(await requestPage(localList, listArgs), { status: "denied" });
+    assert.equal(prompts.length, 2);
+    const localGrant = grants.review(readTemplate(localList, localList.templates[0]));
+    localGrant.allowTemplate(localGrant.key);
+    assert.equal((await requestPage(localList, listArgs)).status, "ok");
+    assert.equal(prompts.length, 2);
   } finally {
     await target.release();
   }

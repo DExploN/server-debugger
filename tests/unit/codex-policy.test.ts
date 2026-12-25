@@ -30,7 +30,8 @@ it("projects scoped wire notifications and interrupts the original active turn",
   const other = desktop.openChat("B");
   desktop.setServers(chat, ["stage"], desktop.snapshot().revision);
   desktop.setServers(other, ["other"], desktop.snapshot().revision);
-  const peer = fixture({ "turn/interrupt": {} });
+  const replies = { "turn/interrupt": {}, "turn/start": { turn } };
+  const peer = fixture(replies);
   const sessions = createAgentSessions(desktop, async (scope) =>
     verifyDiagnostic(
       await openAgent("diagnostic", peer.context, {
@@ -55,6 +56,7 @@ it("projects scoped wire notifications and interrupts the original active turn",
     },
   });
   const params = { threadId: "thread", turnId: id, itemId: "item", delta: "text" };
+  desktop.setServers(chat, ["stage", "other"], desktop.snapshot().revision);
   peer.emit({ method: "item/agentMessage/delta", params: { ...params, threadId: "foreign" } });
   peer.emit({ method: "item/agentMessage/delta", params: { ...params, turnId: "foreign" } });
   peer.emit({ method: "item/agentMessage/delta", params });
@@ -82,6 +84,21 @@ it("projects scoped wire notifications and interrupts the original active turn",
     },
   ]);
   await expect(sessions.interrupt(chat, id)).rejects.toThrow("Turn unavailable");
+  replies["turn/start"] = { turn: { ...turn, id: "next" } };
+  await expect(sessions.sendMessage(chat, "next message")).resolves.toBe("next");
+  expect(peer.requests.at(-1)).toMatchObject({
+    method: "turn/start",
+    params: {
+      threadId: "thread",
+      input: [
+        expect.anything(),
+        {
+          text: expect.stringContaining('["Stage","Other"]'),
+        },
+      ],
+    },
+  });
+  expect(peer.requests.filter(({ method }) => method === "thread/start")).toHaveLength(1);
   await desktop.closeChat(chat);
 });
 

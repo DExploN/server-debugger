@@ -83,6 +83,25 @@ test("starts and closes the current portable application from an isolated direct
   const oldConfig = "Host legacy\n    HostName legacy.invalid\n";
 
   const sessions = new Set();
+  let firstGrants: string | undefined;
+  const archives = join(profile, "archives");
+  const historicalPath = join(archives, "historical.jsonl");
+  const historic = {
+    version: 1,
+    session: "previous",
+    seq: 1,
+    at: "2026-12-23T08:21:10.000Z",
+    completedAt: "2026-12-23T08:21:11.000Z",
+    chatId: "old",
+    chat: "Old chat",
+    target: "archive-test",
+    type: "SSH",
+    status: "error",
+    truncated: false,
+    code: 7,
+  };
+  await mkdir(archives, { mode: 0o700 });
+  await writeFile(historicalPath, JSON.stringify(historic) + "\n", { mode: 0o600 });
   for (const phase of ["fresh-profile", "same-profile"]) {
     if (phase === "same-profile") {
       await writeFile(join(profile, "targets.json"), oldTargets, { mode: 0o600 });
@@ -112,6 +131,22 @@ test("starts and closes the current portable application from an isolated direct
         packaged: true,
       });
       const initial = await page.evaluate(() => window.ide.snapshot());
+      const grantSnapshot = await readFile(join(profile, "plugin-grants.json"), "utf8");
+      if (firstGrants === undefined) {
+        const grants = JSON.parse(grantSnapshot) as { keys: string[] };
+        expect(
+          grants.keys
+            .map((key) => {
+              const [id, , , , , edition] = JSON.parse(key) as string[];
+              expect(edition).toMatch(/^stock\/[a-f0-9]{64}$/);
+              return id;
+            })
+            .sort(),
+        ).toEqual(["cat", "hostname", "ls"]);
+        firstGrants = grantSnapshot;
+      } else {
+        expect(grantSnapshot).toBe(firstGrants);
+      }
       expect(initial.targetImport).toMatchObject({ status: "ready", servers: [] });
       expect(initial.chats).toEqual([]);
       sessions.add(initial.sessionId);
@@ -169,6 +204,20 @@ test("starts and closes the current portable application from an isolated direct
       await expect(input).toHaveValue("Проверка ввода");
       expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("connectDb");
       expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("submitSql");
+      if (phase === "same-profile") {
+        await desktop.evaluate(({ dialog }, path) => {
+          dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [path] });
+        }, historicalPath);
+        expect(await page.evaluate(() => window.ide.auditEntries())).toEqual([]);
+        const archive = await page.evaluate(() => window.ide.loadArchive());
+        expect(archive?.entries).toEqual([historic]);
+        if (!archive) throw new Error("Missing previous session archive");
+        const name = await page.evaluate(
+          (id) => window.ide.exportLog({ kind: "archive", id }, {}),
+          archive.id,
+        );
+        expect(JSON.parse(await readFile(join(archives, name), "utf8"))).toEqual(historic);
+      }
       const subscribed = await test.step(
         "observe and remove a bridge subscription",
         () =>

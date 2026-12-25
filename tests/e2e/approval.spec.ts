@@ -1,9 +1,62 @@
 import { expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
-import { test } from "./desktop-fixture";
+import { launchDesktop, test } from "./desktop-fixture";
 
 const riskText =
   "Не удалось проверить все действия скрипта. Он может изменить данные или обратиться к ресурсам, закрытым для этого чата. Подтверждение разрешит один запуск.";
+
+test("hostname editions require a fresh approval through the window", async ({ profile }) => {
+  for (const restart of [false, true]) {
+    const desktop = await launchDesktop(profile);
+    try {
+      const page = await desktop.firstWindow();
+      await desktop.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900);
+      });
+      const [a, b] = await page.evaluate(async () => {
+        const a = await window.ide.openChat("Edition A");
+        const b = await window.ide.openChat("Edition B");
+        await window.ide.setServers(a, ["stage"]);
+        await window.ide.setServers(b, ["prod"]);
+        return [a, b];
+      });
+      const run = (id: string, call: string, server: string) =>
+        desktop.evaluate(
+          (_, { id, call, server }) =>
+            desktopTest.approval().run(id, call, undefined, undefined, server),
+          { id, call: restart ? `${call}-after-restart` : call, server },
+        );
+      const replace = (description: string) =>
+        desktop.evaluate((_, value) => desktopTest.approval().replaceHostname(value), description);
+      const prompt = page.getByRole("region", { name: "Чтение по шаблону" });
+      expect(await run(a, "hostname-stock", "stage")).toBe("ok");
+      expect(await run(a, "hostname-unselected", "prod")).toBe("denied");
+      await expect(prompt).toHaveCount(0);
+      await replace("Local diagnostic edition");
+      if (!restart) {
+        await page.getByRole("button", { name: "Edition A", exact: true }).click();
+        const pending = run(a, "hostname-pending", "stage");
+        await expect(prompt).toBeVisible();
+        await replace("New diagnostic description");
+        expect(await pending).toBe("denied");
+        await expect(prompt).toHaveCount(0);
+        await replace("Local diagnostic edition");
+        const approval = run(a, "hostname-local", "stage");
+        await expect(prompt).toBeVisible();
+        await page.getByRole("button", { name: "Разрешить шаблон чтения", exact: true }).click();
+        expect(await approval).toBe("denied");
+      }
+      expect(await run(a, "hostname-granted-a", "stage")).toBe("ok");
+      expect(await run(b, "hostname-granted-b", "prod")).toBe("ok");
+      await expect(prompt).toHaveCount(0);
+      expect((await desktop.evaluate(() => desktopTest.approval().report())).executedTexts).toEqual(
+        Array<string>(3).fill("/usr/bin/hostname"),
+      );
+    } finally {
+      await desktop.close();
+    }
+  }
+});
 
 test("container access and template consent are independent through the desktop bridge", async ({
   desktop,

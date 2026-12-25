@@ -202,15 +202,30 @@ test("imported SSH aliases survive a read error and lose selection when removed"
     expect((await read()).chats[0]).toMatchObject({ serverIds: ["stage"], agent });
     await expect(button("Отправить")).toBeEnabled();
 
+    await button("Серверы").click();
+    const prod = page.getByRole("checkbox", { name: "Prod", exact: true });
+    await prod.check();
+    await button("Применить").click();
+    await expect(draft).toHaveValue("Сохранить черновик");
+    await button("Отправить").click();
+    await expect
+      .poll(() => desktop.evaluate((_, chat) => desktopTest.diagnosticAliases(chat), id))
+      .toEqual(["Stage", "Prod"]);
+    await expect.poll(async () => (await read()).chats[0]?.agent?.turns.length).toBe(2);
+    expect((await read()).chats[0]?.agent?.turns[0]).toEqual(agent?.turns[0]);
+    await draft.fill("Сохранить черновик");
+
     await writeFile(included, 'Host "broken\n');
     await refresh();
     await expect(button("Отправить")).toBeDisabled();
     await button("Серверы").click();
     await expect(stage).toBeChecked();
-    await expect(page.getByRole("checkbox", { name: "Prod", exact: true })).toBeDisabled();
+    await expect(prod).toBeChecked();
     await stage.uncheck();
+    await prod.uncheck();
     await button("Применить").click();
     await expect.poll(async () => (await read()).chats[0]?.serverIds).toEqual([]);
+    await expect(page.getByText("Синтетическая диагностика", { exact: true })).toBeVisible();
 
     await writeFile(included, declarations);
     await refresh();
@@ -237,6 +252,9 @@ test("imported SSH aliases survive a read error and lose selection when removed"
     ).rejects.toThrow();
     expect((await read()).chats[0]?.serverIds).toEqual([]);
     await expect(draft).toHaveValue("Сохранить черновик");
+    await expect(
+      page.evaluate((chat) => window.ide.sendMessage(chat, "Нет целей"), id),
+    ).rejects.toThrow();
   } finally {
     await desktop.close();
   }

@@ -158,7 +158,6 @@ app
     agent = createAgentSessions(
       session,
       (scope) => {
-        if (importing) diagnosticAliases.set(scope.chatId, session.selectedAliases(scope));
         const closed = Promise.withResolvers<void>();
         return Promise.resolve({
           threadId: `thread-${scope.chatId}`,
@@ -171,6 +170,7 @@ app
           async interrupt() {},
           async startTurn(text, authorized) {
             if (!authorized()) throw new Error("Fixture turn denied");
+            if (importing) diagnosticAliases.set(scope.chatId, session.selectedAliases(scope));
             const id = crypto.randomUUID();
             const messages = useOperator
               ? await operatorTurn(approvals, studio, scope, id, text)

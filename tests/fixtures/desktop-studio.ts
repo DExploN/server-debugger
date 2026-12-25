@@ -1,4 +1,4 @@
-import { cp, mkdir, rm, readFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createDevelopment } from "../../src/application/agent/development";
 import { createCatalog } from "../../src/application/plugins/catalog";
@@ -8,8 +8,7 @@ import { watchPlugins } from "../../src/host/plugins/watch";
 import { createPluginWorkspace } from "../../src/host/plugins/workspace";
 
 export async function desktopStudio(directory: string, session: Session) {
-  const projectRoot = join(directory, "studio-project");
-  await mkdir(projectRoot);
+  const projectRoot = await mkdtemp(join(directory, "studio-project-"));
   await cp("plugins", join(projectRoot, "plugins"), { recursive: true });
   await mkdir(join(projectRoot, "plugins/pipeline"));
   await mkdir(join(projectRoot, "plugins/container-restart"));

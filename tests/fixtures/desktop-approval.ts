@@ -2,7 +2,12 @@ import { toolResponse } from "../../src/application/agent/tools";
 import { join } from "node:path";
 import { createExecution } from "../../src/application/execute";
 import { compareId, createCatalog, sshCommandId } from "../../src/application/plugins/catalog";
-import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
+import {
+  createToolInvoker,
+  createToolPreparation,
+  readTemplate,
+} from "../../src/application/plugins/invoke";
+import { createHash } from "node:crypto";
 import { createForms } from "../../src/application/plugins/forms";
 import type { ActionReply } from "../../src/application/ports";
 import type { Scope, Session } from "../../src/application/session";
@@ -32,13 +37,21 @@ export async function desktopApproval(
   const fixture = createContainerEngine();
   fixture.put("prod", { ...nginx, id: "3".repeat(64) });
   const grants = await openTemplateGrants(join(directory, "template-grants.json"));
+  const editions = await openTemplateGrants(join(directory, "plugin-grants.json"));
+  const hostnameManifest = parseManifest(await readPluginManifest(process.cwd(), "hostname"));
+  const digest = (value: unknown) =>
+    createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const stock = catalog.registerStock(hostnameManifest, digest(hostnameManifest));
+  const hostname = stock.templates[0];
+  if (!hostname) throw new Error("Missing hostname template");
+  editions.seed(readTemplate(stock, hostname));
   let grantCount = 0;
   const executedTexts: string[] = [];
   const executedInputs: (string | undefined)[] = [];
   const prompts = createWorkbenchApproval(session, {
     canDevelop: true,
     allowTemplate(template) {
-      const review = grants.review(template);
+      const review = (template.edition ? editions : grants).review(template);
       review.allowTemplate(review.key);
       grantCount++;
     },
@@ -78,7 +91,7 @@ export async function desktopApproval(
       containerDecisions: new Map(),
     },
     resourceAccess: () => "deny" as const,
-    isTemplateAllowed: grants.has,
+    isTemplateAllowed: (key: string) => grants.has(key) || editions.has(key),
   });
   const ssh = createSshCommands({
     profile: { directory, configFile: join(directory, "config"), targets },
@@ -110,8 +123,8 @@ export async function desktopApproval(
     approval: prompts.approval,
     audit: {
       ...journal,
-      async prepare(plan, identity) {
-        const intent = await journal.prepare(plan, identity);
+      async prepare(plan, identity, sessionOnly) {
+        const intent = await journal.prepare(plan, identity, sessionOnly);
         callIds.set(intent, plan.callId);
         return intent;
       },
@@ -136,6 +149,17 @@ export async function desktopApproval(
     },
     executor: {
       start({ action }) {
+        if (
+          action.kind === "ssh" &&
+          action.command.kind === "template" &&
+          action.command.template.utilityId === "hostname"
+        ) {
+          executedTexts.push(action.command.template.executable);
+          return Promise.resolve({
+            status: "ok",
+            stdout: { value: "fixture-host\n", sources: ["public"] },
+          });
+        }
         if (action.kind !== "ssh" || action.command.kind !== "text")
           throw new Error("Missing plan");
         const { text } = action.command;
@@ -149,7 +173,7 @@ export async function desktopApproval(
       },
     },
     prepareAction(scope, request, final) {
-      return request.key.callId.startsWith("text-")
+      return /^(text|hostname)-/.test(request.key.callId)
         ? prepareText(scope, request, final)
         : ssh.prepareAction(scope, request, final);
     },
@@ -203,7 +227,11 @@ export async function desktopApproval(
           ? execute(scope, containers.restartRequest(scope, key, ref))
           : { status: "denied" as const };
       }
-      const toolId = command === undefined ? nginxLogsId : sshCommandId;
+      const toolId = callId.startsWith("hostname-")
+        ? "hostname"
+        : command === undefined
+          ? nginxLogsId
+          : sshCommandId;
       const tool = catalog.describe(scope, toolId);
       if (!tool) throw new Error("Missing test tool");
       return invoke(
@@ -213,9 +241,11 @@ export async function desktopApproval(
           toolId,
           revision: tool.revision,
           args:
-            command === undefined
-              ? { target: alias, container: "nginx" }
-              : { target: alias, command, ...(stdin !== undefined && { stdin }) },
+            toolId === "hostname"
+              ? { target: alias }
+              : command === undefined
+                ? { target: alias, container: "nginx" }
+                : { target: alias, command, ...(stdin !== undefined && { stdin }) },
         },
         plugin ? { pluginRecipient: { owner: {} } } : {},
       );
@@ -238,6 +268,15 @@ export async function desktopApproval(
     comparison,
     entries: () => journal.entries({}),
     controls: {
+      async replaceHostname(description: string) {
+        const manifest = { ...hostnameManifest, description };
+        catalog.observe("hostname");
+        return catalog.refresh(
+          "hostname",
+          async () => ({ raw: manifest, fingerprint: digest(manifest) }),
+          async () => true,
+        );
+      },
       start(...args: Parameters<typeof start>) {
         void start(...args).catch(() => settled.set(args[1], "error"));
       },
