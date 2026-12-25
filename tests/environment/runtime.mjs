@@ -175,6 +175,21 @@ export function createRuntime(root, engine, controller, signal) {
       integrationCases[scope.scenario].some((entry) => entry[2] === variant),
       "TEST",
     );
+    function capture(tap) {
+      if (!scope.profileCases) return;
+      for (const [, outcome, name, duration] of tap.matchAll(
+        /^(ok|not ok) \d+ - (.+)\n  ---\n  duration_ms: ([\d.]+)/gm,
+      )) {
+        scope.timing.cases.push({
+          scenario: scope.scenario,
+          file: files[0],
+          name,
+          variant,
+          durationMs: Number(duration),
+          outcome,
+        });
+      }
+    }
     let tap;
     try {
       tap = await scope.timing.measure(
@@ -203,9 +218,25 @@ export function createRuntime(root, engine, controller, signal) {
       const stdout = typeof error?.stdout === "string" ? error.stdout : "";
       const stderr = typeof error?.stderr === "string" ? error.stderr : "";
       const phase = /^TAP version /m.test(stdout) ? "tap" : "exec";
-      throw report(phase, hasMarker(stdout) || hasMarker(stderr) ? "DISCLOSURE" : "TEST");
+      if (hasMarker(stdout) || hasMarker(stderr)) throw report(phase, "DISCLOSURE");
+      capture(stdout);
+      if (scope.profileCases) {
+        const code = /^  code: '(ERR_[A-Z_]+)'$/m.exec(stdout)?.[1];
+        const location =
+          /^  location: '\/workspace\/(tests\/integration\/[a-z-]+\.test\.ts:\d+:\d+)'$/m.exec(
+            stdout,
+          )?.[1];
+        const assertion =
+          /^    .*?\b(tests\/(?:fixtures|integration)\/[a-z-]+(?:\.test)?\.ts:\d+:\d+)\)?$/m.exec(
+            stdout,
+          )?.[1];
+        if (code || location || assertion)
+          console.error(JSON.stringify({ scenario: scope.scenario, code, location, assertion }));
+      }
+      throw report(phase);
     }
     if (hasMarker(tap)) throw report("tap", "DISCLOSURE");
+    capture(tap);
     const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
     const passed = /^# pass ([1-9][0-9]*)$/m.exec(tap)?.[1];
     if (

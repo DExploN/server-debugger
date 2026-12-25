@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -87,7 +87,14 @@ export function checkPackage(directory, runId, buildDigest) {
   }
 }
 
-export async function verify({ runId, expected, run, cleanup, timing = createTiming() }) {
+export async function verify({
+  runId,
+  expected,
+  run,
+  cleanup,
+  timing = createTiming(),
+  profileAll = false,
+}) {
   const report = {
     runId,
     exitCode: 1,
@@ -102,7 +109,7 @@ export async function verify({ runId, expected, run, cleanup, timing = createTim
   try {
     for (const step of suites) {
       if (packageSteps.includes(step)) {
-        if (report.failed.length) break;
+        if (report.failed.length && !profileAll) break;
         report.packageSteps.push(step);
       }
       try {
@@ -151,13 +158,24 @@ export async function verify({ runId, expected, run, cleanup, timing = createTim
   return report;
 }
 
+const profileCommands = [];
+
 function command(program, args, { env = process.env, capture = false } = {}) {
+  const started = performance.now();
   const result = spawnSync(program, args, {
     env,
     encoding: "utf8",
     stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"],
     maxBuffer: 16 * 1024 * 1024,
   });
+  if (process.env.SD_TEST_CHECK) {
+    profileCommands.push({
+      program,
+      args,
+      durationMs: performance.now() - started,
+      exitCode: result.status,
+    });
+  }
   if (result.error) throw result.error;
   return { exitCode: result.status ?? 1, stdout: result.stdout };
 }
@@ -236,6 +254,7 @@ export function playwrightCases(suites = [], parents = []) {
 
 function runContainer(step, target) {
   const { SD_OUT: output, SD_VERIFY_RUN: runId } = process.env;
+  const startedAt = Date.now();
   if ((!runId && !target) || !output || !existsSync("/.dockerenv"))
     throw new Error("Expected verify runner");
   const run = (...args) => command("pnpm", args);
@@ -398,8 +417,10 @@ function runContainer(step, target) {
       (test) => !pattern || test.status !== "skip" || expected.includes(test.id),
     );
     report = { exitCode: result.exitCode, expected, cases };
-  } else if (step === "docs") {
+  } else if (step === "docs" && !process.env.SD_TEST_CHECK) {
     report = command(process.execPath, ["--test", "tests/contracts/docs.test.mjs"]);
+  } else if (process.env.SD_TEST_CHECK && ["check", "docs"].includes(step)) {
+    report = command("node", ["tests/fixtures/test-check.mjs", step]);
   } else if (step === "install") {
     report = run(
       "install",
@@ -432,6 +453,12 @@ function runContainer(step, target) {
   if (target) {
     console.log(JSON.stringify({ step, exitCode: report.exitCode, cases: report.cases }));
     return report.exitCode;
+  }
+  if (process.env.SD_TEST_CHECK) {
+    writeFileSync(
+      join(output, `${step}-commands.json`),
+      JSON.stringify({ startedAt, endedAt: Date.now(), commands: profileCommands }),
+    );
   }
   writeFileSync(join(output, `${step}.json`), JSON.stringify({ ...report, runId, step }), {
     flag: "wx",
@@ -466,17 +493,27 @@ async function runHost(destination) {
     if (!parent.isDirectory() || parent.uid !== process.getuid() || parent.mode & 0o077)
       throw new Error("Package destination parent must be private");
   }
-  const root = mkdtempSync(join(tmpdir(), "server-debugger-verify-"));
+  const profiling = process.env.SD_TEST_CHECK === "1";
+  if (profiling) mkdirSync(".local", { recursive: true, mode: 0o700 });
+  const root = mkdtempSync(
+    profiling ? resolve(".local/test-check-") : join(tmpdir(), "server-debugger-verify-"),
+  );
   const interrupt = new AbortController();
   const stop = () => interrupt.abort();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   try {
+    if (profiling) console.log(`Test check output: ${root}`);
     const output = join(root, "out");
     const home = join(root, "home");
     mkdirSync(output, { mode: 0o700 });
     mkdirSync(home, { mode: 0o700 });
-    const env = { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: root };
+    const env = {
+      HOME: home,
+      PATH: profiling ? `${dirname(process.execPath)}:/usr/bin:/bin` : "/usr/bin:/bin",
+      TMPDIR: root,
+      ...(profiling && { SD_TEST_CHECK: "1" }),
+    };
     const invoke = (program, args, options = {}) =>
       hostCommand(program, args, { env, signal: interrupt.signal, ...options });
     const qemuImage = `server-debugger-codex:verify-${runId}`;
@@ -496,6 +533,7 @@ async function runHost(destination) {
           "README.md",
           "AGENTS.md",
           "problems.md",
+          "test_check.md",
           ":(glob)docs/**/*.md",
           ":(glob).agents/**/*.md",
           "mockups",
@@ -519,6 +557,7 @@ async function runHost(destination) {
     const report = await verify({
       runId,
       timing,
+      profileAll: profiling,
       expected,
       async run(step) {
         console.log(`verify ${step}`);
@@ -534,6 +573,7 @@ async function runHost(destination) {
             capture: true,
             signalGroup: step === "codex-qemu",
           });
+          if (profiling) writeFileSync(join(root, `${step}.log`), result.stdout);
           if (result.exitCode !== 0) console.error(result.stdout);
           const names =
             step === "codex-qemu"
@@ -556,6 +596,7 @@ async function runHost(destination) {
               capture: true,
             },
           );
+          if (profiling) writeFileSync(join(root, "integration.json"), result.stdout);
           const lines = result.stdout.trim().split("\n").filter(Boolean);
           const entry = lines.length === 1 ? JSON.parse(lines[0]) : null;
           const owned =
@@ -613,6 +654,7 @@ async function runHost(destination) {
         const artifactOutput = join(root, "artifact");
         if (step === "artifact") mkdirSync(artifactOutput, { mode: 0o700 });
         const current = step === "artifact" ? artifactOutput : output;
+        const startedAt = Date.now();
         const result = await invoke(
           "make",
           [
@@ -620,13 +662,19 @@ async function runHost(destination) {
             `RUNNER_IMAGE=${image}`,
             `CHECK_OUTPUT=${current}`,
             `CHECK_VERIFY_ID=${runId}`,
-            `CHECK_COMMAND=SD_VERIFY_RUN=${runId} node scripts/verify.mjs --container ${step}`,
+            `CHECK_COMMAND=${profiling ? "SD_TEST_CHECK=1 " : ""}SD_VERIFY_RUN=${runId} node scripts/verify.mjs --container ${step}`,
             ...(desktop ? ["CHECK_DESKTOP=1"] : []),
             ...(step === "contracts" || step === "docs" ? ["CHECK_DOCS=1"] : []),
             ...(step === "artifact" ? [`CHECK_ARTIFACT=${join(output, "package")}`] : []),
           ],
           { env },
         );
+        if (profiling) {
+          writeFileSync(
+            join(current, `${step}-container.json`),
+            JSON.stringify({ startedAt, endedAt: Date.now() }),
+          );
+        }
         const file = join(current, `${step}.json`);
         const evidence = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
         if (step === "build" && result.exitCode === 0)
@@ -694,9 +742,9 @@ async function runHost(destination) {
           if (complete && destination && !remaining.size && !cleanupErrors.length)
             renameSync(join(output, "package"), destination);
         } finally {
-          rmSync(root, { recursive: true, force: true });
+          if (!profiling) rmSync(root, { recursive: true, force: true });
         }
-        if (existsSync(root)) remaining.add(root);
+        if (!profiling && existsSync(root)) remaining.add(root);
         return { remaining: [...remaining], errors: cleanupErrors };
       },
     });
@@ -705,7 +753,7 @@ async function runHost(destination) {
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    rmSync(root, { recursive: true, force: true });
+    if (!profiling) rmSync(root, { recursive: true, force: true });
   }
 }
 

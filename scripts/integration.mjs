@@ -67,6 +67,7 @@ export function createRun({
       const directory = mkdtempSync("/tmp/server-debugger-run-");
       scope = {
         timing,
+        profileCases: process.env.SD_TEST_CHECK === "1",
         runId: report.runId,
         directory,
         composeFile: join(directory, "compose.json"),
@@ -257,7 +258,7 @@ async function withInterrupts(callback) {
 }
 
 async function runWithSignal(selection, signal, options) {
-  const timing = createTiming();
+  const timing = createTiming(undefined, process.env.SD_TEST_CHECK === "1");
   try {
     signal.throwIfAborted();
     const root = process.cwd();

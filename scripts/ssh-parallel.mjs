@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { run } from "./integration.mjs";
 import { createEngineController, readEngine } from "../tests/environment/control.mjs";
+import { createTiming } from "../tests/environment/timing.mjs";
 import { readWorkspaceInput } from "../tests/environment/inputs.mjs";
 
 const contract = "tests/contracts/ssh-ready.test.mjs";
@@ -116,16 +117,17 @@ async function main() {
   if (uid === 0 || gid === 0) throw new Error("PRIVILEGED");
   const root = process.cwd();
   const { endpoint, id } = readEngine(root);
-  const engine = createEngineController(root);
+  const timing = createTiming();
+  const engine = createEngineController(root, timing.docker);
   async function verifyEngine() {
     if ((await engine.connect(endpoint)) !== id || !(await engine.hasImage(runnerImage))) {
       throw new Error("ENGINE_OR_IMAGE");
     }
   }
 
-  await verifyEngine();
-  const observations = await observeParallel();
-  await verifyEngine();
+  await timing.measure("preflight", verifyEngine);
+  const observations = await timing.measure("parallel", observeParallel);
+  await timing.measure("postflight", verifyEngine);
   readWorkspaceInput(contract);
   const prepared = JSON.parse(readWorkspaceInput(".run/images.json")).images;
   const output = await engine.docker(
@@ -154,6 +156,14 @@ async function main() {
     { input: JSON.stringify(observations) },
   );
   process.stdout.write(output);
+  if (process.env.SD_TEST_CHECK) {
+    console.log(
+      JSON.stringify({
+        timing: timing.report(),
+        runs: observations.reports.map(({ timing, cleanup }) => ({ timing, cleanup })),
+      }),
+    );
+  }
 }
 
 try {

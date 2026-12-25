@@ -188,6 +188,7 @@ test("starts and closes the current portable application from an isolated direct
       measurements.push({
         phase,
         inputMs,
+        durationMs: performance.now() - start,
         observedProcesses: processes.length,
         notifications: subscribed,
       });

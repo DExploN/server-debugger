@@ -108,6 +108,13 @@ async function checkBoundary(
 
 assert.equal(process.getuid?.(), 1000);
 assert.equal(process.getgid?.(), 1000);
+let checkpoint = performance.now();
+function markGuestPhase(name: string): void {
+  const now = performance.now();
+  console.log(JSON.stringify({ guestPhase: name, durationMs: now - checkpoint }));
+  checkpoint = now;
+}
+
 const directory = await mkdtemp("/home/node/out/t30-");
 const host = createCodexHost(directory);
 const provider = await fakeProvider();
@@ -196,6 +203,7 @@ try {
   const port = await host.openAgent("diagnostic");
   await assert.rejects(verifyDiagnostic(port), { code: "AUTH_REQUIRED" });
   console.log("Production factory and account gate passed");
+  markGuestPhase("production account gate and guest preparation");
   // Start the approved lease directly for the boundary probe. These fixed
   // inspection RPCs are deliberately outside the production adapter.
   assert(start);
@@ -226,6 +234,7 @@ try {
   const forbidden = [secret, hooks, profile, socket];
   await checkBoundary(peer, privateConfig, forbidden, hooks, prepared.cwd, address.port);
   console.log("App Server boundary passed");
+  markGuestPhase("App Server boundary");
   assert.equal(await readText(peer, privateConfig), snapshot);
   const processHandle = "descendant";
   const child = await peer.call("process/spawn", {
@@ -251,6 +260,7 @@ try {
   await initialize(descendantPeer);
   await checkBoundary(descendantPeer, privateConfig, forbidden, hooks, prepared.cwd, address.port);
   console.log("Descendant boundary passed");
+  markGuestPhase("descendant boundary");
   assert.deepEqual([agentConnections, sshConnections], [1, 1]);
   assert((await peer.call("process/writeStdin", { processHandle, closeStdin: true })).result);
   assert.equal(await readFile(profile, "utf8"), external);
@@ -319,6 +329,7 @@ try {
   assert.equal(provider.connections, providerConnections);
   await close();
   console.log("App Server and its descendant passed the guest boundary checks");
+  markGuestPhase("synthetic provider route and diagnostic shutdown");
 
   const sibling = join(directory, "sibling-plugin.ts");
   const draft = join(directory, "selected-plugin.ts");
@@ -354,6 +365,7 @@ try {
   );
   await close();
   console.log("Development App Server cannot access sibling files or personal profiles");
+  markGuestPhase("development boundary");
 } finally {
   await close?.();
   await host.close();
@@ -361,4 +373,5 @@ try {
   local.close();
   ssh.close();
   await rm(directory, { recursive: true, force: true });
+  markGuestPhase("guest cleanup");
 }

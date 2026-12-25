@@ -25,10 +25,16 @@ const image = verificationId ? `server-debugger-codex:verify-${verificationId}` 
 const scratch = mkdtempSync(join(tmpdir(), "sd-codex-qemu-"));
 const env = { PATH: "/usr/bin:/bin", HOME: scratch, DOCKER_BUILDKIT: "1" };
 function docker(...args) {
-  execFileSync("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
-    env,
-    stdio: "inherit",
-  });
+  const started = performance.now();
+  try {
+    execFileSync("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
+      env,
+      stdio: "inherit",
+    });
+  } finally {
+    if (process.env.SD_TEST_CHECK)
+      console.log(JSON.stringify({ operation: args[0], durationMs: performance.now() - started }));
+  }
 }
 let built = false;
 try {
