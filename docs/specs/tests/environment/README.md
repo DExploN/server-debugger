@@ -40,7 +40,7 @@ make check CHECK_IMAGE=plugin-qemu \
 
 | Команда | Что делает |
 | --- | --- |
-| `make prepare-integration` | Собирает [клиент](../../../../docker/integration/Dockerfile) и [сервер](../../../../docker/ssh/Dockerfile) с OpenSSH под выбранными UID и GID, а также [образ topology](../../../../docker/runner/Dockerfile) для разрешения конфигурации Compose. Проверяет версии по [манифесту](../../../../docker/images.json) и записывает выбранные UID/GID, локальные ID образов и SHA-256 lock-файла и манифеста версий в `.run/images.json`. ID образа topology записывает в `resolverId` |
+| `make prepare-integration` | Собирает [клиент](../../../../docker/integration/Dockerfile) и [сервер](../../../../docker/ssh/Dockerfile) с OpenSSH под выбранными UID и GID. Клиент включает Electron, Xvfb и App Server версии `CODEX_VERSION` для `ssh-window`. Подготовка также собирает [образ topology](../../../../docker/runner/Dockerfile) для разрешения конфигурации Compose. Проверяет версии по [манифесту](../../../../docker/images.json) и записывает выбранные UID/GID, локальные ID образов и SHA-256 lock-файла и манифеста версий в `.run/images.json`. ID образа topology записывает в `resolverId` |
 | `make check-images` | Сравнивает сохранённые UID/GID, ID образов и отпечатки с текущими без скачивания. При расхождении требуется повторная подготовка |
 | `make check-topology` после `make prepare` | Запускает Compose 2.40.3 внутри контейнера без сети и Docker-сокета. Проверяет результат `compose config` и отказы при изменении разрешённого состава |
 

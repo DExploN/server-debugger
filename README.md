@@ -27,15 +27,17 @@ make check
 
 ## Проверка стенда Compose
 
-После `make prepare` выполните в корне проекта следующие команды с установленным Docker Compose.
+Выберите версию Codex для App Server интеграционного клиента и выполните следующие команды из корня проекта с установленным Docker Compose.
 
 ```sh
+export CODEX_VERSION=0.180.0
 make prepare-integration
 make check-images check-topology
 make check CHECK_COMMAND="node --test tests/contracts/control.test.mjs"
 pnpm verify integration environment
 node scripts/lifecycle.mjs
 pnpm verify integration ready-one ready-two
+pnpm verify integration ssh-window
 node scripts/ssh-parallel.mjs
 ```
 

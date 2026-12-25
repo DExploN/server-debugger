@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { integrationImages } from "../../scripts/local-settings.mjs";
+import { codexSettings, integrationImages, localSettings } from "../../scripts/local-settings.mjs";
 import { integrationCases } from "../fixtures/verify-integration.mjs";
 import { runExecCases, runPluginStopCases } from "./break-ssh.mjs";
 import { cleanupRun } from "./cleanup.mjs";
+import { windowFixture } from "../fixtures/ssh-window.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import {
   checkEvidence,
@@ -149,7 +150,15 @@ export function createRuntime(root, engine, controller, signal) {
     scope.readers?.clear();
   }
 
-  async function test(scope, testCase, files, environment = [], nodeOptions = [], protectedMarker) {
+  async function test(
+    scope,
+    testCase,
+    files,
+    environment = [],
+    nodeOptions = [],
+    protectedMarker,
+    testTimeout = 60_000,
+  ) {
     const report = (phase, code = "TEST") =>
       Object.assign(new Error(code), {
         code,
@@ -185,7 +194,7 @@ export function createRuntime(root, engine, controller, signal) {
           "--test-reporter=tap",
           ...files,
         ],
-        { timeout: 60_000, signal },
+        { timeout: testTimeout, signal },
       );
     } catch (error) {
       const stdout = typeof error?.stdout === "string" ? error.stdout : "";
@@ -332,6 +341,10 @@ export function createRuntime(root, engine, controller, signal) {
     observe,
     async prepare(scope, selection) {
       expect(uid > 0 && gid > 0, "PRIVILEGED");
+      if (selection.includes("ssh-window")) {
+        const { version } = await codexSettings(localSettings(root));
+        scope.windowCodexVersion = version;
+      }
       const prepared = JSON.parse(readWorkspaceInput(".run/images.json"));
       const [resolver] = await inspect("image", [topologyImage]).catch(() => []);
       if (!/^sha256:[a-f0-9]{64}$/.test(resolver?.Id ?? "") || resolver.Id !== prepared.resolverId)
@@ -532,7 +545,9 @@ export function createRuntime(root, engine, controller, signal) {
         };
         if (!scope.sshFixture) {
           const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
-          const { aliases, configPath } = await prepareSsh(run, nodes);
+          const { aliases, configPath } = await prepareSsh(run, nodes, () =>
+            scenario === "ssh-window" ? ["-E", windowFixture.sshLog, "-o", "LogLevel=VERBOSE"] : [],
+          );
           const config = await run.exec(runner, ["cat", configPath]);
           const configuredAliases = [
             ...new Set(
@@ -601,7 +616,18 @@ export function createRuntime(root, engine, controller, signal) {
           scenario === "paths" ? { exec: scope.exec } : run,
           nodes,
         );
-        if (scenario === "paths") {
+        if (scenario === "ssh-window") {
+          const { envPath, readMarker, effectPath } = windowFixture;
+          await run.exec("server-1", [
+            "sh",
+            "-ec",
+            'printf "%s\\n" "$1" > "$2"',
+            "sh",
+            readMarker,
+            envPath,
+          ]);
+          await run.exec("server-2", ["touch", effectPath]);
+        } else if (scenario === "paths") {
           await checkPathsFixtures(run);
         } else if (scenario !== "sftp") {
           await installFixtures(run);
@@ -695,6 +721,16 @@ export function createRuntime(root, engine, controller, signal) {
             "PRIVATE_INTERMEDIATE",
           ),
         );
+      } else if (scenario === "ssh-window") {
+        await test(
+          scope,
+          scenario,
+          files,
+          ["SD_SSH_WINDOW=1", `SD_SSH_WINDOW_CODEX_VERSION=${scope.windowCodexVersion}`],
+          [],
+          [windowFixture.readMarker, ...Object.values(windowFixture.effects)],
+          150_000,
+        );
       } else if (scenario === "paths") {
         await test(
           scope,
@@ -710,6 +746,29 @@ export function createRuntime(root, engine, controller, signal) {
       return [...selection];
     },
     async compare(scope, [scenario]) {
+      if (scenario === "ssh-window") {
+        const { effectPath, effects, sshLog } = windowFixture;
+        expect(
+          (await scope.exec("server-2", ["cat", effectPath])) === effects.allow + "\n",
+          "ASSERT",
+        );
+        for (const server of ["server-1", "server-2"]) {
+          const log = await scope.exec(server, ["cat", sshLog]);
+          // Each target has one readiness command and two calls from the application.
+          expect((log.match(/^Starting session: command /gm) ?? []).length === 3, "ASSERT");
+        }
+        const receipt = JSON.parse(
+          await scope.exec(runner, ["cat", "/output/window-package.json"]),
+        );
+        expect(
+          /^[a-f0-9]{64}$/.test(receipt.buildDigest) &&
+            /^[a-f0-9-]{36}$/.test(receipt.runId) &&
+            receipt.codexVersion === scope.windowCodexVersion &&
+            receipt.entry === "/output/package/start",
+          "ASSERT",
+        );
+        return receipt;
+      }
       if (scenario === "sessions") return scope.sessionMarker;
       if (["ssh-trust", "ssh-exec", "sftp", "pipeline", "plugin-stop"].includes(scenario)) return;
       if (scenario === "paths") {

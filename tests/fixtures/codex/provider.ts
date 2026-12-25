@@ -1,7 +1,10 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 
-export async function fakeProvider(firstCall?: { name: string; arguments: string }) {
+type Call = { name: string; arguments: string; namespace?: string };
+type Message = { role: "assistant"; content: { type: "output_text"; text: string }[] };
+
+export async function fakeProvider(firstCall?: Call | ((request: unknown) => Call | Message)) {
   const requests: unknown[] = [];
   let connections = 0;
   const server = createServer((request, response) => {
@@ -15,12 +18,26 @@ export async function fakeProvider(firstCall?: { name: string; arguments: string
       body += chunk;
     });
     request.on("end", () => {
-      requests.push(JSON.parse(body));
-      response.writeHead(200, { "content-type": "text/event-stream" });
+      const request: unknown = JSON.parse(body);
+      requests.push(request);
+      const scripted =
+        typeof firstCall === "function"
+          ? firstCall(request)
+          : requests.length === 1
+            ? firstCall
+            : undefined;
+      const id = typeof firstCall === "function" ? String(requests.length) : "";
       const item =
-        firstCall && requests.length === 1
-          ? { type: "function_call", id: "fixture_item", call_id: "fixture_call", ...firstCall }
-          : undefined;
+        scripted &&
+        ("name" in scripted
+          ? {
+              type: "function_call",
+              id: "fixture_item" + id,
+              call_id: "fixture_call" + id,
+              ...scripted,
+            }
+          : { type: "message", id: "fixture_message" + id, status: "completed", ...scripted });
+      response.writeHead(200, { "content-type": "text/event-stream" });
       if (item) {
         for (const type of ["response.output_item.added", "response.output_item.done"]) {
           response.write(
@@ -32,7 +49,11 @@ export async function fakeProvider(firstCall?: { name: string; arguments: string
           );
         }
       }
-      const result = { id: "fixture_response", status: "completed", output: item ? [item] : [] };
+      const result = {
+        id: "fixture_response" + id,
+        status: "completed",
+        output: item ? [item] : [],
+      };
       response.end(
         "event: response.completed\ndata: " +
           JSON.stringify({ type: "response.completed", response: result }) +

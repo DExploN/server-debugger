@@ -49,4 +49,7 @@ export const integrationCases = {
     ["before", "after"],
   ),
   sessions: repeated("sessions", ["one chronology and no cross-chat access"]),
+  "ssh-window": [
+    ["tests/integration/ssh-window.test.mjs", "packaged SSH diagnostic chat", "default"],
+  ],
 };

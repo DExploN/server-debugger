@@ -89,6 +89,7 @@ export const mandatoryIntegration = [
   "pipeline",
   "plugin-stop",
   "sessions",
+  "ssh-window",
 ];
 
 export function checkPackage(directory, runId, buildDigest) {
@@ -355,7 +356,10 @@ function runContainer(step, target) {
     const expected = planCases(available, (entry) => JSON.parse(entry).at(-1));
     const files = (target?.files ?? globSync("tests/e2e/**/*.spec.ts"))
       .map((file) => file.slice("tests/e2e/".length))
-      .filter((file) => (file === "artifact.spec.ts") === (step === "artifact"));
+      .filter(
+        (file) =>
+          file !== "ssh-window.spec.ts" && (file === "artifact.spec.ts") === (step === "artifact"),
+      );
     checkFiles(
       files,
       available.map((test) => JSON.parse(test)[1]),

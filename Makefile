@@ -115,19 +115,23 @@ export-codex:
 sandbox-up sandbox-status sandbox-down:
 	@bash scripts/sandbox.sh $(@:sandbox-%=%)
 
-prepare-integration:
-	@set -eu; $(input_controller); $(call settings,prepare); $(docker_home); \
+prepare-integration: prepare-desktop
+	@set -eu; $(input_controller); $(call settings,prepare,codex); $(docker_home); \
 	test ! -L .run; mkdir -p .run; \
 	engine_id=$$($(docker_cli) info --format '{{.ID}}'); \
 	case "$$engine_id" in ''|*[!a-zA-Z0-9:_-]*) echo 'Invalid local Docker engine ID.' >&2; exit 1;; esac; \
 	snapshot="$$cli_home/input"; \
 	if test -e $(IMAGE_STATE) || test -L $(IMAGE_STATE); then stage "$$snapshot" $(IMAGE_STATE); fi; \
 	stage "$$snapshot" $(LOCKFILE) $(IMAGE_PINS) package.json docker/integration/.dockerignore \
-		docker/integration/Dockerfile docker/ssh/Dockerfile docker/runner/Dockerfile \
+		docker/integration/Dockerfile docker/ssh/Dockerfile docker/runner/Dockerfile docker/codex/Dockerfile \
 		docker/ssh/sshd_config; \
+	$(docker_cli) build --builder default --platform linux/amd64 --build-arg RUNNER_IMAGE="$$runner_image" \
+		--build-arg CODEX_VERSION="$$codex_version" --target probe --tag "$$probe_image" \
+		- < "$$snapshot/docker/codex/Dockerfile"; \
 	env -u TAR_OPTIONS tar -C "$$snapshot" -cf "$$cli_home/context.tar" --transform='s|^docker/integration/\.dockerignore$$|.dockerignore|' \
 		package.json $(LOCKFILE) docker/integration/.dockerignore docker/integration/Dockerfile; \
-	$(docker_cli) build --builder default $(build_user) -f docker/integration/Dockerfile \
+	$(docker_cli) build --builder default $(build_user) --build-arg DESKTOP_IMAGE="$$desktop_image" \
+		--build-arg CODEX_IMAGE="$$probe_image" -f docker/integration/Dockerfile \
 		--tag $$integration_image - < "$$cli_home/context.tar"; \
 	env -u TAR_OPTIONS tar -C "$$snapshot" -cf "$$cli_home/server.tar" \
 		docker/ssh/Dockerfile docker/ssh/sshd_config; \

@@ -1,0 +1,319 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { _electron, expect } from "@playwright/test";
+import type {} from "../../src/renderer/platform/ide";
+import { fakeProvider } from "../fixtures/codex/provider";
+import { windowFixture } from "../fixtures/ssh-window.mjs";
+import { privateDesktopEnv, test } from "./desktop-fixture";
+
+const { envPath, readMarker, effectPath, effects } = windowFixture;
+const purpose = "Добавить строку в синтетический файл";
+const details = "printf выводит одну строку. Перенаправление >> дописывает её в тестовый файл.";
+
+type AdvertisedTool = { name: string; tools?: { name: string }[] };
+type ToolRequest = {
+  input: { type: string; role?: string; output?: unknown; tools?: AdvertisedTool[] }[];
+  tools?: AdvertisedTool[];
+  client_metadata: { thread_id: string };
+};
+
+function makeScript() {
+  let next:
+    | ((request: ToolRequest) => ReturnType<typeof call> | ReturnType<typeof reply>)
+    | undefined;
+  const failures: unknown[] = [];
+  let namespace: string | undefined;
+  let threadId: string | undefined;
+  const call = (name: string, args: object) => ({
+    name,
+    arguments: JSON.stringify(args),
+    namespace,
+  });
+  const reply = (text: string) => ({
+    role: "assistant" as const,
+    content: [{ type: "output_text" as const, text }],
+  });
+  function payload(request: ToolRequest) {
+    const output = request.input.findLast(({ type }) => type === "function_call_output")?.output;
+    return JSON.parse(
+      typeof output === "string" ? output : (output as { text: string }[])[0]!.text,
+    ) as {
+      id?: string;
+      revision?: string;
+      status?: string;
+      code?: string;
+      output?: unknown;
+    };
+  }
+  return {
+    failures,
+    respond(this: void, request: unknown) {
+      try {
+        assert(next, "Unexpected provider request");
+        const input = request as ToolRequest;
+        assert(input.client_metadata.thread_id, "Expected a diagnostic thread");
+        threadId ??= input.client_metadata.thread_id;
+        assert.equal(input.client_metadata.thread_id, threadId);
+        return next(input);
+      } catch (error) {
+        failures.push(error);
+        return reply("Сбой сценария провайдера");
+      }
+    },
+    turn(
+      prompt: string,
+      toolId: string,
+      args: object,
+      finish: (value: ReturnType<typeof payload>) => string,
+    ) {
+      next = (request) => {
+        assert(
+          request.input.some(
+            (item) => item.role === "user" && JSON.stringify(item).includes(prompt),
+          ),
+          "Unexpected operator prompt",
+        );
+        const tools = request.tools ?? request.input.flatMap((item) => item.tools ?? []);
+        const declared = tools.find(
+          ({ name, tools }) =>
+            name === "execute_tool" || tools?.some(({ name }) => name === "execute_tool"),
+        );
+        assert(declared, "Missing diagnostic tools");
+        namespace = declared.tools && declared.name;
+        next = (description) => {
+          const { id, revision } = payload(description);
+          assert(id === toolId && revision, "Expected the current tool revision");
+          next = (result) => {
+            next = undefined;
+            return reply(finish(payload(result)));
+          };
+          return call("execute_tool", { toolId, revision, args });
+        };
+        return call("describe_tool", { toolId });
+      };
+    },
+  };
+}
+
+test("one packaged chat reads, agrees SSH effects and exports redacted history", async ({
+  profile,
+}) => {
+  test.setTimeout(75_000);
+  expect(process.env.SD_SSH_WINDOW).toBe("1");
+  const env = await privateDesktopEnv(profile);
+  const home = env.HOME!;
+  const ssh = join(home, ".ssh");
+  await cp("/home/node/.ssh", ssh, { recursive: true });
+  const config = join(ssh, "config");
+  await writeFile(config, (await readFile(config, "utf8")).replaceAll("/home/node/.ssh", ssh));
+  const codexHome = join(home, ".codex");
+  await mkdir(codexHome, { mode: 0o700 });
+  await writeFile(
+    join(codexHome, "auth.json"),
+    JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: "synthetic-window" }),
+    { mode: 0o600 },
+  );
+  const binary = join(dirname(profile), "codex");
+  const peer = await readFile("tests/fixtures/codex/window-peer.mjs", "utf8");
+  await writeFile(binary, `#!${process.execPath}\n${peer}`, { mode: 0o700 });
+  const version = process.env.SD_SSH_WINDOW_CODEX_VERSION;
+  assert(version, "The integration controller must select a Codex version");
+  expect(version).toMatch(/^\d+\.\d+\.\d+/);
+  expect(execFileSync(binary, ["--version"], { encoding: "utf8" }).trim()).toBe(
+    `codex-cli ${version}`,
+  );
+  const script = makeScript();
+  const provider = await fakeProvider(script.respond);
+  const packagePath = "/output/package";
+  const launch = () =>
+    _electron.launch({
+      executablePath: join(packagePath, "start"),
+      chromiumSandbox: false,
+      env: {
+        ...env,
+        SD_CODEX_LOCAL: binary,
+        CODEX_HOME: codexHome,
+        CODEX_VERSION: version,
+        SD_PLUGIN_PROJECT: "/workspace",
+      },
+    });
+  try {
+    await writeFile(join(dirname(profile), "provider-url"), provider.baseUrl, { mode: 0o600 });
+    const desktop = await launch();
+    const child = desktop.process();
+    let archivesBefore: string[];
+    let archivePath: string;
+    const archives = join(profile, "archives");
+    const journal = join(profile, "logs");
+    const markers = [".env", readMarker, ...Object.values(effects), effectPath, purpose, details];
+    function privateValuesAreAbsent(text: string) {
+      for (const marker of markers)
+        expect(text.includes(marker), "Private value persisted").toBe(false);
+    }
+    try {
+      expect(
+        await desktop.evaluate(({ app }) => [app.isPackaged, app.getAppPath(), process.execPath]),
+      ).toEqual([true, join(packagePath, "resources/app"), join(packagePath, "server-debugger")]);
+      const page = await desktop.firstWindow();
+      const snapshot = () => page.evaluate(() => window.ide.snapshot());
+      await expect
+        .poll(async () => (await snapshot()).targetImport?.servers.map(({ id }) => id))
+        .toEqual(["test-prod", "test-stage"]);
+      const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
+      if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+      await page.locator("button.new-chat").click();
+      const initial = await snapshot();
+      const [chat] = initial.chats;
+      assert(chat);
+      const serverDialog = page.getByRole("button", { name: "Серверы", exact: true });
+      async function select(alias: string, value: boolean) {
+        await serverDialog.click();
+        await page.getByRole("checkbox", { name: alias, exact: true }).setChecked(value);
+        await page.getByRole("button", { name: "Применить", exact: true }).click();
+      }
+      async function send(prompt: string) {
+        await page.getByRole("textbox", { name: "Сообщение" }).fill(prompt);
+        await page.getByRole("button", { name: "Отправить", exact: true }).click();
+      }
+      async function answer(text: string) {
+        await expect(page.locator("#messages .assistant").filter({ hasText: text })).toHaveText(
+          text,
+        );
+      }
+      async function read(
+        prompt: string,
+        tool: string,
+        target: string,
+        path: string,
+        marker: string,
+      ) {
+        script.turn(prompt, tool, { target, path }, (result) => {
+          assert.equal(result.status, "ok");
+          assert(
+            JSON.stringify(result).includes(marker),
+            "Missing marker in diagnostic tool result",
+          );
+          return `Ответ ${tool} ${marker}`;
+        });
+        await send(prompt);
+        await answer(`Ответ ${tool} ${marker}`);
+        await expect(page.getByRole("button", { name: "Выполнить", exact: true })).toHaveCount(0);
+      }
+      await select("test-prod", true);
+      await read("Найди файл", "ls", "test-prod", dirname(envPath), ".env");
+      await read("Прочитай файл", "cat", "test-prod", envPath, readMarker);
+
+      await page.getByRole("button", { name: "Консоль", exact: true }).click();
+      const consoleDialog = page.getByRole("dialog", { name: "Консоль · журнал операций" });
+      const rows = consoleDialog.getByRole("article");
+      await expect(rows).toHaveCount(2);
+      for (const row of await rows.all())
+        await row.getByRole("button", { name: "Показать вывод" }).click();
+      for (const marker of [".env", readMarker])
+        await expect(
+          consoleDialog
+            .locator("pre")
+            .filter({ hasText: new RegExp(`^stdout\\s+[\\s\\S]*${marker.replace(".", "\\.")}`) }),
+        ).toBeVisible();
+      await consoleDialog.getByRole("button", { name: "Закрыть", exact: true }).click();
+
+      await select("test-stage", true);
+      expect((await snapshot()).chats.map(({ id, serverIds }) => ({ id, serverIds }))).toEqual([
+        { id: chat.id, serverIds: ["test-prod", "test-stage"] },
+      ]);
+      await answer(`Ответ cat ${readMarker}`);
+
+      const approve = page.getByRole("button", { name: "Выполнить", exact: true });
+      async function proposal(prompt: string, target: string, outcome: keyof typeof effects) {
+        const command = `printf '%s\\n' '${effects[outcome]}' >> '${effectPath}'`;
+        script.turn(prompt, "ssh-exec", { target, command, purpose, details }, (result) => {
+          if (outcome === "revoke") assert.equal(result.code, "DENIED");
+          else assert.equal(result.status, outcome === "allow" ? "ok" : "denied");
+          return `Решение ${prompt}`;
+        });
+        await send(prompt);
+        await expect(approve).toBeVisible();
+        await expect(page.getByText(purpose)).toBeVisible();
+        await expect(page.getByLabel("Пояснения к командам")).toHaveText(details);
+        await expect(page.getByRole("textbox", { name: "Команда", exact: true })).toHaveValue(
+          command,
+        );
+        await expect(page.getByText(`Сервер: ${target}`, { exact: true })).toBeVisible();
+      }
+      await proposal("Отклоняем", "test-stage", "deny");
+      await page.getByRole("button", { name: "Отмена", exact: true }).click();
+      await answer("Решение Отклоняем");
+      await proposal("Подтверждаем", "test-stage", "allow");
+      await approve.evaluate((button: HTMLButtonElement) => {
+        button.click();
+        button.click();
+      });
+      await answer("Решение Подтверждаем");
+      await read("Проверь эффект", "cat", "test-stage", effectPath, effects.allow);
+
+      await proposal("Отзываем цель", "test-stage", "revoke");
+      const pending = (await snapshot()).chats[0]?.prompts?.[0]?.id;
+      assert(pending, "Expected a pending approval");
+      await select("test-stage", false);
+      await expect(
+        page.evaluate((id) => window.ide.replyPrompt(id, { kind: "allow" }), pending),
+      ).rejects.toThrow();
+      await expect(approve).toHaveCount(0);
+      await answer("Решение Отзываем цель");
+      expect(script.failures).toEqual([]);
+      expect((await snapshot()).chats[0]?.id).toBe(chat.id);
+
+      await page.getByRole("button", { name: "Консоль", exact: true }).click();
+      await expect(rows).toHaveCount(4);
+      await consoleDialog.getByRole("button", { name: "Скачать JSONL", exact: true }).click();
+      await expect.poll(() => readdir(archives).catch(() => [])).toHaveLength(1);
+      archivesBefore = await readdir(archives);
+      archivePath = join(archives, archivesBefore[0]!);
+      privateValuesAreAbsent(await readFile(archivePath, "utf8"));
+
+      const exit = once(child, "exit");
+      await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+      expect(await exit).toEqual([0, null]);
+
+      const partitions = (await readdir(journal, { recursive: true })).filter((file) =>
+        file.endsWith(".jsonl"),
+      );
+      expect(partitions).toHaveLength(2);
+      for (const path of partitions)
+        privateValuesAreAbsent(await readFile(join(journal, path), "utf8"));
+    } finally {
+      if (child.exitCode === null && !child.signalCode) await desktop.close();
+    }
+
+    const restarted = await launch();
+    try {
+      await restarted.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [path] });
+      }, archivePath);
+      const page = await restarted.firstWindow();
+      const snapshot = await page.evaluate(() => window.ide.snapshot());
+      expect(snapshot.chats).toEqual([]);
+      expect(await page.evaluate(() => window.ide.auditEntries())).toEqual([]);
+      await page.getByRole("button", { name: "Консоль", exact: true }).click();
+      await page.getByRole("button", { name: "Загрузить JSONL", exact: true }).click();
+      const archived = page.getByRole("dialog", { name: "Консоль · архив без выполнения" });
+      await expect(archived.getByRole("article").first()).toBeVisible();
+      privateValuesAreAbsent(await archived.innerText());
+      await archived.getByRole("combobox", { name: "Сервер" }).selectOption("test-stage");
+      await archived.getByRole("button", { name: "Скачать JSONL", exact: true }).click();
+      const names = async () =>
+        (await readdir(archives)).filter((file) => !archivesBefore.includes(file));
+      await expect.poll(names).toHaveLength(1);
+      const exported = await readFile(join(archives, (await names())[0]!), "utf8");
+      privateValuesAreAbsent(exported);
+      expect(exported.trim().split("\n")).toHaveLength(2);
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await provider.close();
+  }
+});

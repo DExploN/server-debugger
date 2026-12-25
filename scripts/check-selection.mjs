@@ -55,7 +55,7 @@ export function readSelection([mode, ...args], { suites, scenarios, isFile }) {
       (file) =>
         !testFiles[suite].test(file) ||
         (suite === "unit" && file === "tests/contracts/codex-isolation.test.ts") ||
-        (suite === "desktop" && file === "tests/e2e/artifact.spec.ts") ||
+        (suite === "desktop" && /(?:artifact|ssh-window)\.spec\.ts$/.test(file)) ||
         !isFile(file),
     )
   )

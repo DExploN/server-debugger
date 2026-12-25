@@ -5,7 +5,7 @@
   "type": "module",
   "main": "dist/main/index.cjs",
   "scripts": {
-    "build": "vite build --mode main && vite build --mode preload && vite build --mode renderer && vite build --mode workers && pnpm build:plugin-sandbox && node scripts/build-outputs.mjs",
+    "build": "vite build --configLoader native --mode main && vite build --configLoader native --mode preload && vite build --configLoader native --mode renderer && vite build --configLoader native --mode workers && pnpm build:plugin-sandbox && node scripts/build-outputs.mjs",
     "build:plugin-sandbox": "node scripts/build-plugin-sandbox.mjs",
     "package:dir": "node scripts/package.mjs",
     "verify": "node scripts/verify.mjs",

@@ -1,4 +1,5 @@
 import { hasFields } from "./fields";
+import { isCatTemplate, isListTemplate } from "../domain/action";
 import type { Action, Plan } from "../domain/action";
 import { containerOperation } from "../domain/container";
 import { classify, truncateValue, utf8Size } from "../domain/disclosure";
@@ -351,33 +352,36 @@ export function createExecution(ports: ExecutionPorts) {
       }
       if (plan.delivery !== "agent" && !diagnostic) return reply;
 
+      const command = plan.action.kind === "ssh" ? plan.action.command : undefined;
+      const privateCommand =
+        diagnostic && command?.kind === "text" && plan.action.resources.length === 0;
+      const privateRead =
+        diagnostic &&
+        status === "ok" &&
+        command?.kind === "template" &&
+        (isCatTemplate(command.template) || isListTemplate(command.template));
       if (outcome.page && diagnostic) {
-        const value = publicValue(outcome.stdout);
-        return value === undefined
+        const stdout = responseText(outcome.stdout, privateRead, 128 * 1024);
+        return stdout === undefined
           ? { status: "withheld" }
           : {
               ...reply,
               page: outcome.page,
               output: {
                 status,
-                stdout: { value, sources: ["public"] },
+                stdout: stdout.text,
                 ...(outcome.code !== undefined && { code: outcome.code }),
                 ...(!outcome.page.end && { truncated: true }),
               },
             };
       }
-      const allowPrivate =
-        diagnostic &&
-        plan.action.kind === "ssh" &&
-        plan.action.command.kind === "text" &&
-        plan.action.resources.length === 0;
       let remaining = 128 * 1024;
-      const take = (field: DeliveredOutput["stdout"]) => {
+      const take = (field: DeliveredOutput["stdout"], allowPrivate = privateCommand) => {
         const selected = responseText(field, allowPrivate, diagnostic ? remaining : 4096);
         if (selected) remaining -= utf8Size(selected.text.value);
         return selected;
       };
-      const stdout = take(outcome.stdout);
+      const stdout = take(outcome.stdout, privateCommand || privateRead);
       const stderr = take(outcome.stderr);
       const errorText = take(outcome.errorText);
       const code =

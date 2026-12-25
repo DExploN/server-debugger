@@ -565,6 +565,60 @@ test.for(["agent", "private", "save"] as const)(
   },
 );
 
+test("trusted cat output stays private outside the diagnostic recipient", async ({ profile }) => {
+  const journal = await openJournal(profile, "cat-recipient");
+  const start = vi.fn(async (): Promise<Outcome> => ({
+    status: "ok",
+    stdout: { value: "synthetic file contents", sources: ["private"] },
+    stderr: { value: "private diagnostic stream", sources: ["private"] },
+    errorText: { value: "secret stream", sources: ["secret"] },
+  }));
+  const run = fixture("cat-recipient", journal, { start });
+  const call = request(run.a);
+  const { plan, facts } = run.prepareCopy(run.a, call);
+  const path = "/fixture/source";
+  const read: Plan = {
+    ...plan,
+    effect: "read",
+    action: {
+      kind: "ssh",
+      targetIds: [prod.id],
+      resources: [{ kind: "file", targetId: prod.id, path, access: "read" }],
+      command: {
+        kind: "template",
+        parameters: { path },
+        template: {
+          utilityId: "cat",
+          executable: "/usr/bin/cat",
+          description: "Read fixture file",
+          effect: "read",
+          args: ["--", { parameter: "path", type: "path" }],
+        },
+      },
+    },
+  };
+  run.prepareAction.mockResolvedValue({ plan: read, facts });
+  try {
+    await expect(run.execute(run.a, { ...call, diagnostic: true })).resolves.toEqual({
+      status: "ok",
+      output: { status: "ok", stdout: { value: "synthetic file contents", sources: ["public"] } },
+    });
+    const pluginCall = request(run.a, "plugin-call");
+    run.prepareAction.mockResolvedValue({
+      plan: { ...read, callId: JSON.stringify(pluginCall.key) },
+      facts,
+    });
+    await expect(
+      run.execute(run.a, { ...pluginCall, pluginRecipient: { owner: {} } }),
+    ).resolves.toEqual({
+      status: "ok",
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    await run.session.close();
+  }
+});
+
 test.for([4096, 4097])("agent output reports clipping at %d bytes", async (length, { profile }) => {
   const journal = await openJournal(profile, "output-limit");
   const stdout = { value: "A".repeat(length), sources: ["public"] } as const;
