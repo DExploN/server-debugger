@@ -1,0 +1,16 @@
+x-server: &server
+  image: ${SD_SSH_IMAGE:?}
+  pull_policy: never
+  init: true
+  user: ${SD_USER:?}
+  command: ["sleep", "infinity"]
+
+services:
+  server-1:
+    <<: *server
+    hostname: sd-local
+    ports: ["127.0.0.1:2222:2222"]
+  server-2:
+    <<: *server
+    hostname: sd-stage
+    ports: ["127.0.0.1:2223:2222"]

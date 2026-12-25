@@ -42,6 +42,7 @@ export const dockerInputs = [
   "docker/plugin-qemu/plugin-qemu.sh",
   "docker/runner/Dockerfile",
   "docker/ssh/Dockerfile",
+  "docker/ssh/sandbox.yaml",
   "docker/ssh/sshd_config",
 ];
 

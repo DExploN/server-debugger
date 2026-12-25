@@ -111,6 +111,10 @@ export-codex:
 	target="$$local_dir/codex-$$codex_version-linux-amd64-$$suffix"; \
 	mv -T -- "$$cli_home/codex" "$$target"; printf '%s\n' "$$target"
 
+.PHONY: sandbox-up sandbox-status sandbox-down
+sandbox-up sandbox-status sandbox-down:
+	@bash scripts/sandbox.sh $(@:sandbox-%=%)
+
 prepare-integration:
 	@set -eu; $(input_controller); $(call settings,prepare); $(docker_home); \
 	test ! -L .run; mkdir -p .run; \
