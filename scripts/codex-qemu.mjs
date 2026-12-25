@@ -26,16 +26,10 @@ if (!verificationId) announceCodexCompatibility(directory, version);
 const scratch = mkdtempSync(join(directory, "sd-codex-qemu-"));
 const env = { PATH: "/usr/bin:/bin", HOME: scratch, DOCKER_BUILDKIT: "1" };
 function docker(...args) {
-  const started = performance.now();
-  try {
-    execFileSync("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
-      env,
-      stdio: "inherit",
-    });
-  } finally {
-    if (process.env.SD_TEST_CHECK)
-      console.log(JSON.stringify({ operation: args[0], durationMs: performance.now() - started }));
-  }
+  execFileSync("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
+    env,
+    stdio: "inherit",
+  });
 }
 let built = false;
 try {

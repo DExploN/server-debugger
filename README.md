@@ -4,8 +4,6 @@
 
 ## Сборка и проверки
 
-[Замеры тестов и проверок](test_check.md)
-
 Выполните команды из корня проекта на машине с Docker, системным плагином Buildx, Make, Git и Node.js (для полного прогона нужен Node.js 24.24.0). Текущему пользователю нужен доступ к локальному сокету `unix:///var/run/docker.sock`.
 
 ```sh
@@ -89,7 +87,7 @@ make prepare-desktop prepare-integration prepare-codex prepare-plugin-qemu
 make test-full
 ```
 
-`make test-full` вызывает `pnpm verify full`. Для диагностических замеров запустите `SD_TEST_CHECK=1 make test-full`. Подробные отчёты появятся в `.local/test-check-*`. Для сохранения проверенного пакета через `pnpm verify full` передайте новый абсолютный путь внутри принадлежащего вам каталога с режимом `0700` в `.local/` основного дерева.
+`make test-full` вызывает `pnpm verify full`. Для сохранения проверенного пакета через `pnpm verify full` передайте новый абсолютный путь внутри принадлежащего вам каталога с режимом `0700` в `.local/` основного дерева.
 
 ```sh
 pnpm verify full /absolute/private/directory/server-debugger

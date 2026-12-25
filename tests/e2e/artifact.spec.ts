@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { constants } from "node:fs";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
@@ -54,7 +53,7 @@ async function writePlugin(project: string, id: string, scripted: boolean) {
 
 test("starts and closes the current portable application from an isolated directory", async ({
   profile,
-}, info) => {
+}) => {
   const runId = process.env.SD_VERIFY_RUN;
   expect(runId).toMatch(/^[a-f0-9-]{36}$/);
   const appPath = join(packagePath, "resources/app");
@@ -64,18 +63,6 @@ test("starts and closes the current portable application from an isolated direct
   expect(manifest.runId).toBe(runId);
   await expect(access("/workspace/src")).rejects.toMatchObject({ code: "ENOENT" });
   await expect(access("/home/node/out/dist")).rejects.toMatchObject({ code: "ENOENT" });
-  const systemExecutables = ["/usr/bin/ssh", "/usr/lib/server-debugger/codex", "/usr/bin/bwrap"];
-  const external = await Promise.all(
-    systemExecutables.map(async (path) => {
-      try {
-        await access(path, constants.X_OK);
-        return true;
-      } catch (error) {
-        expect(error).toMatchObject({ code: "ENOENT" });
-        return false;
-      }
-    }),
-  );
   const project = join(dirname(profile), "fixture-project");
   await writePlugin(project, "artifact-simple", false);
   await writePlugin(project, "artifact-program", true);
@@ -95,13 +82,11 @@ test("starts and closes the current portable application from an isolated direct
   const oldConfig = "Host legacy\n    HostName legacy.invalid\n";
 
   const sessions = new Set();
-  const measurements = [];
   for (const phase of ["fresh-profile", "same-profile"]) {
     if (phase === "same-profile") {
       await writeFile(join(profile, "targets.json"), oldTargets, { mode: 0o600 });
       await writeFile(join(profile, "config"), oldConfig, { mode: 0o600 });
     }
-    const start = performance.now();
     const desktop = await _electron.launch({
       cwd: project,
       executablePath: join(packagePath, "start"),
@@ -139,7 +124,6 @@ test("starts and closes the current portable application from an isolated direct
       const input = page.getByRole("textbox", { name: "Сообщение" });
       await input.fill("Проверка ввода");
       await expect(input).toHaveValue("Проверка ввода");
-      const inputMs = Math.round(performance.now() - start);
       const chatId = (await page.evaluate(() => window.ide.snapshot())).chats[0]?.id;
       expect(chatId).toBeTruthy();
       if (!chatId) throw new Error("No chat was opened");
@@ -212,13 +196,6 @@ test("starts and closes the current portable application from an isolated direct
           return states.filter((state) => state && !/\) Z /.test(state)).length;
         })
         .toBe(0);
-      measurements.push({
-        phase,
-        inputMs,
-        durationMs: performance.now() - start,
-        observedProcesses: processes.length,
-        notifications: subscribed,
-      });
     } finally {
       if (child.exitCode === null && !child.signalCode) await desktop.close();
     }
@@ -226,8 +203,4 @@ test("starts and closes the current portable application from an isolated direct
   expect(sessions.size).toBe(2);
   expect(await readFile(join(profile, "targets.json"), "utf8")).toBe(oldTargets);
   expect(await readFile(join(profile, "config"), "utf8")).toBe(oldConfig);
-  await info.attach("startup-observations", {
-    contentType: "application/json",
-    body: JSON.stringify({ measurements, external }),
-  });
 });

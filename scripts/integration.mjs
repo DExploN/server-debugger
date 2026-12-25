@@ -1,4 +1,4 @@
-import { budgets, coverage } from "./check-selection.mjs";
+import { coverage } from "./check-selection.mjs";
 import { integrationCases } from "../tests/fixtures/verify-integration.mjs";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +9,6 @@ import { checkEngine, createEngineController, readEngine } from "../tests/enviro
 import { createRuntime, images } from "../tests/environment/runtime.mjs";
 import { sftpCases } from "../tests/environment/sftp.mjs";
 import { scenarios } from "../tests/environment/scenarios.mjs";
-import { createTiming } from "../tests/environment/timing.mjs";
 import { topology, validateTopology } from "../tests/environment/topology.mjs";
 
 function reportFor(selected) {
@@ -35,11 +34,9 @@ export function createRun({
   resolveCompose,
   signal,
   verificationId,
-  timing: runTiming,
   registerCleanup = () => () => {},
 }) {
   return async (selection, { onReady, expectedCases } = {}) => {
-    const timing = runTiming ?? createTiming();
     const report = reportFor(selection);
     let scope;
     let release;
@@ -56,19 +53,15 @@ export function createRun({
         return report;
       }
 
-      await timing.measure("preflight", () =>
-        checkEngine(
-          engine,
-          controller,
-          topology(selection).services.includes("server-1") ? images : images.slice(0, 1),
-          signal,
-        ),
+      await checkEngine(
+        engine,
+        controller,
+        topology(selection).services.includes("server-1") ? images : images.slice(0, 1),
+        signal,
       );
       signal?.throwIfAborted();
       const directory = mkdtempSync("/tmp/server-debugger-run-");
       scope = {
-        timing,
-        profileCases: process.env.SD_TEST_CHECK === "1",
         runId: report.runId,
         directory,
         composeFile: join(directory, "compose.json"),
@@ -77,7 +70,7 @@ export function createRun({
       report.stage = "config";
       scope.config = resolveCompose
         ? await resolveCompose(selection, scope.runId)
-        : await timing.measure("prepare", () => controller.prepare(scope, selection));
+        : await controller.prepare(scope, selection);
       scope.exec = controller.exec?.bind(controller, scope);
       scope.observe = controller.observe?.bind(controller, scope);
       const workspace = resolveCompose ? root : join(directory, "workspace");
@@ -100,10 +93,10 @@ export function createRun({
       }
 
       report.stage = "create";
-      await timing.measure("create", () => controller.create(scope, selection));
+      await controller.create(scope, selection);
       signal?.throwIfAborted();
       report.stage = "ready";
-      await timing.measure("ready", () => controller.waitReady(scope, selection));
+      await controller.waitReady(scope, selection);
       signal?.throwIfAborted();
       for (const name of selection) {
         const selected = [name];
@@ -111,19 +104,15 @@ export function createRun({
         report.scenarios.push(receipt);
         if (report.completed.length) {
           report.stage = "restore";
-          await timing.measure("restore", () => controller.restore(scope, name), name);
+          await controller.restore(scope, name);
           signal?.throwIfAborted();
         }
         scope.testCases = expectedCases ? receipt.testCases : undefined;
         report.stage = "initial";
-        await timing.measure("ready", () => controller.verifyInitial(scope, selected), name);
+        await controller.verifyInitial(scope, selected);
         signal?.throwIfAborted();
         report.stage = "test";
-        const completed = await timing.measure(
-          "test",
-          () => controller.runTests(scope, selected),
-          name,
-        );
+        const completed = await controller.runTests(scope, selected);
         signal?.throwIfAborted();
         if (!Array.isArray(completed) || completed.length !== 1 || completed[0] !== name) {
           throw Object.assign(new Error("Selected test did not complete"), { code: "TEST" });
@@ -141,25 +130,16 @@ export function createRun({
           }
         }
         report.stage = "compare";
-        const marker = await timing.measure(
-          "observe",
-          () => controller.compare(scope, selected),
-          name,
-        );
+        const marker = await controller.compare(scope, selected);
         signal?.throwIfAborted();
         if (onReady)
-          await timing.measure(
-            "observe",
-            () =>
-              onReady({
-                runId: scope.runId,
-                scenario: name,
-                exec: scope.exec,
-                observe: scope.observe,
-                signal,
-              }),
-            name,
-          );
+          await onReady({
+            runId: scope.runId,
+            scenario: name,
+            exec: scope.exec,
+            observe: scope.observe,
+            signal,
+          });
         signal?.throwIfAborted();
         report.completed.push(name);
         if (marker !== undefined) {
@@ -176,37 +156,31 @@ export function createRun({
         ["exec", "tap"].includes(error?.testPhase) &&
         typeof error?.testCase === "string" &&
         (Object.hasOwn(scenarios, error.testCase) ||
-          sftpCases.some((name) => `sftp-${name}` === error?.testCase)) &&
-        Number.isSafeInteger(error?.elapsedMs) &&
-        error.elapsedMs >= 0
+          sftpCases.some((name) => `sftp-${name}` === error?.testCase))
       ) {
         report.testFailure = {
           caseId: error.testCase,
           phase: error.testPhase,
-          elapsedMs: error.elapsedMs,
         };
       }
     } finally {
-      await timing.measure("cleanup", async () => {
-        if (release) {
-          try {
-            await cleanup();
-          } catch (error) {
-            report.cleanup = { error: "CLEANUP", remaining: error?.remaining ?? [] };
-            report.composeFile = scope.composeFile;
-          } finally {
-            release();
-          }
+      if (release) {
+        try {
+          await cleanup();
+        } catch (error) {
+          report.cleanup = { error: "CLEANUP", remaining: error?.remaining ?? [] };
+          report.composeFile = scope.composeFile;
+        } finally {
+          release();
         }
-        if (scope && !report.cleanup.error) {
-          try {
-            rmSync(scope.directory, { force: true, recursive: true });
-          } catch {
-            report.cleanup = { error: "CLEANUP", remaining: [scope.directory] };
-          }
+      }
+      if (scope && !report.cleanup.error) {
+        try {
+          rmSync(scope.directory, { force: true, recursive: true });
+        } catch {
+          report.cleanup = { error: "CLEANUP", remaining: [scope.directory] };
         }
-      });
-      report.timing = timing.report();
+      }
       if (signal?.aborted) report.error ??= "INTERRUPTED";
       if (!report.error && !report.cleanup.error) report.exitCode = 0;
     }
@@ -235,7 +209,6 @@ export async function runCli(
   announce(
     JSON.stringify({
       mode: full ? "full" : "integration",
-      budgetSeconds: full ? budgets.full : budgets.integration,
       selected: selected.map((name) => ({ scenario: name, cases: integrationCases[name] })),
       skipped: names.filter((name) => !selected.includes(name)),
     }),
@@ -259,20 +232,14 @@ async function withInterrupts(callback) {
 }
 
 async function runWithSignal(selection, signal, options) {
-  const timing = createTiming(undefined, process.env.SD_TEST_CHECK === "1");
   try {
     signal.throwIfAborted();
     const root = process.cwd();
     localSettings(root).requireRunnerUser();
     const engine = readEngine(root);
-    const controller = createRuntime(
-      root,
-      engine,
-      createEngineController(root, timing.docker),
-      signal,
-    );
+    const controller = createRuntime(root, engine, createEngineController(root), signal);
     const verificationId = process.env.SD_VERIFY_RUN;
-    return await createRun({ root, engine, controller, signal, verificationId, timing })(
+    return await createRun({ root, engine, controller, signal, verificationId })(
       selection,
       options,
     );
@@ -280,7 +247,6 @@ async function runWithSignal(selection, signal, options) {
     if (!signal.aborted) console.error(error.message);
     return {
       ...reportFor(selection),
-      timing: timing.report(),
       error: signal.aborted ? "INTERRUPTED" : safeCode(error, "ENGINE"),
     };
   }

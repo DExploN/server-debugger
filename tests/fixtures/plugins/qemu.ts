@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { resolve } from "node:path";
 
-const started = performance.now();
 const hook = registerHooks({
   resolve(specifier, context, nextResolve) {
     return nextResolve(
@@ -60,6 +59,3 @@ const result = await runtime.runPlugin(
 );
 assert.deepEqual(result, { ok: true, stdout: "42" });
 assert.deepEqual([sdk, revoked, runtime.liveWorkers], [1, 1, 0]);
-console.log(
-  JSON.stringify({ guestPhase: "plugin runtime and SDK", durationMs: performance.now() - started }),
-);

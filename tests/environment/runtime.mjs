@@ -139,11 +139,7 @@ export function createRuntime(root, engine, controller, signal) {
         openReader(controller.open, scope.containers.get(service), mode, signal),
       );
     }
-    return scope.timing.measure(
-      "observe",
-      async () => (await scope.readers.get(key)).read(op, path, stop),
-      scope.scenario,
-    );
+    return (await scope.readers.get(key)).read(op, path, stop);
   }
 
   async function closeReaders(scope) {
@@ -154,13 +150,11 @@ export function createRuntime(root, engine, controller, signal) {
   }
 
   async function test(scope, testCase, files, environment = [], nodeOptions = [], protectedMarker) {
-    const started = performance.now();
     const report = (phase, code = "TEST") =>
       Object.assign(new Error(code), {
         code,
         testCase,
         testPhase: phase,
-        elapsedMs: Math.round(performance.now() - started),
       });
     const markers = Array.isArray(protectedMarker)
       ? protectedMarker
@@ -176,68 +170,31 @@ export function createRuntime(root, engine, controller, signal) {
       integrationCases[scope.scenario].some((entry) => entry[2] === variant),
       "TEST",
     );
-    function capture(tap) {
-      if (!scope.profileCases) return;
-      for (const [, outcome, name, duration] of tap.matchAll(
-        /^(ok|not ok) \d+ - (.+)\n  ---\n  duration_ms: ([\d.]+)/gm,
-      )) {
-        scope.timing.cases.push({
-          scenario: scope.scenario,
-          file: files[0],
-          name,
-          variant,
-          durationMs: Number(duration),
-          outcome,
-        });
-      }
-    }
     let tap;
     try {
-      tap = await scope.timing.measure(
-        "case",
-        () =>
-          compose(
-            scope,
-            [
-              "exec",
-              "-T",
-              ...environment.flatMap((value) => ["-e", value]),
-              runner,
-              "node",
-              ...nodeOptions,
-              "--test",
-              "--test-reporter=tap",
-              ...files,
-            ],
-            { timeout: 60_000, signal },
-          ),
-        scope.scenario,
-        testCase,
-        variant,
+      tap = await compose(
+        scope,
+        [
+          "exec",
+          "-T",
+          ...environment.flatMap((value) => ["-e", value]),
+          runner,
+          "node",
+          ...nodeOptions,
+          "--test",
+          "--test-reporter=tap",
+          ...files,
+        ],
+        { timeout: 60_000, signal },
       );
     } catch (error) {
       const stdout = typeof error?.stdout === "string" ? error.stdout : "";
       const stderr = typeof error?.stderr === "string" ? error.stderr : "";
       const phase = /^TAP version /m.test(stdout) ? "tap" : "exec";
       if (hasMarker(stdout) || hasMarker(stderr)) throw report(phase, "DISCLOSURE");
-      capture(stdout);
-      if (scope.profileCases) {
-        const code = /^  code: '(ERR_[A-Z_]+)'$/m.exec(stdout)?.[1];
-        const location =
-          /^  location: '\/workspace\/(tests\/integration\/[a-z-]+\.test\.ts:\d+:\d+)'$/m.exec(
-            stdout,
-          )?.[1];
-        const assertion =
-          /^    .*?\b(tests\/(?:fixtures|integration)\/[a-z-]+(?:\.test)?\.ts:\d+:\d+)\)?$/m.exec(
-            stdout,
-          )?.[1];
-        if (code || location || assertion)
-          console.error(JSON.stringify({ scenario: scope.scenario, code, location, assertion }));
-      }
       throw report(phase);
     }
     if (hasMarker(tap)) throw report("tap", "DISCLOSURE");
-    capture(tap);
     const tests = /^# tests ([1-9][0-9]*)$/m.exec(tap)?.[1];
     const passed = /^# pass ([1-9][0-9]*)$/m.exec(tap)?.[1];
     if (
@@ -574,77 +531,71 @@ export function createRuntime(root, engine, controller, signal) {
           },
         };
         if (!scope.sshFixture) {
-          scope.sshFixture = await scope.timing.measure(
-            "ssh-setup",
-            async () => {
-              const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
-              const { aliases, configPath } = await prepareSsh(run, nodes);
-              const config = await run.exec(runner, ["cat", configPath]);
-              const configuredAliases = [
-                ...new Set(
-                  Array.from(config.matchAll(/^\s*Host[ \t]+([^\r\n#]+)/gim), ([, names]) =>
-                    names.trim().split(/\s+/),
-                  ).flat(),
-                ),
-              ];
-              expect(
-                isDeepStrictEqual(aliases, expectedAliases) &&
-                  isDeepStrictEqual(configuredAliases, expectedAliases),
-                "ALIASES",
-              );
-              const keys = new Set();
-              for (const service of servers) {
-                const output = await run.exec(service, [
-                  "cat",
-                  "/home/tester/.ssh/ssh_host_ed25519_key.pub",
-                ]);
-                const key = /^ssh-ed25519 ([A-Za-z0-9+/]{68})(?=[ \t\r\n]|$)/.exec(output)?.[1];
-                expect(key && !keys.has(key), "HOST_KEYS");
-                keys.add(key);
-              }
-              await waitReady(
-                async (stop) => {
-                  const results = await Promise.allSettled(
-                    servers.map((host) => reachable(run, runner, host, 2222, stop)),
-                  );
-                  const failed = results.find(({ status }) => status === "rejected");
-                  if (failed) throw failed.reason;
-                  return results.every(({ value }) => value);
-                },
-                { timeout, signal, code: "READY" },
-              );
-              for (const alias of aliases) {
-                await run.exec(runner, [
-                  "/usr/bin/ssh",
-                  "-F",
-                  configPath,
-                  "-T",
-                  "-S",
-                  "none",
-                  "--",
-                  alias,
-                  "true",
-                ]);
-              }
-              const listeners = new Map(
-                await Promise.all(
-                  servers.map(async (service) => {
-                    const identity = await run.exec(service, [
-                      "/usr/bin/perl",
-                      "-e",
-                      fixtureProcesses,
-                      String(uid),
-                      "listener",
-                    ]);
-                    expect(/^\d+:\d+$/.test(identity), "READY");
-                    return [service, identity];
-                  }),
-                ),
-              );
-              return { nodes, listeners };
-            },
-            scenario,
+          const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
+          const { aliases, configPath } = await prepareSsh(run, nodes);
+          const config = await run.exec(runner, ["cat", configPath]);
+          const configuredAliases = [
+            ...new Set(
+              Array.from(config.matchAll(/^\s*Host[ \t]+([^\r\n#]+)/gim), ([, names]) =>
+                names.trim().split(/\s+/),
+              ).flat(),
+            ),
+          ];
+          expect(
+            isDeepStrictEqual(aliases, expectedAliases) &&
+              isDeepStrictEqual(configuredAliases, expectedAliases),
+            "ALIASES",
           );
+          const keys = new Set();
+          for (const service of servers) {
+            const output = await run.exec(service, [
+              "cat",
+              "/home/tester/.ssh/ssh_host_ed25519_key.pub",
+            ]);
+            const key = /^ssh-ed25519 ([A-Za-z0-9+/]{68})(?=[ \t\r\n]|$)/.exec(output)?.[1];
+            expect(key && !keys.has(key), "HOST_KEYS");
+            keys.add(key);
+          }
+          await waitReady(
+            async (stop) => {
+              const results = await Promise.allSettled(
+                servers.map((host) => reachable(run, runner, host, 2222, stop)),
+              );
+              const failed = results.find(({ status }) => status === "rejected");
+              if (failed) throw failed.reason;
+              return results.every(({ value }) => value);
+            },
+            { timeout, signal, code: "READY" },
+          );
+          for (const alias of aliases) {
+            await run.exec(runner, [
+              "/usr/bin/ssh",
+              "-F",
+              configPath,
+              "-T",
+              "-S",
+              "none",
+              "--",
+              alias,
+              "true",
+            ]);
+          }
+          const listeners = new Map(
+            await Promise.all(
+              servers.map(async (service) => {
+                const identity = await run.exec(service, [
+                  "/usr/bin/perl",
+                  "-e",
+                  fixtureProcesses,
+                  String(uid),
+                  "listener",
+                ]);
+                expect(/^\d+:\d+$/.test(identity), "READY");
+                return [service, identity];
+              }),
+            ),
+          );
+          scope.sshFixture = { nodes, listeners };
         }
         const initialProtected = await seed(
           scenario === "paths" ? { exec: scope.exec } : run,
@@ -700,23 +651,17 @@ export function createRuntime(root, engine, controller, signal) {
         );
       } else if (scenario === "plugin-stop") {
         const { run, initialProtected } = scope.ssh;
-        await scope.timing.measure(
+        await run.exec(runner, [
+          "pnpm",
+          "exec",
+          "vite",
           "build",
-          async () => {
-            await run.exec(runner, [
-              "pnpm",
-              "exec",
-              "vite",
-              "build",
-              "--mode",
-              "workers",
-              "--configLoader",
-              "runner",
-            ]);
-            await run.exec(runner, ["pnpm", "build:plugin-sandbox"]);
-          },
-          scenario,
-        );
+          "--mode",
+          "workers",
+          "--configLoader",
+          "runner",
+        ]);
+        await run.exec(runner, ["pnpm", "build:plugin-sandbox"]);
         await runPluginStopCases(run, initialProtected, (environment) =>
           test(scope, scenario, files, environment, ["--experimental-transform-types"]),
         );

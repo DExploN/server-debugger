@@ -26,7 +26,6 @@
   "[\"tests/contracts/topology.test.mjs\",\"workspace mounts reject plugins/nested/.env before returning a list\"]",
   "[\"tests/contracts/topology.test.mjs\",\"workspace mounts reject src/nested/.env before returning a list\"]",
   "[\"tests/contracts/verify.test.mjs\",\"Playwright selects concrete files and complete test titles\"]",
-  "[\"tests/contracts/verify.test.mjs\",\"full report measures phases including overlapping work and cleanup\"]",
   "[\"tests/contracts/verify.test.mjs\",\"no green on missing suite or case\"]",
   "[\"tests/contracts/verify.test.mjs\",\"verification routes only the explicit selection before starting work\"]"
 ]

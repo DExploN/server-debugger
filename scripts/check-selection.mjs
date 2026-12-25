@@ -1,7 +1,5 @@
 import { existsSync, lstatSync } from "node:fs";
 
-export const budgets = { local: 10, submit: 30, integration: 60, full: 180 };
-
 const isRegularFile = (file) => existsSync(file) && lstatSync(file).isFile();
 const playwrightFile = /^tests\/e2e\/(?:[\w-]+\/)*[\w.-]+\.spec\.ts$/;
 
@@ -17,7 +15,6 @@ export function readSelection([mode, ...args], { suites, scenarios, isFile }) {
   if (mode === "full" && args.length <= 1 && (!args.length || args[0].startsWith("/")))
     return {
       mode,
-      budgetSeconds: budgets.full,
       selected: suites,
       skipped: [],
       destination: args[0],
@@ -31,7 +28,6 @@ export function readSelection([mode, ...args], { suites, scenarios, isFile }) {
       throw new Error("Expected distinct integration scenario IDs: " + scenarios.join(", "));
     return {
       mode,
-      budgetSeconds: budgets.integration,
       selected: args,
       skipped: scenarios.filter((name) => !args.includes(name)),
     };
@@ -68,7 +64,6 @@ export function readSelection([mode, ...args], { suites, scenarios, isFile }) {
     throw new Error("Case names must be distinct and refer to one file");
   return {
     mode,
-    budgetSeconds: budgets[mode],
     selected: [{ suite, files, names }],
     skipped: suites.filter((name) => name !== suite),
   };

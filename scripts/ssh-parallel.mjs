@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { run } from "./integration.mjs";
 import { integrationImages, localSettings } from "./local-settings.mjs";
 import { checkEngine, createEngineController, readEngine } from "../tests/environment/control.mjs";
-import { createTiming } from "../tests/environment/timing.mjs";
 import { readWorkspaceInput, workspaceMounts } from "../tests/environment/inputs.mjs";
 
 const contract = "tests/contracts/ssh-ready.test.mjs";
@@ -127,23 +126,20 @@ async function main() {
   const root = process.cwd();
   localSettings(root).requireRunnerUser();
   const { endpoint, id } = readEngine(root);
-  const timing = createTiming();
-  const engine = createEngineController(root, timing.docker);
+  const engine = createEngineController(root);
   const verifyEngine = () => checkEngine({ endpoint, id }, engine, [runnerImage]);
 
-  await timing.measure("preflight", verifyEngine);
+  await verifyEngine();
   const original = snapshot(root);
-  const observations = await timing.measure("parallel", observeParallel);
+  const observations = await observeParallel();
   let failedRun;
-  const failure = await timing.measure("failed-observer", () =>
-    run(["environment"], {
-      onReady({ runId }) {
-        failedRun = runId;
-        throw Object.assign(new Error("Synthetic observation failure"), { code: "ASSERT" });
-      },
-    }),
-  );
-  await timing.measure("postflight", verifyEngine);
+  const failure = await run(["environment"], {
+    onReady({ runId }) {
+      failedRun = runId;
+      throw Object.assign(new Error("Synthetic observation failure"), { code: "ASSERT" });
+    },
+  });
+  await verifyEngine();
   readWorkspaceInput(contract);
   const prepared = JSON.parse(readWorkspaceInput(".run/images.json")).images;
   const output = await engine.docker(
@@ -179,17 +175,6 @@ async function main() {
     },
   );
   process.stdout.write(output);
-  if (process.env.SD_TEST_CHECK) {
-    console.log(
-      JSON.stringify({
-        timing: timing.report(),
-        runs: [...observations.reports, failure].map(({ timing, cleanup }) => ({
-          timing,
-          cleanup,
-        })),
-      }),
-    );
-  }
 }
 
 try {

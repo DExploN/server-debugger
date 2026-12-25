@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { _electron, test as base } from "@playwright/test";
-import type { ElectronApplication, TestInfo } from "@playwright/test";
+import type { ElectronApplication } from "@playwright/test";
 
 export type TestProfileDir = string;
 
@@ -54,41 +54,25 @@ export async function launchDesktop(
   });
 }
 
-async function measureFixture<T>(info: TestInfo, name: string, work: () => Promise<T>): Promise<T> {
-  const started = performance.now();
-  try {
-    return await work();
-  } finally {
-    if (process.env.SD_TEST_CHECK === "1") {
-      info.annotations.push({
-        type: `fixture: ${name}`,
-        description: String(performance.now() - started),
-      });
-    }
-  }
-}
-
 export const test = base.extend<{ profile: TestProfileDir; desktop: ElectronApplication }>({
   // oxlint-disable-next-line eslint/no-empty-pattern -- Playwright requires a destructured fixture parameter.
-  profile: async ({}, provide, info) => {
+  profile: async ({}, provide) => {
     await requireDesktopContainer();
     const root = await mkdtemp(join(tmpdir(), "server-debugger-e2e-"));
     const profile = join(root, "profile");
     try {
-      await measureFixture(info, "create profile", () => mkdir(profile, { mode: 0o700 }));
+      await mkdir(profile, { mode: 0o700 });
       await provide(profile);
     } finally {
-      await measureFixture(info, "remove profile", () =>
-        rm(root, { recursive: true, force: true }),
-      );
+      await rm(root, { recursive: true, force: true });
     }
   },
-  desktop: async ({ profile }, provide, info) => {
-    const desktop = await measureFixture(info, "launch Electron", () => launchDesktop(profile));
+  desktop: async ({ profile }, provide) => {
+    const desktop = await launchDesktop(profile);
     try {
       await provide(desktop);
     } finally {
-      await measureFixture(info, "close Electron", () => desktop.close());
+      await desktop.close();
     }
   },
 });

@@ -15,7 +15,6 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { createTiming } from "../tests/environment/timing.mjs";
 import { checkBuild } from "./build-outputs.mjs";
 import {
   announceCodexCompatibility,
@@ -108,15 +107,7 @@ export function checkPackage(directory, runId, buildDigest) {
   }
 }
 
-export async function verify({
-  runId,
-  expected,
-  run,
-  cleanup,
-  confirmCodex,
-  timing = createTiming(),
-  profileAll = false,
-}) {
+export async function verify({ runId, expected, run, cleanup, confirmCodex }) {
   const report = {
     runId,
     exitCode: 1,
@@ -131,14 +122,13 @@ export async function verify({
   try {
     for (const step of suites) {
       if (packageSteps.includes(step)) {
-        if (report.failed.length && !profileAll) break;
+        if (report.failed.length) break;
         report.packageSteps.push(step);
       }
       try {
-        const result = await timing.measure(step, () => run(step));
+        const result = await run(step);
         if (result?.runId !== runId || result.step !== step)
           throw new Error("failed, missing or foreign receipt");
-        if (step === "integration" && result.timing) report.integrationTiming = result.timing;
         if (caseSuites.includes(step)) {
           const required = expected[step] ?? result.expected;
           if (
@@ -161,9 +151,7 @@ export async function verify({
     }
   } finally {
     try {
-      const result = await timing.measure("cleanup", () =>
-        cleanup(report.passed.length === suites.length),
-      );
+      const result = await cleanup(report.passed.length === suites.length);
       report.remainingResources = result.remaining;
       report.cleanupErrors = result.errors;
     } catch {
@@ -188,28 +176,16 @@ export async function verify({
     !report.cleanupErrors.length
   )
     report.exitCode = 0;
-  report.timing = timing.report();
   return report;
 }
 
-const profileCommands = [];
-
 function command(program, args, { env = process.env, capture = false } = {}) {
-  const started = performance.now();
   const result = spawnSync(program, args, {
     env,
     encoding: "utf8",
     stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"],
     maxBuffer: 16 * 1024 * 1024,
   });
-  if (process.env.SD_TEST_CHECK) {
-    profileCommands.push({
-      program,
-      args,
-      durationMs: performance.now() - started,
-      exitCode: result.status,
-    });
-  }
   if (result.error) throw result.error;
   return { exitCode: result.status ?? 1, stdout: result.stdout };
 }
@@ -288,7 +264,6 @@ export function playwrightCases(suites = [], parents = []) {
 
 function runContainer(step, target) {
   const { SD_OUT: output, SD_VERIFY_RUN: runId } = process.env;
-  const startedAt = Date.now();
   if ((!runId && !target) || !output || !existsSync("/.dockerenv"))
     throw new Error("Expected verify runner");
   const run = (...args) => command("pnpm", args);
@@ -406,23 +381,6 @@ function runContainer(step, target) {
     );
     const results = JSON.parse(readFileSync(file, "utf8"));
     const cases = playwrightCases(results.suites);
-    if (step === "artifact" && result.exitCode === 0) {
-      const observations = results.suites.flatMap((suite) =>
-        suite.specs.flatMap((spec) =>
-          spec.tests.flatMap((test) =>
-            test.results.flatMap((result) =>
-              result.attachments.filter((item) => item.name === "startup-observations"),
-            ),
-          ),
-        ),
-      );
-      if (observations.length !== 1) throw new Error("Missing artifact observations");
-      console.log(
-        JSON.stringify({
-          startup: JSON.parse(Buffer.from(observations[0].body, "base64").toString("utf8")),
-        }),
-      );
-    }
     report = { exitCode: result.exitCode, expected, cases };
   } else if (["contracts", "docs", "topology"].includes(step)) {
     const allFiles = nodeContracts();
@@ -471,8 +429,6 @@ function runContainer(step, target) {
       .filter((line) => /^T26_GUEST_RESULT=/.test(line))
       .map((id) => ({ id, status: "pass" }));
     report = { exitCode: result.exitCode, expected, cases };
-  } else if (process.env.SD_TEST_CHECK && step === "check") {
-    report = command("node", ["tests/fixtures/test-check.mjs"]);
   } else if (step === "install") {
     report = run(
       "install",
@@ -506,12 +462,6 @@ function runContainer(step, target) {
     console.log(JSON.stringify({ step, exitCode: report.exitCode, cases: report.cases }));
     return report.exitCode;
   }
-  if (process.env.SD_TEST_CHECK) {
-    writeFileSync(
-      join(output, `${step}-commands.json`),
-      JSON.stringify({ startedAt, endedAt: Date.now(), commands: profileCommands }),
-    );
-  }
   writeFileSync(join(output, `${step}.json`), JSON.stringify({ ...report, runId, step }), {
     flag: "wx",
   });
@@ -522,7 +472,6 @@ async function runHost(destination) {
   const settings = localSettings();
   settings.requireRunnerUser();
   const { version } = await codexSettings(settings);
-  const timing = createTiming();
   const { integrationCases } = await import("../tests/fixtures/verify-integration.mjs");
   const { dockerInputs, readWorkspaceInput, workspaceMounts } =
     await import("../tests/environment/inputs.mjs");
@@ -557,16 +506,14 @@ async function runHost(destination) {
     if (!parent.isDirectory() || parent.uid !== process.getuid() || parent.mode & 0o077)
       throw new Error("Package destination parent must be private");
   }
-  const profiling = process.env.SD_TEST_CHECK === "1";
   const directory = localDirectory();
   announceCodexCompatibility(directory, version);
-  const root = mkdtempSync(join(directory, profiling ? "test-check-" : "server-debugger-verify-"));
+  const root = mkdtempSync(join(directory, "server-debugger-verify-"));
   const interrupt = new AbortController();
   const stop = () => interrupt.abort();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   try {
-    if (profiling) console.log(`Test check output: ${root}`);
     const output = join(root, "out");
     const home = join(root, "home");
     mkdirSync(output, { mode: 0o700 });
@@ -576,7 +523,6 @@ async function runHost(destination) {
       PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
       TMPDIR: root,
       CODEX_VERSION: version,
-      ...(profiling && { SD_TEST_CHECK: "1" }),
     };
     const invoke = (program, args, options = {}) =>
       hostCommand(program, args, { env, signal: interrupt.signal, ...options });
@@ -597,7 +543,6 @@ async function runHost(destination) {
           "README.md",
           "AGENTS.md",
           "problems.md",
-          "test_check.md",
           ":(glob)docs/**/*.md",
           ":(glob).agents/**/*.md",
           "mockups",
@@ -619,8 +564,6 @@ async function runHost(destination) {
     const recover = [];
     const report = await verify({
       runId,
-      timing,
-      profileAll: profiling,
       expected,
       confirmCodex() {
         if (!interrupt.signal.aborted && snapshot() === original)
@@ -640,7 +583,6 @@ async function runHost(destination) {
             capture: true,
             signalGroup: step === "codex-qemu",
           });
-          if (profiling) writeFileSync(join(root, `${step}.log`), result.stdout);
           if (result.exitCode !== 0) console.error(result.stdout);
           const names =
             step === "codex-qemu"
@@ -663,7 +605,6 @@ async function runHost(destination) {
               capture: true,
             },
           );
-          if (profiling) writeFileSync(join(root, "integration.json"), result.stdout);
           const lines = result.stdout.trim().split("\n").filter(Boolean);
           const entry = lines.length === 1 ? JSON.parse(lines[0]) : null;
           const owned =
@@ -706,7 +647,6 @@ async function runHost(destination) {
             expected: expected.integration,
             cases,
             exitCode: result.exitCode,
-            timing: owned ? entry.timing : undefined,
           };
         }
         const desktop = packageSteps.includes(step);
@@ -716,7 +656,6 @@ async function runHost(destination) {
         const artifactOutput = join(root, "artifact");
         if (step === "artifact") mkdirSync(artifactOutput, { mode: 0o700 });
         const current = step === "artifact" ? artifactOutput : output;
-        const startedAt = Date.now();
         const result = await invoke(
           "make",
           [
@@ -724,19 +663,13 @@ async function runHost(destination) {
             `CHECK_IMAGE=${image}`,
             `CHECK_OUTPUT=${current}`,
             `CHECK_VERIFY_ID=${runId}`,
-            `CHECK_COMMAND=${profiling ? "SD_TEST_CHECK=1 " : ""}SD_VERIFY_RUN=${runId} node scripts/verify.mjs --container ${step}`,
+            `CHECK_COMMAND=SD_VERIFY_RUN=${runId} node scripts/verify.mjs --container ${step}`,
             ...(desktop ? ["CHECK_DESKTOP=1"] : []),
             ...(step === "contracts" || step === "docs" ? ["CHECK_DOCS=1"] : []),
             ...(step === "artifact" ? [`CHECK_ARTIFACT=${join(output, "package")}`] : []),
           ],
           { env },
         );
-        if (profiling) {
-          writeFileSync(
-            join(current, `${step}-container.json`),
-            JSON.stringify({ startedAt, endedAt: Date.now() }),
-          );
-        }
         const file = join(current, `${step}.json`);
         const evidence = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
         if (step === "build" && result.exitCode === 0)
@@ -763,7 +696,7 @@ async function runHost(destination) {
                 composeFile,
                 runId,
                 config,
-                docker: createEngineController(process.cwd(), timing.docker).docker,
+                docker: createEngineController(process.cwd()).docker,
               });
               rmSync(directory, { recursive: true });
             } catch (error) {
@@ -773,7 +706,6 @@ async function runHost(destination) {
             }
           }
           const docker = (...args) => {
-            timing.docker(args[0] === "image" ? `image.${args[1]}` : args[0]);
             return command("/usr/bin/docker", ["--host=unix:///var/run/docker.sock", ...args], {
               env,
               capture: true,
@@ -804,9 +736,9 @@ async function runHost(destination) {
           if (complete && destination && !remaining.size && !cleanupErrors.length)
             renameSync(join(output, "package"), destination);
         } finally {
-          if (!profiling) rmSync(root, { recursive: true, force: true });
+          rmSync(root, { recursive: true, force: true });
         }
-        if (!profiling && existsSync(root)) remaining.add(root);
+        if (existsSync(root)) remaining.add(root);
         return { remaining: [...remaining], errors: cleanupErrors };
       },
     });
@@ -815,7 +747,7 @@ async function runHost(destination) {
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    if (!profiling) rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 }
 

@@ -255,7 +255,6 @@ await test("fail closed and preserve both failures", { timeout: 5000 }, async (t
     assert.equal(failure.error, code);
     assert.equal(failure.testFailure.caseId, "paths");
     assert.equal(failure.testFailure.phase, phase);
-    assert.ok(Number.isSafeInteger(failure.testFailure.elapsedMs));
     assert.ok(!/PRIVATE_DIAGNOSTICS|t15-protected-marker/.test(JSON.stringify(failure)));
   }
 
@@ -309,7 +308,6 @@ await test("integration CLI checks selection and reports missing cases", async (
   assert.deepEqual(calls, [["ready-one"], ["environment"]]);
   const [plan, success, , failure] = output;
   assert.equal(plan.mode, "integration");
-  assert.equal(plan.budgetSeconds, 60);
   assert.deepEqual(plan.selected, [
     { scenario: "ready-one", cases: integrationCases["ready-one"] },
   ]);

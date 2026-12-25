@@ -7,7 +7,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { integrationImages, localSettings } from "./local-settings.mjs";
 import { createEngineController, readEngine } from "../tests/environment/control.mjs";
-import { createTiming } from "../tests/environment/timing.mjs";
 import { openReader } from "../tests/environment/reader.mjs";
 import { readWorkspaceInput, workspaceMounts } from "../tests/environment/inputs.mjs";
 
@@ -21,17 +20,7 @@ const environmentTest = "tests/integration/environment.test.ts";
 const contract = "tests/contracts/lifecycle.test.mjs";
 const stateFiles = ["docker/images.json", ".run/images.json", ".run/engine.json"];
 const root = process.cwd();
-let phase;
-const timing = createTiming();
-const phases = {};
-let phaseStarted = performance.now();
-function mark(next) {
-  const now = performance.now();
-  if (phase) phases[phase] = now - phaseStarted;
-  phase = next;
-  phaseStarted = now;
-}
-mark("ENGINE");
+let phase = "ENGINE";
 
 function digest(content) {
   return createHash("sha256").update(content).digest("hex");
@@ -86,7 +75,7 @@ async function lifecycle() {
   if (uid === 0 || gid === 0) throw new Error("PRIVILEGED");
   const user = `${uid}:${gid}`;
   const { id } = readEngine(root);
-  const engine = createEngineController(root, timing.docker);
+  const engine = createEngineController(root);
   if (engine.endpoint !== endpoint || (await engine.connect(endpoint)) !== id) {
     throw new Error("ENGINE");
   }
@@ -354,18 +343,18 @@ async function lifecycle() {
   }
 
   try {
-    mark("COPY");
+    phase = "COPY";
     mkdirSync(join(directory, "home"), { mode: 0o700 });
     const original = snapshot();
     const cwd = copy("edits");
-    mark("BEFORE");
+    phase = "BEFORE";
     const before = await sequential(cwd, "before");
-    mark("AFTER");
+    phase = "AFTER";
     const since = Date.now();
     const observationEnd = since + 60_000;
     const createEvents = observeCreateEvents(since, observationEnd);
     const after = await sequential(cwd, "after");
-    mark("STALE_LOCK");
+    phase = "STALE_LOCK";
     const lockfile = join(cwd, "pnpm-lock.yaml");
     writeFileSync(lockfile, "\n# synthetic lifecycle lockfile change\n", { flag: "a" });
     const stale = await finish(launch(cwd));
@@ -373,7 +362,7 @@ async function lifecycle() {
     if (Date.now() >= observationEnd) throw new Error("EVENT_WINDOW");
     if ((await engine.connect(endpoint)) !== id) throw new Error("ENGINE");
 
-    mark("PARALLEL");
+    phase = "PARALLEL";
     const left = copy("left");
     const right = copy("right");
     installBarrier(left, "left");
@@ -396,33 +385,18 @@ async function lifecycle() {
     };
     await release(rightBarrier);
     const rightResult = await finish(rightRun, rightBarrier);
-    mark("INTERRUPT");
+    phase = "INTERRUPT";
     const interruptedRun = await sequential(copy("interrupted"), "interrupted", "interrupt");
-    mark("FAILURE");
+    phase = "FAILURE";
     const failed = await sequential(copy("failed"), "failed", "fail");
 
-    mark("ASSERTIONS");
+    phase = "ASSERTIONS";
     const events = await createEvents;
     if ("error" in events) throw events.error;
     for (const run of [after, stale]) {
       run.createdResources = events.projects.filter(
         (project) => project === run.report.runId,
       ).length;
-    }
-    if (process.env.SD_TEST_CHECK) {
-      for (const [name, entry] of Object.entries({
-        before,
-        after,
-        stale,
-        left: leftResult,
-        right: rightResult,
-        interrupted: interruptedRun,
-        failed,
-      })) {
-        console.log(
-          JSON.stringify({ name, timing: entry.report.timing, cleanup: entry.report.cleanup }),
-        );
-      }
     }
     if ((await engine.connect(endpoint)) !== id || !(await engine.hasImage(runnerImage))) {
       throw new Error("ENGINE_OR_IMAGE");
@@ -466,7 +440,7 @@ async function lifecycle() {
     );
     process.stdout.write(output);
   } finally {
-    mark("CLEANUP");
+    phase = "CLEANUP";
     eventStream.abort();
     await Promise.allSettled([...readers.keys()].map(closeReader));
     const active = [...children];
@@ -485,7 +459,4 @@ try {
 } catch (error) {
   console.error(`Lifecycle failed [${phase}]. ${error.message}`);
   process.exitCode = 1;
-} finally {
-  mark("END");
-  if (process.env.SD_TEST_CHECK) console.log(JSON.stringify({ phases, timing: timing.report() }));
 }

@@ -119,17 +119,7 @@ function preparedImages(root, settings) {
   }
 }
 
-function operation([command, subcommand, ...rest]) {
-  if (command === "compose") {
-    const profile = rest.indexOf("--profile");
-    return profile < 0 ? "compose" : `compose.${rest[profile + 2]}`;
-  }
-  if (["container", "image", "network", "volume"].includes(command))
-    return `${command}.${subcommand}`;
-  return command;
-}
-
-export function createEngineController(root, count = () => {}) {
+export function createEngineController(root) {
   const settings = localSettings(root);
   settings.requireRunnerUser();
   const { endpoint } = readEngine(root);
@@ -157,7 +147,6 @@ export function createEngineController(root, count = () => {}) {
     const home = await mkdtemp("/tmp/server-debugger-docker.");
     try {
       signal?.throwIfAborted();
-      count(operation(args));
       const pending = exec("/usr/bin/docker", [`--host=${endpoint}`, ...args], {
         cwd,
         env: environment(home),
@@ -208,7 +197,6 @@ export function createEngineController(root, count = () => {}) {
   async function open(args) {
     checkArgs(args);
     const home = await mkdtemp("/tmp/server-debugger-docker.");
-    count(operation(args));
     const child = spawn("/usr/bin/docker", [`--host=${endpoint}`, ...args], {
       cwd,
       env: environment(home),
