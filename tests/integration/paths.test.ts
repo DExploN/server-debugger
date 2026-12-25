@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import type { Facts } from "../../src/domain/policy";
 import type { ResourceBoundary } from "../../src/domain/resource";
+import { registerSourceImports } from "./source-imports.ts";
 
 const targets = [
   { id: "test-prod", alias: "test-prod" },
@@ -39,15 +39,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const trustedRoot = process.env.SD_PATHS_ROOT;
   assert.ok(trustedRoot, "expected the controller's trusted log root");
 
-  // The integration runner uses node:test and application imports omit the extension.
-  const hook = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      return nextResolve(
-        /^\.\.?\//.test(specifier) && !/\.[a-z]+$/i.test(specifier) ? `${specifier}.ts` : specifier,
-        context,
-      );
-    },
-  });
+  const hook = registerSourceImports();
   const [
     { createApproval },
     { createExecution },

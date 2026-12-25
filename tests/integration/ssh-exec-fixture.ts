@@ -2,21 +2,13 @@ import { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { ApprovalPrompt, Decision } from "../../src/contracts/approval";
 import type { Resource } from "../../src/domain/action";
+import { registerSourceImports } from "./source-imports.ts";
 
-// The integration runner uses node:test, while application imports omit the extension.
-const hook = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    return nextResolve(
-      /^\.\.?\//.test(specifier) && !/\.[a-z]+$/i.test(specifier) ? `${specifier}.ts` : specifier,
-      context,
-    );
-  },
-});
+const hook = registerSourceImports();
 const [
   { createExecution },
   { createToolInvoker },

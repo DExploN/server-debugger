@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,6 +11,7 @@ import type { ApprovalPrompt } from "../../src/contracts/approval";
 import type { Scope } from "../../src/application/session";
 import type { DiffView } from "../../src/application/files";
 import type { Facts } from "../../src/domain/policy";
+import { registerSourceImports } from "./source-imports.ts";
 
 const selected = process.env.SD_SFTP_CASE;
 
@@ -22,16 +22,7 @@ await test(
     assert.ok(selected && ["stale-destination", "allow", "route-changed"].includes(selected));
     assert.equal(process.env.HOME, "/home/node");
     assert.equal(process.env.SD_OUT, "/output");
-    const hook = registerHooks({
-      resolve(specifier, context, nextResolve) {
-        return nextResolve(
-          /^\.\.?\//.test(specifier) && !/\.[a-z]+$/i.test(specifier)
-            ? `${specifier}.ts`
-            : specifier,
-          context,
-        );
-      },
-    });
+    const hook = registerSourceImports();
     const [
       { createApproval },
       { createCatalog },

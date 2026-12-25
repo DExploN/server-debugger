@@ -1,26 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { registerSourceImports } from "./source-imports.ts";
 
-const source = new URL("../../src/", import.meta.url).href;
-const fixtures = new URL("../fixtures/", import.meta.url).href;
-const hook = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    return nextResolve(
-      (context.parentURL === import.meta.url ||
-        context.parentURL?.startsWith(source) ||
-        context.parentURL?.startsWith(fixtures)) &&
-        /^\.\.?\//.test(specifier) &&
-        (!/\.[a-z]+$/i.test(specifier) || specifier.endsWith(".js"))
-        ? `${specifier.replace(/\.js$/, "")}.ts`
-        : specifier,
-      context,
-    );
-  },
-});
+const hook = registerSourceImports();
 const [
   { initiate, journalFiles, logSearch, nginxConfig, probeFile, readSessionFixture, stderrCommand },
   { leakSites },

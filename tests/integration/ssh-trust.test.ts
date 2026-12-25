@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { once } from "node:events";
 import { test } from "node:test";
 import type { Intent } from "../../src/application/audit-types";
+import { registerSourceImports } from "./source-imports.ts";
 
 const target = { id: "test-prod", alias: "test-prod" };
 const clientDirectory = "/home/node/.ssh";
@@ -27,15 +27,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   const expectedHostname = process.env.SD_SSH_TRUST_HOSTNAME;
   assert.ok(expectedHostname);
 
-  // T12 uses node:test. Resolve the app's extensionless TypeScript imports during loading.
-  const hook = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      return nextResolve(
-        /^\.\.?\//.test(specifier) && !/\.[a-z]+$/i.test(specifier) ? `${specifier}.ts` : specifier,
-        context,
-      );
-    },
-  });
+  const hook = registerSourceImports();
   const [
     { createExecution },
     { createToolInvoker },

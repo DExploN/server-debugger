@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { Facts } from "../../src/domain/policy";
+import { registerSourceImports } from "./source-imports.ts";
 
 const target = { id: "test-prod", alias: "test-prod" };
 const log = "/var/log/nginx/access.log";
@@ -13,14 +13,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   assert.equal(process.env.SD_SSH_READY, "pipeline");
   const testCase = process.env.SD_PIPELINE_CASE;
   assert.ok(testCase);
-  const hook = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      return nextResolve(
-        /^\.\.?\//.test(specifier) && !/\.[a-z]+$/i.test(specifier) ? `${specifier}.ts` : specifier,
-        context,
-      );
-    },
-  });
+  const hook = registerSourceImports();
   const [
     { createSession },
     { createResults },

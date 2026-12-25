@@ -1,21 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PluginInvocation } from "../../src/contracts/plugin-runtime";
 import { fixture, fixtures, target, workRoot } from "./ssh-exec-fixture.ts";
+import { registerSourceImports } from "./source-imports.ts";
 
-const hook = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    return nextResolve(
-      /^\.\.?\//.test(specifier) && !/\.[a-z]+$/i.test(specifier) ? `${specifier}.ts` : specifier,
-      context,
-    );
-  },
-});
+const hook = registerSourceImports();
 
 const [
   { createSdk },
