@@ -8,7 +8,7 @@ import {
 } from "../../domain/container";
 import type { ContainerInstance, ContainerOp } from "../../domain/container";
 import { openSsh, prepareSshDiagnostics } from "./client";
-import type { SshResult } from "./client";
+import type { SshResult, SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
 
 const docker = `${dockerExecutable} --host=unix:///var/run/docker.sock container`;
@@ -48,7 +48,7 @@ type ResolveTarget = (scope: Scope, serverId: string) => Promise<PinnedTarget>;
 /** The injected transport must guarantee exact-ID dispatch for effect commands. */
 export function createContainerEngine(
   resolveTarget: ResolveTarget,
-  spawn: NonNullable<Parameters<typeof openSsh>[3]>,
+  spawn: SshSpawn,
 ): ContainerEngine {
   if (typeof spawn !== "function") throw new Error("Exact-ID container transport is required");
   return async (scope, serverId) => {
@@ -58,15 +58,18 @@ export function createContainerEngine(
       release: () => target.release(),
       async inspect(name) {
         if (!isContainerName(name)) throw new Error("Invalid container name");
-        const text = `${docker} inspect --format '${fields.join("\t")}' -- ${name}`;
+        const request = Object.freeze({
+          target,
+          command: `${docker} inspect --format '${fields.join("\t")}' -- ${name}`,
+        });
         const diagnostics = await prepareSshDiagnostics();
-        const result = await openSsh(target, text, diagnostics, spawn, scope.signal);
+        const result = await openSsh(request, diagnostics, spawn, scope.signal);
         return parseMetadata(result, name);
       },
       async prepare(ref, op) {
         if (ref.serverId !== target.id)
           throw new Error("Container server does not match the route");
-        const text = containerCommand(ref, op);
+        const request = Object.freeze({ target, command: containerCommand(ref, op) });
         let diagnostics: Awaited<ReturnType<typeof prepareSshDiagnostics>> | undefined =
           await prepareSshDiagnostics();
         return {
@@ -74,7 +77,7 @@ export function createContainerEngine(
             const channel = diagnostics;
             if (!channel || scope.signal.revoked) return { status: "notSent" };
             diagnostics = undefined;
-            const result = await openSsh(target, text, channel, spawn, scope.signal);
+            const result = await openSsh(request, channel, spawn, scope.signal);
             switch (result.status) {
               case "refused":
                 return { status: "notSent" };

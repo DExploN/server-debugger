@@ -498,6 +498,7 @@ function createProfileResolver({
         env,
         fingerprint: fingerprint.digest("hex"),
         nodeFingerprint: node.digest("hex"),
+        current: () => !released && current(),
         release,
         get args() {
           if (released) throw new Error("SSH route was released");

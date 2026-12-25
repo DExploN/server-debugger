@@ -12,8 +12,18 @@ import { promisify } from "node:util";
 import type { Scope } from "../../application/session";
 import type { PinnedTarget } from "./target";
 
-type Spawn = (file: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
+export type SshSpawn = (
+  file: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => ChildProcess;
 type StopReason = "TIMEOUT" | "CANCELLED" | "STATUS_LOST";
+
+export interface SshRequest {
+  readonly target: PinnedTarget;
+  readonly command: string;
+  readonly stdin?: string;
+}
 
 export type SshResult =
   | { status: "exited"; code: number; stdout: string; stderr: string; truncated: boolean }
@@ -113,16 +123,17 @@ function refusal(diagnostics: Buffer, target: PinnedTarget): SshResult {
 
 /** Start a host-authorized command with optional approved input. Keep target pinned until settled. */
 export function openSsh(
-  target: PinnedTarget,
-  command: string,
+  { target, command, stdin }: SshRequest,
   diagnostics: FileHandle,
-  spawn: Spawn = spawnProcess,
+  spawn: SshSpawn = spawnProcess,
   cancellation?: Scope["signal"],
-  stdin?: string,
   outputLimit = maxOutput,
 ): Promise<SshResult> {
+  if (cancellation?.revoked || target.current?.() === false) {
+    const code = cancellation?.revoked ? "CANCELLED" : "PERMISSION";
+    return diagnostics.close().then(() => ({ status: "notStarted", code }));
+  }
   if (
-    cancellation?.revoked ||
     !isAbsolute(target.sshPath) ||
     diagnostics.fd < 0 ||
     (stdin !== undefined && (typeof stdin !== "string" || Buffer.byteLength(stdin) > maxInput))

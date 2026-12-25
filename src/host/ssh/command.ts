@@ -3,13 +3,13 @@ import { isHostnameTemplate, type Plan } from "../../domain/action";
 import { classify, truncateValue, utf8Size } from "../../domain/disclosure";
 import type { DataClass } from "../../domain/disclosure";
 import { quoteWord } from "./resource";
-import { openSsh, prepareSshDiagnostics } from "./client";
+import { openSsh, prepareSshDiagnostics, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
 
 interface CommandOptions {
   readonly pipeline?: { readonly commands: readonly string[]; readonly names: readonly string[] };
   readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
-  readonly spawn?: Parameters<typeof openSsh>[3];
+  readonly spawn?: SshSpawn;
   readonly classifyOutput?: (plan: Plan, stream: "stdout" | "stderr") => readonly DataClass[];
   readonly classifyExit?: (plan: Plan, code: number) => "PERMISSION" | undefined;
   readonly reportRefusal?: (code: "HOST_KEY" | "AUTH") => void;
@@ -157,13 +157,17 @@ export async function startCommand(
   try {
     const command = remoteCommand(target, plan, pipeline);
     if (!command) return { status: "notSent" };
+    const request = Object.freeze({
+      target,
+      command: command.text,
+      ...(command.stdin !== undefined && { stdin: command.stdin }),
+    });
     if (signal.revoked) return { status: "notSent", reason: "CANCELLED" };
     diagnostics ??= await prepareSshDiagnostics();
-    if (signal.revoked) return { status: "notSent", reason: "CANCELLED" };
 
     const channel = diagnostics;
     diagnostics = undefined;
-    const result = await openSsh(target, command.text, channel, spawn, signal, command.stdin);
+    const result = await openSsh(request, channel, spawn, signal);
     if (result.status === "refused") {
       try {
         reportRefusal?.(result.code);

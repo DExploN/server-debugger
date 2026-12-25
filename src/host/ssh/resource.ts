@@ -5,13 +5,14 @@ import {
   type ResourceBoundary,
   type ResourceProof,
 } from "../../domain/resource";
-import { openSsh, prepareSshDiagnostics, type SshResult } from "./client";
+import type { Scope } from "../../application/session";
+import { openSsh, prepareSshDiagnostics, type SshResult, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
 import { pageScript, resourcePageBytes } from "./page-script";
 
 type ResourceOptions = {
-  readonly spawn?: Parameters<typeof openSsh>[3];
-  readonly signal?: Parameters<typeof openSsh>[4];
+  readonly spawn?: SshSpawn;
+  readonly signal?: Scope["signal"];
 };
 
 export type ReadOptions = ResourceOptions & {
@@ -306,15 +307,10 @@ export async function resolveResource(
     return candidate;
   if (Buffer.byteLength(path) > 4095 || Buffer.from(path).toString() !== path) return candidate;
 
-  const diagnostics = await prepareSshDiagnostics();
-  if ((target.refresh && !(await target.refresh())) || signal?.revoked) {
-    await diagnostics.close();
-    return candidate;
-  }
   const mode = explicit ? "explicit" : "protected";
-  const result = await openSsh(
+  const request = Object.freeze({
     target,
-    command(
+    command: command(
       probe,
       path,
       boundary.root,
@@ -322,10 +318,17 @@ export async function resolveResource(
       trustedRoot ?? "",
       ...(op === "list" ? ["", "directory"] : []),
     ),
-    diagnostics,
-    spawn,
-    signal,
-  );
+  });
+  let diagnostics: ReadOptions["diagnostics"] = await prepareSshDiagnostics();
+  let result: SshResult;
+  try {
+    if (target.refresh && !(await target.refresh())) return candidate;
+    const channel = diagnostics;
+    diagnostics = undefined;
+    result = await openSsh(request, channel, spawn, signal);
+  } finally {
+    await diagnostics?.close();
+  }
   if (result.status !== "exited" || result.truncated || result.stderr || signal?.revoked) {
     return candidate;
   }
@@ -384,14 +387,10 @@ export async function startResourceRead(
       return { status: "notStarted", code: "PERMISSION" };
     checked.delete(proof);
 
-    if (signal?.revoked) return { status: "unknown", reason: "CANCELLED" };
-    diagnostics ??= await prepareSshDiagnostics();
-    if (signal?.revoked) return { status: "unknown", reason: "CANCELLED" };
-    const channel = diagnostics;
-    diagnostics = undefined;
-    const result = await openSsh(
+    if (signal?.revoked) return { status: "notStarted", code: "CANCELLED" };
+    const request = Object.freeze({
       target,
-      command(
+      command: command(
         read,
         prepared.path,
         prepared.root,
@@ -399,10 +398,11 @@ export async function startResourceRead(
         prepared.trustedRoot,
         prepared.identity,
       ),
-      channel,
-      spawn,
-      signal,
-    );
+    });
+    diagnostics ??= await prepareSshDiagnostics();
+    const channel = diagnostics;
+    diagnostics = undefined;
+    const result = await openSsh(request, channel, spawn, signal);
     if (result.status !== "exited") return result;
     return { ...result, stdout: result.code === 0 ? result.stdout : "", stderr: "" };
   } finally {
@@ -430,13 +430,9 @@ export async function startResourcePage(
     }
     checked.delete(proof);
     if (signal?.revoked) return { status: "notStarted", code: "CANCELLED" };
-    diagnostics ??= await prepareSshDiagnostics();
-    if (signal?.revoked) return { status: "notStarted", code: "CANCELLED" };
-    const channel = diagnostics;
-    diagnostics = undefined;
-    return await openSsh(
+    const request = Object.freeze({
       target,
-      command(
+      command: command(
         walk + pageScript,
         prepared.path,
         prepared.root,
@@ -450,10 +446,15 @@ export async function startResourcePage(
         String(args.last),
         args.mask,
       ),
+    });
+    diagnostics ??= await prepareSshDiagnostics();
+    const channel = diagnostics;
+    diagnostics = undefined;
+    return await openSsh(
+      request,
       channel,
       spawn,
       signal,
-      undefined,
       Math.ceil(resourcePageBytes / 3) * 4 + 256,
     );
   } finally {

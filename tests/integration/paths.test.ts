@@ -306,12 +306,10 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       operation: "prepare-rotation" | "rotate" | "prepare-pages" | "change-pages",
     ) {
       const result = await openSsh(
-        target,
-        `/bin/sh -s -- ${operation}`,
+        Object.freeze({ target, command: `/bin/sh -s -- ${operation}`, stdin: script }),
         await prepareSshDiagnostics(),
         undefined,
         signal,
-        script,
       );
       assert.deepEqual(
         result,

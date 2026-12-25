@@ -18,7 +18,7 @@ import { evaluate } from "../../domain/policy";
 import { pipelinePath } from "../../domain/pipeline";
 import { permits } from "../../domain/resource";
 import type { ResourceBoundary, ResourceProof } from "../../domain/resource";
-import { prepareSshDiagnostics, type openSsh } from "./client";
+import { prepareSshDiagnostics, type SshSpawn } from "./client";
 import { startCommand } from "./command";
 import {
   pipelineReadCommand,
@@ -37,7 +37,7 @@ type SshPorts = Parameters<typeof createTargetResolver>[0] & {
   readonly catalog: Parameters<typeof createToolPreparation>[0];
   readonly facts: Parameters<typeof createToolPreparation>[1]["facts"];
 
-  readonly spawn?: Parameters<typeof openSsh>[3];
+  readonly spawn?: SshSpawn;
   readBoundary?(id: string, path: string): ResourceBoundary | undefined;
   trustedRoot?(id: string): string | undefined;
   pipelineWriteDirectory?(id: string): string | undefined;

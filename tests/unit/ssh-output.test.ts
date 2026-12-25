@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, test, vi } from "vitest";
 import type { Plan } from "../../src/domain/action";
-import { openSsh, prepareSshDiagnostics } from "../../src/host/ssh/client";
+import { openSsh, prepareSshDiagnostics, type SshSpawn } from "../../src/host/ssh/client";
 import { startCommand } from "../../src/host/ssh/command";
 import type { PinnedTarget } from "../../src/host/ssh/target";
 
@@ -33,7 +33,7 @@ function transport() {
     stderr: new PassThrough(),
   });
   const kill = vi.spyOn(child, "kill").mockReturnValue(true);
-  const spawn = vi.fn<NonNullable<Parameters<typeof openSsh>[3]>>(() => child);
+  const spawn = vi.fn<SshSpawn>(() => child);
   return { child, kill, spawn };
 }
 
@@ -81,17 +81,15 @@ test.each(["with space.log", "single'quote.log", "-n.log", "log; printf unexpect
     try {
       const path = join(directory, name);
       await writeFile(path, "first\nlast\n");
-      const localShell = vi.fn<NonNullable<Parameters<typeof openSsh>[3]>>(
-        (file, args, options) => {
-          expect(file).toBe(target.sshPath);
-          expect(options.shell).toBe(false);
-          expect(args.at(-2)).toBe(target.alias);
-          const command = args.at(-1);
-          if (!command) throw new Error("Missing remote command");
-          expect(command).toMatch(/^\/usr\/bin\/tail -n 1 -- /);
-          return spawn("/bin/sh", ["-c", command], options);
-        },
-      );
+      const localShell = vi.fn<SshSpawn>((file, args, options) => {
+        expect(file).toBe(target.sshPath);
+        expect(options.shell).toBe(false);
+        expect(args.at(-2)).toBe(target.alias);
+        const command = args.at(-1);
+        if (!command) throw new Error("Missing remote command");
+        expect(command).toMatch(/^\/usr\/bin\/tail -n 1 -- /);
+        return spawn("/bin/sh", ["-c", command], options);
+      });
       expect(await startCommand(target, tailPlan(path), { spawn: localShell })).toEqual({
         status: "ok",
         code: 0,
@@ -238,7 +236,11 @@ test("revocation after exit 7 preserves the result until close", async () => {
 test("split UTF-8 stays intact and the two streams drain before publishing exit 7", async () => {
   const { child, spawn } = transport();
   const diagnostics = await prepareSshDiagnostics();
-  const result = openSsh(target, "/home/tester/fixtures/streams.sh split", diagnostics, spawn);
+  const result = openSsh(
+    Object.freeze({ target, command: "/home/tester/fixtures/streams.sh split" }),
+    diagnostics,
+    spawn,
+  );
   const emoji = Buffer.from("😀");
   child.stdout.write(emoji.subarray(0, 2));
   child.stderr.write("problem\n");
@@ -265,7 +267,7 @@ test("split UTF-8 stays intact and the two streams drain before publishing exit 
 test("overflow is reported and the combined output stays bounded", async () => {
   const { child, spawn } = transport();
   const diagnostics = await prepareSshDiagnostics();
-  const result = openSsh(target, "streams", diagnostics, spawn);
+  const result = openSsh(Object.freeze({ target, command: "streams" }), diagnostics, spawn);
   const budget = 128 * 1024;
   child.stdout.end(Buffer.alloc(budget - 1, "a"));
   child.stderr.end(Buffer.from("😀"));
@@ -286,7 +288,7 @@ test("timeout requests process stop and waits for close before releasing diagnos
   const diagnostics = await prepareSshDiagnostics();
   vi.useFakeTimers();
   try {
-    const result = openSsh(target, "wait", diagnostics, spawn);
+    const result = openSsh(Object.freeze({ target, command: "wait" }), diagnostics, spawn);
     const settled = vi.fn();
     const observed = result.then(settled);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -318,7 +320,7 @@ test("timeout leaves no live local process", async () => {
   try {
     await once(child.stdout, "data");
     vi.useFakeTimers();
-    const result = openSsh(target, "wait", diagnostics, () => child);
+    const result = openSsh(Object.freeze({ target, command: "wait" }), diagnostics, () => child);
     await vi.advanceTimersByTimeAsync(30_000);
     await result;
     const [code, signal] = await closed;
@@ -338,7 +340,7 @@ test("an ENOENT on the local launch port is a proven spawn failure", async () =>
   const child = new ChildProcess();
   const spawn = vi.fn(() => child);
   const diagnostics = await prepareSshDiagnostics();
-  const result = openSsh(target, "hostname", diagnostics, spawn);
+  const result = openSsh(Object.freeze({ target, command: "hostname" }), diagnostics, spawn);
   child.emit("error", Object.assign(new Error("File missing"), { code: "ENOENT" }));
   child.emit("close", -2, null);
   expect(await result).toMatchObject({ status: "notStarted", code: "SPAWN" });

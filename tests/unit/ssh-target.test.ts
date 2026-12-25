@@ -13,6 +13,7 @@ import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
+import { openSsh, prepareSshDiagnostics } from "../../src/host/ssh/client";
 import { createSshCommands, createSshHostname } from "../../src/host/ssh/hostname";
 import { createTargetResolver, loadSshProfile } from "../../src/host/ssh/target";
 
@@ -353,6 +354,36 @@ test("a port change after the approval prompt invalidates consent", async ({ dir
     await ssh.expectNoExecution();
   } finally {
     await ssh.session.close();
+  }
+});
+
+test("a prepared SSH request cannot launch after the chat deselects its target", async ({
+  directory,
+}) => {
+  const run = await fixture(directory, "Host test-prod\n");
+  try {
+    const resolve = createTargetResolver({
+      profile: run.profile,
+      sshPath: "/usr/bin/true",
+      session: run.session,
+      readConfig: run.readConfig,
+    });
+    const pinned = await resolve(run.session.scope(run.chat), target.id);
+    try {
+      const request = Object.freeze({ target: pinned, command: "/usr/bin/hostname" });
+      const diagnostics = await prepareSshDiagnostics();
+      run.session.setServers(run.chat, []);
+      expect(await openSsh(request, diagnostics, run.spawnWork)).toEqual({
+        status: "notStarted",
+        code: "PERMISSION",
+      });
+      expect(diagnostics.fd).toBe(-1);
+      await run.expectNoExecution();
+    } finally {
+      await pinned.release();
+    }
+  } finally {
+    await run.session.close();
   }
 });
 
