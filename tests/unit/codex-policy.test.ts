@@ -37,7 +37,7 @@ it("projects scoped wire notifications and interrupts the original active turn",
         profileId: "fixture",
         scope,
         tools: {
-          actionScope: desktop.actionScope,
+          actionScope: (context) => desktop.actionScope(context),
           selectedAliases: desktop.selectedAliases,
           search: () => [],
           describe: () => undefined,

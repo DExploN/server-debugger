@@ -8,6 +8,8 @@ import {
 import type { AgentMessage, AgentTurn } from "../../contracts/agent.js";
 import type { ServerNotification } from "./protocol.js";
 
+export const selectedTargetsPrefix = "Current SSH aliases selected in Server Debugger: ";
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -19,8 +21,9 @@ function message(value: unknown, complete: boolean) {
   if (value.type === "agentMessage" && typeof value.text === "string") {
     text = value.text;
   } else if (value.type === "userMessage" && Array.isArray(value.content)) {
-    for (const part of value.content as unknown[]) {
+    for (const [index, part] of value.content.entries()) {
       if (record(part) && part.type === "text" && typeof part.text === "string") {
+        if (index === 1 && part.text.startsWith(selectedTargetsPrefix)) continue;
         text += part.text.slice(0, maxMessageLength + 1 - text.length);
       }
     }

@@ -37,7 +37,6 @@ const maxBufferedText = 1_048_576;
 type Link = { port: AgentConnection; lose(notify?: boolean): void };
 
 type Chat = {
-  generation: number;
   thread?: { id: string; ephemeral: boolean } | undefined;
   link?: Link | undefined;
   busy: boolean;
@@ -128,21 +127,8 @@ export function createAgentSessions(
   const chats = new Map<ChatId, Chat>();
   desktop.onChange(() => {
     const ids = new Set(desktop.snapshot().chats.map(({ id }) => id));
-    for (const [id, chat] of chats) {
-      if (!ids.has(id)) {
-        chats.delete(id);
-        continue;
-      }
-      const { generation } = desktop.contextScope(id);
-      if (chat.generation === generation) continue;
-      chat.generation = generation;
-      if (!chat.thread) continue;
-      // A new server selection cannot reuse the old thread or its visible history.
-      chat.link?.lose(false);
-      chat.thread = undefined;
-      chat.turns.clear();
-      chat.partial = false;
-      chat.availability = "reset";
+    for (const id of chats.keys()) {
+      if (!ids.has(id)) chats.delete(id);
     }
   });
 
@@ -172,7 +158,6 @@ export function createAgentSessions(
     let chat = chats.get(scope.chatId);
     if (!chat) {
       chat = {
-        generation: scope.generation,
         busy: false,
         partial: false,
         availability: "disconnected",
@@ -276,7 +261,7 @@ export function createAgentSessions(
     chat.busy = true;
     try {
       chat.buffered = { events: [], textLength: 0 };
-      const permitted = () => authorized() && desktop.current(scope) && canSend(chatId);
+      const permitted = () => authorized() && !context.signal.revoked && canSend(chatId);
       const link = chat.link ?? (await connect(chat, context, permitted));
       const connected = () => !context.signal.revoked && chat.link === link;
       if (!permitted() || !connected()) throw new Error("Chat unavailable");
@@ -305,10 +290,10 @@ export function createAgentSessions(
       return send(desktop.scope(chatId), text, authorized);
     },
     sendSelection(scope: Scope, selection: ResultDisclosure, authorized: () => boolean) {
-      return send(scope, JSON.stringify(selection), authorized);
+      return send(scope, JSON.stringify(selection), () => authorized() && desktop.current(scope));
     },
     async interrupt(chatId: ChatId, turnId: TurnId, authorized = () => true) {
-      const scope = desktop.scope(chatId);
+      const scope = desktop.contextScope(chatId);
       const chat = chats.get(chatId);
       const link = chat?.link;
       if (
@@ -327,11 +312,10 @@ export function createAgentSessions(
       await link.port.interrupt(link.port.threadId, turnId, current);
     },
     async resume(chatId: ChatId, authorized = () => true) {
-      const scope = desktop.scope(chatId);
-      if (!authorized() || !desktop.current(scope) || !canSend(chatId)) {
+      const context = desktop.contextScope(chatId);
+      if (!authorized() || context.signal.revoked) {
         throw new Error("Chat unavailable");
       }
-      const context = desktop.contextScope(chatId);
       const chat = get(context);
       if (chat.busy) throw new Error("Chat busy");
       if (!chat.link && chat.thread && !chat.thread.ephemeral) {
@@ -342,10 +326,10 @@ export function createAgentSessions(
           link = await connect(
             chat,
             context,
-            () => authorized() && desktop.current(scope),
+            () => authorized() && !context.signal.revoked,
             chat.thread.id,
           );
-          const current = () => authorized() && !scope.signal.revoked && chat.link === link;
+          const current = () => authorized() && !context.signal.revoked && chat.link === link;
           const saved = await link.port.restore?.(current);
           if (!saved || !current() || !chat.buffered) throw new Error("History unavailable");
           chat.turns.clear();

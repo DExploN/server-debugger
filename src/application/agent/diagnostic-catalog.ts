@@ -2,6 +2,7 @@ import type { SdkCapability } from "../../contracts/sdk";
 import { createSdk, type SdkPorts } from "../plugins/sdk";
 import { matchesToolInput } from "../plugins/sdk-input";
 import type { createCatalog } from "../plugins/catalog";
+import { compareId } from "../plugins/catalog";
 import { createResults } from "../results";
 import type { Session } from "../session";
 import type { DiagnosticCatalog } from "./tools";
@@ -28,7 +29,21 @@ export function createDiagnosticCatalog({
   ] as const satisfies readonly SdkCapability[];
   const access = { revision: {}, capabilities };
   return {
-    actionScope: session.actionScope,
+    actionScope(context, input) {
+      const scope = session.actionScope(context);
+      if (!scope) return;
+      if (input.tool !== "execute_tool") return context;
+      const tool = describe(scope, input.toolId);
+      if (!tool || tool.program) return scope;
+      const fields =
+        tool.id === compareId
+          ? ["from_server_id", "to_server_id"]
+          : [tool.templates[0]?.target ?? "target"];
+      const targets = fields.map((field) => input.args[field]);
+      return targets.every((target): target is string => typeof target === "string")
+        ? session.actionScope(context, targets)
+        : scope;
+    },
     selectedAliases: (scope) =>
       session.snapshot().targetImport ? session.selectedAliases(scope) : undefined,
     search,

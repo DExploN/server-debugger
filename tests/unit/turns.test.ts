@@ -100,7 +100,7 @@ it("keeps the old projection when saved resume is unsupported", async () => {
   });
   await expect(sessions.sendMessage(chat, "fixture")).rejects.toThrow("Chat unavailable");
   expect(unsupported.port.startTurn).not.toHaveBeenCalled();
-  expect(open).toHaveBeenLastCalledWith(desktop.scope(chat), "thread");
+  expect(open).toHaveBeenLastCalledWith(desktop.contextScope(chat), "thread");
 });
 
 it("waits for a pending connection to be released when its chat closes", async () => {
@@ -140,7 +140,7 @@ it("does not start a diagnostic turn without selected servers or after revocatio
   expect(initial.port.startTurn).not.toHaveBeenCalled();
 });
 
-it("opens a fresh diagnostic context on the next explicit send after a server change", async () => {
+it("keeps the diagnostic thread and transcript across selection changes", async () => {
   const desktop = createSession(
     [
       { id: "prod", alias: "test-prod" },
@@ -151,31 +151,50 @@ it("opens a fresh diagnostic context on the next explicit send after a server ch
   const chat = desktop.openChat("A");
   desktop.setServers(chat, ["prod"]);
   const first = peer("first", true);
-  const next = peer("next", true);
   first.start.resolve({ ...active, status: "completed", messages: [message] });
-  next.start.resolve({ ...active, status: "completed" });
-  const open = vi.fn().mockResolvedValueOnce(first.port).mockResolvedValueOnce(next.port);
-  const agent = createAgentSessions(desktop, open);
-  const oldScope = desktop.scope(chat);
+  const open = vi.fn().mockResolvedValue(first.port);
+  const agent = createAgentSessions(desktop, open, (id) =>
+    desktop.snapshot().chats.some((chat) => chat.id === id && chat.serverIds.length > 0),
+  );
+  const context = desktop.contextScope(chat);
   await agent.sendMessage(chat, "Только prod");
 
   desktop.setServers(chat, ["prod", "stage"]);
-  expect(oldScope.signal.revoked).toBe(true);
-  expect(agent.snapshot(chat)).toMatchObject({ availability: "reset", turns: [] });
-  await first.port.closed;
-  expect(open).toHaveBeenCalledExactlyOnceWith(oldScope, undefined);
-  expect((await agent.resume(chat)).availability).toBe("reset");
-  expect(open).toHaveBeenCalledOnce();
+  desktop.setServers(chat, []);
+  expect((await agent.resume(chat)).turns).toMatchObject([{ messages: [message] }]);
+  await expect(agent.sendMessage(chat, "Без целей")).rejects.toThrow("Message denied");
 
-  const newScope = desktop.scope(chat);
-  await expect(agent.sendMessage(chat, "Проверить оба")).resolves.toBe(active.id);
-  expect(open).toHaveBeenLastCalledWith(newScope, undefined);
-  expect(next.port.startTurn).toHaveBeenCalledExactlyOnceWith(
-    "Проверить оба",
-    expect.any(Function),
-  );
+  desktop.setServers(chat, ["stage"]);
+  first.port.startTurn.mockResolvedValueOnce({ ...active, id: "second", status: "completed" });
+  await expect(agent.sendMessage(chat, "Проверить stage")).resolves.toBe("second");
+  expect(open).toHaveBeenCalledExactlyOnceWith(context, undefined);
   expect(agent.snapshot(chat)).toMatchObject({
     availability: "connected",
-    turns: [{ messages: [] }],
+    turns: [{ messages: [message] }, { messages: [] }],
   });
+  await desktop.close();
+});
+
+it("withholds a queued result disclosure when the original target is replaced", async () => {
+  const desktop = createSession([
+    { id: "a", alias: "A" },
+    { id: "b", alias: "B" },
+  ]);
+  const chat = desktop.openChat("A");
+  desktop.setServers(chat, ["a"]);
+  const opening = Promise.withResolvers<AgentConnection>();
+  const connection = peer();
+  const agent = createAgentSessions(desktop, () => opening.promise);
+  const result = expect(
+    agent.sendSelection(
+      desktop.scope(chat),
+      { kind: "disclosure", comment: "", columnIds: [0], rows: [["only A"]], truncated: false },
+      () => true,
+    ),
+  ).rejects.toThrow("Agent connection unavailable");
+  desktop.setServers(chat, ["b"]);
+  opening.resolve(connection.port);
+  await result;
+  expect(connection.port.startTurn).not.toHaveBeenCalled();
+  await desktop.close();
 });

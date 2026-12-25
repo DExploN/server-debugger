@@ -117,8 +117,14 @@ export function policyPeer(
                 if (result instanceof Error) return Promise.reject(result);
                 return Promise.resolve(result).then((value) => ({ id: frame.id, result: value }));
               },
-              respond(_id, reply) {
-                replies.push(reply);
+              respond(_id, reply, current, project) {
+                const allowed = current?.() ?? true;
+                replies.push(
+                  project?.(allowed) ??
+                    (allowed
+                      ? reply
+                      : { id: reply.id, result: { success: false, contentItems: [] } }),
+                );
               },
               requestSignal() {
                 return waiting.signal;

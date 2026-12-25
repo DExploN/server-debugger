@@ -70,7 +70,8 @@ export interface Session {
   updateTargets(this: void, snapshot: TargetImport): void;
   selectedAliases(this: void, scope: Scope): readonly string[];
   contextScope(id: ChatId): Scope;
-  actionScope(this: void, context: Scope): Scope | undefined;
+  actionScope(this: void, context: Scope, targets?: readonly string[]): Scope | undefined;
+  authorizedTargets(scope: Scope): ReadonlySet<string>;
   scope(id: ChatId): Scope;
   current(this: void, scope: Scope): boolean;
   own(scope: Scope, release: Release): () => void;
@@ -272,7 +273,7 @@ export function createContainerRequests(
       if (!grants.serverIds.has(serverId)) grants.containerDecisions.delete(serverId);
     }
     for (const [requestId, request] of pending) {
-      if (request.grants === grants) {
+      if (request.grants === grants && request.scope.signal.revoked) {
         pending.delete(requestId);
         request.decision.resolve(false);
       }
@@ -309,6 +310,7 @@ interface Chat {
   readonly failures: unknown[];
   scope: ScopeState;
   context: ScopeState;
+  readonly operations: Map<string, ScopeState>;
   selectionRevision: number;
   finished: boolean;
 }
@@ -319,6 +321,7 @@ interface ScopeState {
   readonly resources: Set<Release>;
   readonly registered: WeakSet<Release>;
   revoked: boolean;
+  readonly targets?: ReadonlySet<string>;
 }
 
 function subscribe(listeners: Set<Listener>, callback: Listener): () => void {
@@ -370,7 +373,7 @@ export function createSession(
     const owner = scopes.get(scope);
     if (
       owner &&
-      owner.chat.scope === owner.state &&
+      (owner.chat.scope === owner.state || owner.state.targets) &&
       !owner.state.revoked &&
       (!imported || imported.status === "ready")
     ) {
@@ -380,7 +383,12 @@ export function createSession(
 
   const requests = createContainerRequests(sessionId, currentGrants, changed);
 
-  function newScope(chatId: ChatId, generation: number, context?: ScopeState): ScopeState {
+  function newScope(
+    chatId: ChatId,
+    generation: number,
+    previous?: ScopeState,
+    targets?: ReadonlySet<string>,
+  ): ScopeState {
     const state: ScopeState = {
       scope: Object.freeze({
         sessionId,
@@ -399,8 +407,9 @@ export function createSession(
       }),
       revoked: false,
       listeners: new Set(),
-      resources: context?.resources ?? new Set(),
-      registered: context?.registered ?? new WeakSet(),
+      resources: previous?.resources ?? new Set(),
+      registered: previous?.registered ?? new WeakSet(),
+      ...(targets && { targets }),
     };
     return state;
   }
@@ -423,14 +432,21 @@ export function createSession(
     pending.add(cleanup);
   }
 
-  function revokeSelection(chat: Chat, serverIds: ReadonlySet<string>): ScopeState[] {
-    const { scope, context } = chat;
-    scope.revoked = context.revoked = true;
-    chat.grants.serverIds = serverIds;
-    requests.revoke(chat.grants);
-    for (const release of scope.resources) releaseResource(chat, release);
-    scope.resources.clear();
-    return scope === context ? [scope] : [scope, context];
+  function retire(chat: Chat, state: ScopeState) {
+    state.revoked = true;
+    for (const release of state.resources) releaseResource(chat, release);
+    state.resources.clear();
+    return state;
+  }
+
+  function retireOperations(chat: Chat, keep: ReadonlySet<string>) {
+    const revoked: ScopeState[] = [];
+    for (const [key, state] of chat.operations) {
+      if ([...state.targets!].every((id) => keep.has(id))) continue;
+      chat.operations.delete(key);
+      revoked.push(retire(chat, state));
+    }
+    return revoked;
   }
 
   function registerScope(chat: Chat, state: ScopeState) {
@@ -438,30 +454,49 @@ export function createSession(
     return state;
   }
 
-  // Retire action authority while the selection still owns its open resources.
   function replaceActionScope(id: ChatId, chat: Chat) {
     const old = chat.scope;
     old.revoked = true;
     requests.revoke(chat.grants);
-    chat.scope = registerScope(chat, newScope(id, old.scope.generation + 1, chat.context));
+    chat.scope = registerScope(chat, newScope(id, old.scope.generation + 1, old));
     return old;
   }
 
   function replaceSelection(id: ChatId, chat: Chat, serverIds: ReadonlySet<string>) {
-    const revoked = revokeSelection(chat, serverIds);
-    const context = registerScope(chat, newScope(id, chat.scope.scope.generation + 1));
-    chat.context = context;
-    chat.scope = imported
-      ? registerScope(chat, newScope(id, context.scope.generation, context))
-      : context;
+    chat.grants.serverIds = serverIds;
+    const old = retire(chat, chat.scope);
+    const revoked = [old, ...retireOperations(chat, serverIds)];
+    requests.revoke(chat.grants);
+    chat.scope = registerScope(chat, newScope(id, old.scope.generation + 1));
     return revoked;
   }
 
-  function actionScope(context: Scope): Scope | undefined {
+  function actionScope(context: Scope, aliases?: readonly string[]): Scope | undefined {
     const owner = scopes.get(context);
-    if (owner && owner.chat.context === owner.state && currentGrants(owner.chat.scope.scope)) {
-      return owner.chat.scope.scope;
+    if (!owner || owner.state.revoked || owner.chat.context !== owner.state) return;
+    const { chat } = owner;
+    const grants = currentGrants(chat.scope.scope);
+    if (!grants) return;
+    if (!aliases?.length) return chat.scope.scope;
+    const targets = new Set<string>();
+    for (const alias of aliases) {
+      const normalized = alias.toLowerCase();
+      const target =
+        registry.get(normalized) ??
+        [...registry.values()].find((target) => target.alias.toLowerCase() === normalized);
+      if (!target || !grants.serverIds.has(target.id)) return;
+      targets.add(target.id);
     }
+    const key = JSON.stringify([...targets].sort());
+    let state = chat.operations.get(key);
+    if (!state) {
+      state = registerScope(
+        chat,
+        newScope(context.chatId, chat.scope.scope.generation, undefined, targets),
+      );
+      chat.operations.set(key, state);
+    }
+    return state.scope;
   }
 
   function notifyRevoked(state: ScopeState): void {
@@ -471,7 +506,13 @@ export function createSession(
 
   function beginClose(id: ChatId, chat: Chat) {
     chats.delete(id);
-    const states = revokeSelection(chat, new Set());
+    const states = [
+      retire(chat, chat.context),
+      retire(chat, chat.scope),
+      ...retireOperations(chat, new Set()),
+    ];
+    chat.grants.serverIds = new Set();
+    requests.revoke(chat.grants);
     const closing = Promise.resolve().then(async () => {
       while (chat.cleanup.size) await Promise.all(chat.cleanup);
       chat.finished = true;
@@ -491,15 +532,16 @@ export function createSession(
       const chat: Chat = {
         title,
         grants: { serverIds: new Set(), containerDecisions: new Map() },
-        scope: state,
+        scope: newScope(id, 0),
         context: state,
+        operations: new Map(),
         selectionRevision: revision + 1,
         cleanup: new Set(),
         failures: [],
         finished: false,
       };
       registerScope(chat, state);
-      if (imported) chat.scope = registerScope(chat, newScope(id, 0, state));
+      registerScope(chat, chat.scope);
       chats.set(id, chat);
       changed();
       return id;
@@ -550,7 +592,7 @@ export function createSession(
         if (selected.size !== previous.size) {
           revoked.push(...replaceSelection(id, chat, selected));
         } else if (availabilityChanged) {
-          revoked.push(replaceActionScope(id, chat));
+          revoked.push(replaceActionScope(id, chat), ...retireOperations(chat, new Set()));
         }
       }
       changed();
@@ -562,6 +604,10 @@ export function createSession(
       return [...registry.values()].filter(({ id }) => selected?.has(id)).map(({ alias }) => alias);
     },
     actionScope,
+    authorizedTargets(scope) {
+      const grants = currentGrants(scope);
+      return new Set(grants && (scopes.get(scope)?.state.targets ?? grants.serverIds));
+    },
     contextScope(id) {
       const chat = chats.get(id);
       if (!chat) throw new Error("Unknown chat");

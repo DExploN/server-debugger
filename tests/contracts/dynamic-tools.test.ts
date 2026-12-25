@@ -118,6 +118,74 @@ test("an old queued result becomes a refusal at stdin drain", async () => {
   ]);
 });
 
+test("a target revoked and re-selected before draining cannot deliver the old output", async () => {
+  const session = createSession([
+    { id: "a", alias: "A" },
+    { id: "b", alias: "B" },
+  ]);
+  const chat = session.openChat("Fixture");
+  session.setServers(chat, ["a"]);
+  const peer = await toolPeer();
+  const invokeTool = vi.fn<DiagnosticCatalog["invokeTool"]>(() =>
+    Promise.resolve({
+      status: "ok",
+      output: { status: "ok", stdout: { value: "output of A", sources: ["public"] } },
+    }),
+  );
+  const router = attachDynamicTools(peer.transport, {
+    profileId: "fixture",
+    scope: session.contextScope(chat),
+    threadId,
+    tools: {
+      actionScope: (context, input) =>
+        session.actionScope(
+          context,
+          input.tool === "execute_tool" ? [String(input.args.target)] : undefined,
+        ),
+      selectedAliases: session.selectedAliases,
+      search: () => [],
+      describe: () => ({
+        id: "sample",
+        name: "Sample",
+        description: "Read",
+        revision: "v1",
+        input: {},
+      }),
+      invokeTool,
+    },
+  });
+  onTestFinished(async () => {
+    router.close();
+    peer.close();
+    await session.close();
+  });
+  router.start(turnId);
+  const args = { toolId: "sample", revision: "v1", args: { target: "A" } };
+  peer.holdWrites();
+  const account = peer.transport.request(accountRead);
+  peer.item("execute_tool", args);
+  peer.call(42, "execute_tool", args);
+  await settleIO();
+  expect(invokeTool).toHaveBeenCalledOnce();
+  expect(peer.replies()).toEqual([accountRead]);
+  session.setServers(chat, ["b"]);
+  session.setServers(chat, ["a", "b"]);
+  peer.send({ id: accountRead.id, result: accountResult });
+  await account;
+  peer.releaseWrites();
+  await settleIO();
+  expect(peer.replies().at(-1)).toEqual({
+    id: 42,
+    result: {
+      success: false,
+      contentItems: [
+        { type: "inputText", text: '{"code":"DENIED"}' },
+        { type: "inputText", text: '{"selectedAliases":["A","B"]}' },
+      ],
+    },
+  });
+});
+
 test("a completed call returns its status to an identical new RPC without replaying output", async () => {
   const { peer, invokeTool } = await setup();
   const args = { toolId: "sample", revision: "v1", args: {} };

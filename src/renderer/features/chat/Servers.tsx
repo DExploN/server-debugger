@@ -60,12 +60,6 @@ export function Servers({ chatId }: ChatProps) {
               apply().catch(() => setError(true));
             }}
           >
-            {chat?.agent && (
-              <p>
-                Если набор серверов изменится, предыдущий контекст диагностики и его переписка
-                станут недоступны.
-              </p>
-            )}
             {stale && <p role="status">Список изменился. Откройте выбор серверов заново.</p>}
             <fieldset disabled={saving || stale}>
               <legend>Доступные серверы</legend>

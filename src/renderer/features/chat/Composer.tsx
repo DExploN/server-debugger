@@ -70,11 +70,6 @@ export function Composer({ chatId }: ChatProps) {
           Восстановить диагностику
         </button>
       )}
-      {chat?.agent?.availability === "reset" && (
-        <p role="status">
-          Серверы изменились. Следующее сообщение начнёт новый контекст диагностики.
-        </p>
-      )}
       {chat && unavailable && <p role="status">Диагностика недоступна. Откройте новый чат.</p>}
       {chat && !importing && !servers.length && (
         <p role="status">В реестре нет серверов для диагностики.</p>

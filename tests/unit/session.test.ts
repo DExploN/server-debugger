@@ -88,6 +88,36 @@ test("A B revoke regrant", async () => {
   expect([lateCloses, liveResourcesA, liveResourcesB]).toEqual([1, 0, 0]);
 });
 
+test("diagnostic operation scopes follow only the bound targets across selection changes", async () => {
+  const session = createSession({ status: "ready", revision: 1, targets });
+  const a = session.openChat("A");
+  const b = session.openChat("B");
+  const select = (chatId: string, ids: string[]) =>
+    session.setServers(chatId, ids, session.snapshot().revision);
+  select(a, [prod.id, stage.id]);
+  select(b, [prod.id]);
+  const context = session.contextScope(a);
+  const first = session.actionScope(context, [prod.alias])!;
+  const second = session.actionScope(context, [stage.alias])!;
+  const pair = session.actionScope(context, [prod.alias, stage.alias])!;
+  const elsewhere = session.actionScope(session.contextScope(b), [prod.alias])!;
+  const release = vi.fn(async () => {});
+  session.own(second, release);
+  session.updateTargets({ status: "ready", revision: 2, targets: [stage] });
+  expect(context.signal.revoked).toBe(false);
+  expect([first, pair, elsewhere].every((scope) => scope.signal.revoked)).toBe(true);
+  expect(session.current(second)).toBe(true);
+  expect(session.authorizedTargets(second)).toEqual(new Set([stage.id]));
+  expect(release).not.toHaveBeenCalled();
+  session.updateTargets({ status: "ready", revision: 3, targets });
+  select(a, [prod.id, stage.id]);
+  expect(session.actionScope(context, [prod.alias])).not.toBe(first);
+  expect(session.current(first)).toBe(false);
+  expect(session.actionScope(context, [stage.alias])).toBe(second);
+  await session.close();
+  expect(release).toHaveBeenCalledOnce();
+});
+
 test("session close waits for cleanup registered after chat close and reports its error", async () => {
   const session = createSession(targets);
   const a = session.openChat("A");

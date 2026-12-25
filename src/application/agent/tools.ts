@@ -4,7 +4,7 @@ import type { ActionGuard, ActionReply, ToolInvocationOptions } from "../ports.j
 import type { Scope } from "../session.js";
 
 export interface DiagnosticCatalog {
-  actionScope?(context: Scope): Scope | undefined;
+  actionScope?(context: Scope, input: DiagnosticInput): Scope | undefined;
   selectedAliases?(scope: Scope): readonly string[] | undefined;
   search(scope: Scope, query: string): readonly ToolSummary[];
   describe(scope: Scope, id: string): (ToolSummary & { input: ToolSpec["input"] }) | undefined;

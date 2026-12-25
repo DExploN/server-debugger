@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { handleToolCall, toolResponse } from "../../application/agent/tools.js";
 import type { Binding, DiagnosticCatalog, DiagnosticInput } from "../../application/agent/tools.js";
 import type { ActionGuard } from "../../application/ports.js";
+import type { Scope } from "../../application/session.js";
 import type { DynamicToolSpec, RpcId, ServerRequest } from "./protocol.js";
 import type { Transport } from "./transport.js";
 
@@ -79,12 +80,15 @@ type ThreadBinding = Omit<Binding, "turnId"> & { readonly tools: DiagnosticCatal
 type Response = ReturnType<typeof toolResponse>;
 type Work<Input> = {
   input: Input;
+  scope?: Scope;
   recipients: Map<RpcId, AbortSignal>;
   cancel: AbortController;
   element: PromiseWithResolvers<Input | undefined>;
   running: boolean;
   replay?: Response;
 };
+
+type AuthorizedInput<Input> = { input: Input; scope?: Scope };
 
 const refused = toolResponse(false, { code: "DENIED" });
 const maxCallsPerTurn = 256;
@@ -93,10 +97,15 @@ const itemTimeoutMs = 2_000;
 export function attachDynamicTools(transport: Transport, thread: ThreadBinding) {
   const tools = attachThreadTools<DiagnosticInput>(transport, thread.threadId, {
     parse: parseInput,
-    execute(turnId, callId, input, guard) {
-      const scope = thread.tools.actionScope
-        ? thread.tools.actionScope(thread.scope)
+    scope(input) {
+      return thread.tools.actionScope
+        ? thread.tools.actionScope(thread.scope, input)
         : thread.scope;
+    },
+    ...(thread.tools.selectedAliases && {
+      aliases: () => thread.tools.selectedAliases?.(thread.scope),
+    }),
+    execute(turnId, callId, input, guard, scope) {
       if (!scope) return Promise.resolve(refused);
       return handleToolCall(thread.tools, { ...thread, scope, turnId }, callId, input, guard);
     },
@@ -121,11 +130,14 @@ export function attachThreadTools<Input>(
   threadId: string,
   handlers: {
     parse(tool: unknown, args: unknown): Input | undefined;
+    scope?(input: Input): Scope | undefined;
+    aliases?(): readonly string[] | undefined;
     execute(
       turnId: string,
       callId: string,
       input: Input,
       guard: ActionGuard,
+      scope?: Scope,
     ): Promise<Response | { response: Response; replay: Response }>;
   },
 ) {
@@ -133,7 +145,7 @@ export function attachThreadTools<Input>(
     | {
         id: string;
         confirmed: Promise<boolean>;
-        items: Map<string, Input | undefined>;
+        items: Map<string, AuthorizedInput<Input> | undefined>;
         calls: Map<string, Work<Input>>;
         current: () => boolean;
       }
@@ -149,9 +161,32 @@ export function attachThreadTools<Input>(
     }
   }
 
-  function respond(id: RpcId, result: Response, deliver?: () => boolean) {
+  function respond(id: RpcId, result: Response, deliver?: () => boolean, showAliases = true) {
     try {
-      transport.respond(id, { id, result }, deliver);
+      transport.respond(
+        id,
+        { id, result },
+        deliver,
+        showAliases && handlers.aliases
+          ? (allowed) => {
+              const reply = allowed ? result : refused;
+              const aliases = handlers.aliases?.();
+              return {
+                id,
+                result:
+                  aliases === undefined
+                    ? reply
+                    : {
+                        ...reply,
+                        contentItems: [
+                          ...reply.contentItems,
+                          { type: "inputText", text: JSON.stringify({ selectedAliases: aliases }) },
+                        ],
+                      },
+              };
+            }
+          : undefined,
+      );
     } catch {
       transport.close();
     }
@@ -172,7 +207,7 @@ export function attachThreadTools<Input>(
       params.namespace !== null ||
       !isIdentifier(params.callId)
     ) {
-      respond(id, refused);
+      respond(id, refused, undefined, false);
       return;
     }
     const input = handlers.parse(params.tool, params.arguments);
@@ -192,23 +227,31 @@ export function attachThreadTools<Input>(
         respond(id, refused);
         return;
       }
+      const item = current.items.get(callId);
+      const scope = item ? item.scope : handlers.scope?.(input);
       work = {
         input,
+        ...(scope && { scope }),
         recipients: new Map(),
         cancel: new AbortController(),
         element: Promise.withResolvers(),
         running: false,
       };
       current.calls.set(callId, work);
-      const item = current.items.get(callId);
-      if (item) work.element.resolve(item);
+      if (item) work.element.resolve(item.input);
     }
-    const { recipients, cancel, element, input: expected } = work;
-    if (cancel.signal.aborted || !isDeepStrictEqual(input, expected)) {
+    const { recipients, cancel, element, input: expected, scope } = work;
+    if (
+      (handlers.scope && !scope) ||
+      scope?.signal.revoked ||
+      cancel.signal.aborted ||
+      !isDeepStrictEqual(input, expected)
+    ) {
       respond(id, refused);
       return;
     }
-    const live = () => !cancel.signal.aborted && turn === current && current.current();
+    const live = () =>
+      !scope?.signal.revoked && !cancel.signal.aborted && turn === current && current.current();
     if (work.replay) {
       respond(id, work.replay, live);
       return;
@@ -227,6 +270,10 @@ export function attachThreadTools<Input>(
     if (work.running) return;
     work.running = true;
     const active = () => live() && recipients.size > 0;
+    const unsubscribe = scope?.signal.subscribe(() => {
+      cancel.abort();
+      element.resolve(undefined);
+    });
     const guard: ActionGuard = {
       current: active,
       afterStart: active,
@@ -242,10 +289,11 @@ export function attachThreadTools<Input>(
       if (!item || !isDeepStrictEqual(item, expected) || !(await confirmed) || !active()) {
         return refused;
       }
-      return handlers.execute(turnId, callId, expected, guard);
+      return handlers.execute(turnId, callId, expected, guard, scope);
     }
     void execute()
       .catch(() => refused)
+      .finally(unsubscribe)
       .then((outcome) => {
         const result = "response" in outcome ? outcome.response : outcome;
         if (active()) {
@@ -267,7 +315,7 @@ export function attachThreadTools<Input>(
       try {
         receive(frame);
       } catch {
-        respond(frame.id, refused);
+        respond(frame.id, refused, undefined, false);
       }
       return;
     }
@@ -302,7 +350,8 @@ export function attachThreadTools<Input>(
     if (item.status !== "inProgress") return;
     const input = handlers.parse(item.tool, item.arguments);
     if (!input || turn.items.has(item.id) || turn.items.size >= maxCallsPerTurn) return;
-    turn.items.set(item.id, input);
+    const scope = work ? work.scope : handlers.scope?.(input);
+    turn.items.set(item.id, { input, ...(scope && { scope }) });
     work?.element.resolve(input);
   });
   function close() {

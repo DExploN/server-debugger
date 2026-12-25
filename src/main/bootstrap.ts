@@ -45,13 +45,12 @@ async function startDesktop() {
   );
   const sshPath = "/usr/bin/ssh";
   function facts(scope: Scope) {
-    const { chats, targetImport } = session.snapshot();
-    const chat = chats.find(({ id }) => id === scope.chatId);
+    const { targetImport } = session.snapshot();
     return {
       targetIds: new Set(
         targetImport?.status === "ready" ? targetImport.servers.map(({ id }) => id) : [],
       ),
-      grants: { serverIds: new Set(chat?.serverIds), containerDecisions: new Map() },
+      grants: { serverIds: session.authorizedTargets(scope), containerDecisions: new Map() },
       resourceAccess: () => "deny" as const,
       isTemplateAllowed: templateGrants.has,
     };

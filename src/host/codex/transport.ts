@@ -43,7 +43,7 @@ type FrameHandlers = {
 
 type QueuedFrame = {
   line: string;
-  fallback?: { line: string; current: () => boolean };
+  prepare?: () => object;
   beforeWrite?: () => boolean | void;
   afterWrite?: () => void;
 };
@@ -158,7 +158,7 @@ export function createFrameTransport(
       // Guard against writes initiated by a synchronous reply.
       blocked = true;
       try {
-        const line = frame.fallback && !frame.fallback.current() ? frame.fallback.line : frame.line;
+        const line = frame.prepare ? encodeLine(frame.prepare()) : frame.line;
         if (frame.beforeWrite?.() === false) {
           blocked = false;
           continue;
@@ -190,13 +190,9 @@ export function createFrameTransport(
     if (outgoing.length >= maxOutgoingFrames) {
       throw failure("QUEUE_FULL", "Codex stdin queue is full");
     }
-    const { fallback, ...lifecycle } = callbacks ?? {};
     const queued: QueuedFrame = {
-      ...lifecycle,
+      ...callbacks,
       line: encodeLine(frame),
-      ...(fallback && {
-        fallback: { line: encodeLine(fallback.frame), current: fallback.current },
-      }),
     };
     outgoing.push(queued);
     pump();
@@ -228,21 +224,20 @@ export function createFrameTransport(
 }
 
 type FrameListener = (epoch: string, frame: IncomingFrame) => void;
-type WriteCallbacks = Omit<QueuedFrame, "line" | "fallback"> & {
-  fallback?: { frame: object; current: () => boolean };
-};
+type WriteCallbacks = Omit<QueuedFrame, "line">;
+type ProjectReply = (allowed: boolean) => RpcReply;
 
 type IncomingCall = {
   threadId: string;
   signal: AbortSignal;
   finish(): void;
-  reply(frame: RpcReply, current?: () => boolean): void;
+  reply(frame: RpcReply, current?: () => boolean, project?: ProjectReply): void;
 };
 
 export type Transport = {
   readonly closed: Promise<void>;
   request(frame: ClientRequest, current?: () => boolean): Promise<RpcReply>;
-  respond(id: RpcId, reply: RpcReply, current?: () => boolean): void;
+  respond(id: RpcId, reply: RpcReply, current?: () => boolean, project?: ProjectReply): void;
   requestSignal(id: RpcId): AbortSignal | undefined;
   onFrame(listener: FrameListener): () => void;
   close(): void;
@@ -349,12 +344,18 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
         threadId: params.threadId,
         signal: waiting.signal,
         finish,
-        reply(reply, current) {
+        reply(reply, current, project) {
           if (cancelReply) return;
           cancelReply = writeRequired(reply, {
             beforeWrite: finish,
-            ...(current && {
-              fallback: { current, frame: { id, result: { success: false, contentItems: [] } } },
+            ...((current || project) && {
+              prepare: () => {
+                const allowed = current?.() ?? true;
+                return (
+                  project?.(allowed) ??
+                  (allowed ? reply : { id, result: { success: false, contentItems: [] } })
+                );
+              },
             }),
           });
         },
@@ -489,7 +490,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
         }
       });
     },
-    respond(id, reply, current) {
+    respond(id, reply, current, project) {
       const pending = incoming.get(id);
       if (!pending || pending.signal.aborted) return;
       const checked = decodeReply(reply);
@@ -498,7 +499,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
         if (handshake !== "ready") throw new ProtocolError("FRAME");
         decodeToolResult(checked.result);
       }
-      pending.reply(checked, current);
+      pending.reply(checked, current, project);
     },
     requestSignal: (id) => incoming.get(id)?.signal,
     onFrame(listener) {

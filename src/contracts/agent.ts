@@ -19,7 +19,7 @@ export interface AgentTurn {
 
 export interface AgentSessionView {
   readonly chatId: string;
-  readonly availability: "connected" | "disconnected" | "unavailable" | "reset";
+  readonly availability: "connected" | "disconnected" | "unavailable";
   readonly partial: boolean;
   readonly turns: readonly AgentTurn[];
 }
@@ -78,8 +78,7 @@ export function isAgentSessionView(value: unknown): value is AgentSessionView {
     isAgentId(value.chatId) &&
     (value.availability === "connected" ||
       value.availability === "disconnected" ||
-      value.availability === "unavailable" ||
-      value.availability === "reset") &&
+      value.availability === "unavailable") &&
     typeof value.partial === "boolean" &&
     isArrayOf(value.turns, isAgentTurn, maxAgentTurns)
   );

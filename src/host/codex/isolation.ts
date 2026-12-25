@@ -11,7 +11,7 @@ import {
   developmentInstructions,
   developmentTools,
 } from "./development-tools.js";
-import { projectEvent, projectTurn } from "./history.js";
+import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
 import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, AgentMode, PreparedCodex } from "./process.js";
 import { decodeResult } from "./protocol.js";
@@ -497,20 +497,17 @@ export async function openAgent(
           typeof text !== "string"
         )
           throw new CodexError("DENIED");
-        const scope = binding?.tools.actionScope
-          ? binding.tools.actionScope(binding.scope)
-          : binding?.scope;
-        if (binding && !scope) throw new CodexError("DENIED");
         starting = true;
         try {
           await checkPolicy(development ? authorized : undefined);
           if (!authorized() || binding?.scope.signal.revoked) throw new CodexError("DENIED");
+          const aliases = binding?.tools.selectedAliases?.(binding.scope);
           if (tools) {
             active = {
               confirmation: Promise.withResolvers(),
               completed: false,
               earlyCompletions: new Set(),
-              current: development ? authorized : () => !scope?.signal.revoked,
+              current: development ? authorized : () => !binding?.scope.signal.revoked,
             };
           }
           const reply = await rpc(
@@ -522,7 +519,18 @@ export async function openAgent(
                 approvalPolicy: "never",
                 ...(local && { approvalsReviewer: "user" }),
                 sandboxPolicy: { type: "readOnly", networkAccess: false },
-                input: [{ type: "text", text, text_elements: [] }],
+                input: [
+                  { type: "text", text, text_elements: [] },
+                  ...(aliases === undefined
+                    ? []
+                    : [
+                        {
+                          type: "text" as const,
+                          text: selectedTargetsPrefix + JSON.stringify(aliases),
+                          text_elements: [],
+                        },
+                      ]),
+                ],
               },
             },
             "TURN_FAILED",
