@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { codexSetting, localDirectory, readCodexCompatibility } from "./local-settings.mjs";
 
 function isPrivateDirectory(info) {
   return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700;
@@ -34,6 +35,8 @@ try {
     throw new Error("SD_PROFILE/cache must be a directory owned by you with mode 0700");
   }
   process.env.SD_PROFILE = profile;
+  process.env.CODEX_VERSION = codexSetting();
+  process.env.SD_CODEX_VERIFIED_VERSION = readCodexCompatibility(localDirectory()) ?? "";
   process.env.SD_PLUGIN_NODE = process.execPath;
   process.env.XDG_CACHE_HOME = cache;
   process.env.MESA_SHADER_CACHE_DIR = cache;

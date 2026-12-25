@@ -13,11 +13,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { createTiming } from "../tests/environment/timing.mjs";
 import { checkBuild } from "./build-outputs.mjs";
+import {
+  announceCodexCompatibility,
+  codexSettings,
+  localDirectory,
+  localSettings,
+  recordCodexCompatibility,
+} from "./local-settings.mjs";
 import {
   coverage,
   escapePattern,
@@ -46,6 +52,13 @@ const suites = [
   "artifact",
 ];
 const packageSteps = suites.slice(-3);
+const codexSteps = ["codex", "codex-isolation", "codex-qemu"];
+const checkImages = {
+  codex: "probe",
+  "codex-isolation": "qemu",
+  contracts: "topology",
+  desktop: "desktop",
+};
 export const caseSuites = [
   "unit",
   "ui",
@@ -92,6 +105,7 @@ export async function verify({
   expected,
   run,
   cleanup,
+  confirmCodex,
   timing = createTiming(),
   profileAll = false,
 }) {
@@ -146,6 +160,18 @@ export async function verify({
       report.cleanupErrors = result.errors;
     } catch {
       report.cleanupErrors = ["verification cleanup did not finish"];
+    }
+  }
+  if (
+    confirmCodex &&
+    codexSteps.every((step) => report.passed.includes(step)) &&
+    !report.remainingResources.length &&
+    !report.cleanupErrors.length
+  ) {
+    try {
+      confirmCodex();
+    } catch {
+      report.cleanupErrors.push("could not record Codex compatibility");
     }
   }
   if (
@@ -467,9 +493,13 @@ function runContainer(step, target) {
 }
 
 async function runHost(destination) {
+  const settings = localSettings();
+  settings.requireRunnerUser();
+  const { version } = await codexSettings(settings);
   const timing = createTiming();
   const { integrationCases } = await import("../tests/fixtures/verify-integration.mjs");
-  const { readWorkspaceInput, workspaceMounts } = await import("../tests/environment/inputs.mjs");
+  const { dockerInputs, readWorkspaceInput, workspaceMounts } =
+    await import("../tests/environment/inputs.mjs");
   const { cleanupRun } = await import("../tests/environment/cleanup.mjs");
   const { createEngineController } = await import("../tests/environment/control.mjs");
   const { validateTopology } = await import("../tests/environment/topology.mjs");
@@ -494,10 +524,9 @@ async function runHost(destination) {
       throw new Error("Package destination parent must be private");
   }
   const profiling = process.env.SD_TEST_CHECK === "1";
-  if (profiling) mkdirSync(".local", { recursive: true, mode: 0o700 });
-  const root = mkdtempSync(
-    profiling ? resolve(".local/test-check-") : join(tmpdir(), "server-debugger-verify-"),
-  );
+  const directory = localDirectory();
+  announceCodexCompatibility(directory, version);
+  const root = mkdtempSync(join(directory, profiling ? "test-check-" : "server-debugger-verify-"));
   const interrupt = new AbortController();
   const stop = () => interrupt.abort();
   process.on("SIGINT", stop);
@@ -510,8 +539,9 @@ async function runHost(destination) {
     mkdirSync(home, { mode: 0o700 });
     const env = {
       HOME: home,
-      PATH: profiling ? `${dirname(process.execPath)}:/usr/bin:/bin` : "/usr/bin:/bin",
+      PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
       TMPDIR: root,
+      CODEX_VERSION: version,
       ...(profiling && { SD_TEST_CHECK: "1" }),
     };
     const invoke = (program, args, options = {}) =>
@@ -538,19 +568,18 @@ async function runHost(destination) {
           ":(glob).agents/**/*.md",
           "mockups",
           "Makefile",
-          "tests/environment/sshd_config",
+          ".env.example",
         ],
         { env, capture: true },
       );
       if (docs.exitCode !== 0) throw new Error("Could not list verification inputs");
       for (const path of docs.stdout.split("\0").filter(Boolean))
         add(path, readWorkspaceInput(path));
+      for (const path of dockerInputs) add(path, readWorkspaceInput(path));
       return hash.digest("hex");
     }
     let original;
     let buildDigest;
-    const uid = process.getuid();
-    const gid = process.getgid();
     const remaining = new Set();
     const cleanupErrors = [];
     const recover = [];
@@ -559,6 +588,10 @@ async function runHost(destination) {
       timing,
       profileAll: profiling,
       expected,
+      confirmCodex() {
+        if (!interrupt.signal.aborted && snapshot() === original)
+          recordCodexCompatibility(directory, version);
+      },
       async run(step) {
         console.log(`verify ${step}`);
         original ??= snapshot();
@@ -645,12 +678,7 @@ async function runHost(destination) {
         const desktop = packageSteps.includes(step);
         if (step === "package:dir" && checkBuild(output, runId).digest !== buildDigest)
           throw new Error("Build differs from the tested outputs");
-        const image =
-          step === "codex"
-            ? "server-debugger-codex:probe"
-            : step === "codex-isolation"
-              ? "server-debugger-codex:qemu-t30"
-              : `server-debugger-${desktop ? "desktop" : step === "contracts" ? "topology" : "runner"}:${uid}-${gid}`;
+        const image = checkImages[desktop ? "desktop" : step] ?? "";
         const artifactOutput = join(root, "artifact");
         if (step === "artifact") mkdirSync(artifactOutput, { mode: 0o700 });
         const current = step === "artifact" ? artifactOutput : output;
@@ -659,7 +687,7 @@ async function runHost(destination) {
           "make",
           [
             "check",
-            `RUNNER_IMAGE=${image}`,
+            `CHECK_IMAGE=${image}`,
             `CHECK_OUTPUT=${current}`,
             `CHECK_VERIFY_ID=${runId}`,
             `CHECK_COMMAND=${profiling ? "SD_TEST_CHECK=1 " : ""}SD_VERIFY_RUN=${runId} node scripts/verify.mjs --container ${step}`,
@@ -759,16 +787,12 @@ async function runHost(destination) {
 
 function runTargetHost(target) {
   const { suite, files } = target;
-  const imageSuffix = `${process.getuid()}-${process.getgid()}`;
-  const image =
-    suite === "codex-isolation"
-      ? "server-debugger-codex:qemu-t30"
-      : `server-debugger-${suite === "desktop" ? "desktop" : suite === "contracts" ? "topology" : "runner"}:${imageSuffix}`;
+  const image = checkImages[suite] ?? "";
   // Keep file names and case titles out of the Make and shell command syntax.
   const payload = Buffer.from(JSON.stringify(target)).toString("base64");
   return command("make", [
     "check",
-    `RUNNER_IMAGE=${image}`,
+    `CHECK_IMAGE=${image}`,
     `CHECK_COMMAND=node scripts/verify.mjs --target ${payload}`,
     ...(suite === "desktop" ? ["CHECK_DESKTOP=1"] : []),
     ...(files.includes("tests/contracts/docs.test.mjs") ? ["CHECK_DOCS=1"] : []),

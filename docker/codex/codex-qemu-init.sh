@@ -19,6 +19,10 @@ set -eu
 /bin/busybox chmod 1777 /tmp
 /bin/busybox ip link set lo up
 export HOME=/home/node SD_OUT=/home/node/out TMPDIR=/tmp
+if [ -f /etc/server-debugger-codex-version ]; then
+  CODEX_VERSION=$(/bin/busybox cat /etc/server-debugger-codex-version)
+  export CODEX_VERSION
+fi
 cd /workspace
 result=0
 /bin/busybox timeout 65 /usr/local/bin/node -e '

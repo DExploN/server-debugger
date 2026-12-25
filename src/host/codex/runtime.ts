@@ -6,6 +6,7 @@ import { Writable } from "node:stream";
 import { codexContext } from "./process.js";
 import type { LocalCodex, ReserveCodexRuntime } from "./process.js";
 import { CodexError, openAgent, verifyDevelopment, verifyDiagnostic } from "./isolation.js";
+import { CodexVersionError } from "./version.js";
 import type { AgentMode, AgentPort, DiagnosticContext } from "./isolation.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
 import type { DevelopmentFiles } from "../../application/agent/development.js";
@@ -28,7 +29,6 @@ async function trustedExecutable(file: string) {
   return true;
 }
 
-const expectedVersion = "codex-cli 0.179.0";
 export const CODEX_BINARY = "/usr/lib/server-debugger/codex";
 export const BWRAP_BINARY = "/usr/bin/bwrap";
 
@@ -130,9 +130,11 @@ export function reserveDiagnosticRuntime(
     });
     const timer = setTimeout(() => probe.kill("SIGKILL"), 3000);
     let status: ProbeStatus = "failed";
+    let versionMismatch = false;
     try {
       const [code] = await once(probe, "close");
-      if (code === 0 && stdout.trim() === expectedVersion) status = "available";
+      if (code === 0 && stdout.trim() === `codex-cli ${launch.version}`) status = "available";
+      else if (code === 0) versionMismatch = true;
       if (
         code !== 0 &&
         /^bwrap: (No permissions to create a new namespace|Creating new namespace failed: Operation not permitted)/m.test(
@@ -146,6 +148,10 @@ export function reserveDiagnosticRuntime(
       clearTimeout(timer);
     }
     onProbe?.(status, args, stderr);
+    if (versionMismatch)
+      throw new CodexVersionError(
+        `Trusted Codex executable version differs. Install release ${launch.version}.`,
+      );
     if (status !== "available" || !current()) return;
 
     let stop: (() => Promise<void>) | undefined;

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
 import { createRun, run as runIntegration, runCli } from "../../scripts/integration.mjs";
+import { integrationImages } from "../../scripts/local-settings.mjs";
 import { integrationCases } from "../fixtures/verify-integration.mjs";
 import { openReader } from "../environment/reader.mjs";
 import { createRuntime } from "../environment/runtime.mjs";
@@ -13,8 +14,7 @@ import { scenarios } from "../environment/scenarios.mjs";
 import { topology } from "../environment/topology.mjs";
 
 const localEngine = { endpoint: "unix:///project/docker.sock", id: "test-engine" };
-const runnerImage = "server-debugger-integration:local";
-const serverImage = "server-debugger-ssh:local";
+const [runnerImage, serverImage] = integrationImages();
 
 function resolvedCompose(name, selection = ["environment"]) {
   const service = (image, networks) => ({

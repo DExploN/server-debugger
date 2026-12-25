@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { integrationImages } from "../../scripts/local-settings.mjs";
 
 import { workspaceMounts } from "./inputs.mjs";
 import { scenarios } from "./scenarios.mjs";
 
 const volumeTargets = { home: "/home/node", output: "/output" };
+const [runnerImage, serverImage] = integrationImages();
 const runnerVolumes = Object.entries(volumeTargets).map(([source, target]) => ({
   type: "volume",
   source,
@@ -67,7 +69,7 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
     "--project-name",
     projectName,
     "-f",
-    resolve(cwd, "tests/environment/compose.yaml"),
+    resolve(cwd, "compose.yaml"),
     "-f",
     "-",
   ];
@@ -81,7 +83,13 @@ export function resolveCompose(selection, projectName = "sd-config", root = proc
   return JSON.parse(
     execFileSync("docker", args, {
       cwd,
-      env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/nonexistent" },
+      env: {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        HOME: "/nonexistent",
+        COMPOSE_DISABLE_ENV_FILE: "1",
+        SD_INTEGRATION_IMAGE: runnerImage,
+        SD_SSH_IMAGE: serverImage,
+      },
       input: JSON.stringify({
         services: overrides,
         ...(paths ? { volumes: { [pathsVolume]: {} } } : {}),
@@ -218,10 +226,7 @@ export function validateTopology(config, selection, root = process.cwd()) {
         command: ["sleep", "infinity"],
         entrypoint: null,
         init: true,
-        image:
-          service === "test-runner"
-            ? "server-debugger-integration:local"
-            : "server-debugger-ssh:local",
+        image: service === "test-runner" ? runnerImage : serverImage,
         pull_policy: "never",
         ...(service === "test-runner"
           ? { environment: { SD_OUT: "/output" }, tmpfs: ["/tmp"] }

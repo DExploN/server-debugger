@@ -5,4 +5,5 @@
 /dist/
 /.run/
 /.local/
+/.env
 /plugins/.draft-*/

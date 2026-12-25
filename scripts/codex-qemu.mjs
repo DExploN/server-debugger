@@ -1,28 +1,29 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { workspaceMounts } from "../tests/environment/inputs.mjs";
+import { readWorkspaceInput, workspaceMounts } from "../tests/environment/inputs.mjs";
+import {
+  announceCodexCompatibility,
+  codexSettings,
+  localDirectory,
+  localSettings,
+} from "./local-settings.mjs";
 
-const uid = process.getuid?.();
-const gid = process.getgid?.();
-if (!uid || !gid) {
-  throw new Error("The QEMU probe requires a non-root runner with a prepared cache");
-}
-const runner = process.env.SD_CODEX_QEMU_IMAGE ?? "server-debugger-codex:qemu-t30";
-const cache = process.env.SD_CODEX_QEMU_CACHE ?? `server-debugger-pnpm-10.24.0-${uid}-${gid}`;
-if (
-  !/^server-debugger-codex:[a-zA-Z0-9_.-]+$/.test(runner) ||
-  !/^server-debugger-pnpm-[a-zA-Z0-9_.-]+$/.test(cache)
-) {
-  throw new Error("Expected project-local QEMU image and pnpm cache names");
-}
+const settings = localSettings();
+settings.requireRunnerUser();
+const { version, qemu: runner } = await codexSettings(settings);
+const [uid, gid] = settings.user.split(":");
+const cache = `server-debugger-pnpm-10.24.0-${settings.tag}`;
 const verificationId = process.env.SD_VERIFY_RUN;
 if (verificationId && !/^[a-f0-9-]{36}$/.test(verificationId))
   throw new Error("Invalid verification ID");
-const image = verificationId ? `server-debugger-codex:verify-${verificationId}` : runner + "-case";
+const image = verificationId
+  ? `server-debugger-codex:verify-${verificationId}`
+  : `server-debugger-codex:case-${process.pid}`;
 
-const scratch = mkdtempSync(join(tmpdir(), "sd-codex-qemu-"));
+const directory = localDirectory();
+if (!verificationId) announceCodexCompatibility(directory, version);
+const scratch = mkdtempSync(join(directory, "sd-codex-qemu-"));
 const env = { PATH: "/usr/bin:/bin", HOME: scratch, DOCKER_BUILDKIT: "1" };
 function docker(...args) {
   const started = performance.now();
@@ -38,6 +39,23 @@ function docker(...args) {
 }
 let built = false;
 try {
+  const inspect = [
+    "--host=unix:///var/run/docker.sock",
+    "image",
+    "inspect",
+    "--format",
+    '{{.Os}}/{{.Architecture}} {{index .Config.Labels "server-debugger.runner-user"}} {{index .Config.Labels "server-debugger.codex-version"}}',
+    runner,
+  ];
+  let prepared;
+  try {
+    prepared = execFileSync("/usr/bin/docker", inspect, { env, encoding: "utf8" }).trim();
+  } catch {
+    // A missing tag and a tag pointing to a mismatched image require the same preparation.
+  }
+  if (prepared !== `linux/amd64 ${settings.user} ${version}`)
+    throw new Error(`QEMU image ${runner} is unavailable. Run make prepare-codex.`);
+
   const input = join(scratch, "input");
   execFileSync(
     process.execPath,
@@ -49,8 +67,8 @@ try {
       "tests/fixtures/codex/qemu.ts",
       "tests/fixtures/codex/provider.ts",
       "tests/fixtures/codex/restricted.ts",
-      "tests/environment/codex-qemu.sh",
-      "tests/environment/codex-qemu-init.sh",
+      "docker/codex/codex-qemu.sh",
+      "docker/codex/codex-qemu-init.sh",
     ],
     { env, stdio: "inherit" },
   );
@@ -60,9 +78,23 @@ try {
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, contents, { flag: "wx" });
   });
-  writeFileSync(join(input, "Dockerfile"), `FROM ${runner}\nCOPY . /workspace/\n`, { flag: "wx" });
-  docker("image", "inspect", "--format={{.Id}}", runner);
-  docker("build", "--network=none", "--builder", "default", "-t", image, input);
+  const recipe = join(scratch, "snapshot.Dockerfile");
+  writeFileSync(recipe, readWorkspaceInput("docker/codex/snapshot.Dockerfile"), { flag: "wx" });
+  docker(
+    "build",
+    "--network=none",
+    "--builder",
+    "default",
+    "--platform",
+    "linux/amd64",
+    "--build-arg",
+    `CODEX_QEMU_IMAGE=${runner}`,
+    "-f",
+    recipe,
+    "-t",
+    image,
+    input,
+  );
   built = true;
   docker(
     "run",
@@ -75,6 +107,8 @@ try {
     `--user=${uid}:${gid}`,
     "--env",
     `SD_QEMU_RUNNER_USER=${uid}:${gid}`,
+    "--env",
+    `CODEX_VERSION=${version}`,
     "--mount",
     `type=volume,source=${cache},target=/home/node/tmp`,
     "--tmpfs",
@@ -84,11 +118,11 @@ try {
     image,
     "sh",
     "-ec",
-    "pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/home/node/tmp && sh tests/environment/codex-qemu.sh",
+    "pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/home/node/tmp && sh docker/codex/codex-qemu.sh",
   );
 } finally {
   try {
-    if (built && verificationId) docker("image", "rm", image);
+    if (built) docker("image", "rm", image);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

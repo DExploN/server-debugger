@@ -4,6 +4,7 @@ import { isAbsolute, join } from "node:path";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createTransport } from "./transport.js";
 import type { Transport } from "./transport.js";
+import { CodexVersionError, readCodexVersion, selectCodexVersion } from "./version.js";
 
 export type AgentMode = "diagnostic" | "development";
 
@@ -24,6 +25,7 @@ export const diagnosticSettings = {
 export type CodexLaunch = Readonly<{
   mode: AgentMode;
   binary: string;
+  version: string;
   args: readonly ["app-server"];
   cwd: string;
   env: Readonly<Record<string, string>>;
@@ -51,6 +53,7 @@ export type ReserveCodexRuntime = (
 export type PreparedCodex = {
   cwd: string;
   codexHome: string;
+  version: string;
   local?: true;
   start(): { transport: Transport; close(): Promise<void> };
   close(): Promise<void>;
@@ -65,6 +68,8 @@ export class CodexPreparationCleanupError extends Error {
     super("Codex preparation cleanup failed");
   }
 }
+
+let warnedVersion: string | undefined;
 
 const reserveLocalRuntime: ReserveCodexRuntime = (launch, current = () => true) => {
   const { features, ...settings } = diagnosticSettings;
@@ -129,20 +134,43 @@ export function codexContext(options: {
       if (process.platform !== "linux" || !isAbsolute(directory) || !isAbsolute(executablePath))
         return;
       const root = await lstat(directory);
-      const executable = await lstat(executablePath);
       if (
         !root.isDirectory() ||
         (root.mode & 0o777) !== 0o700 ||
         root.uid !== process.getuid?.() ||
+        (await realpath(directory)) !== directory ||
+        !current()
+      )
+        return;
+      const version = await selectCodexVersion();
+      if (version !== process.env.SD_CODEX_VERIFIED_VERSION && version !== warnedVersion) {
+        console.warn(
+          `Codex ${version} compatibility is unconfirmed. Run pnpm verify full to confirm it.`,
+        );
+        warnedVersion = version;
+      }
+      if (!current()) return;
+      const executable = await lstat(executablePath).catch((error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT")
+          throw new CodexVersionError(
+            `Codex executable is missing. Install the selected release ${version}.`,
+          );
+        throw error;
+      });
+      if (
         !executable.isFile() ||
         (executable.uid !== 0 && (!local || executable.uid !== process.getuid?.())) ||
         !(executable.mode & 0o111) ||
         (executable.mode & 0o022) !== 0 ||
-        (await realpath(directory)) !== directory ||
         (await realpath(executablePath)) !== executablePath
       )
         return;
 
+      if (!current()) return;
+      if (local && (await readCodexVersion(executablePath).catch(() => undefined)) !== version)
+        throw new CodexVersionError(
+          `Cannot confirm the local Codex executable version. Install release ${version}.`,
+        );
       if (!current()) return;
       const sessionDirectory = await mkdtemp(join(directory, mode + "-"));
       let runtime: Awaited<ReturnType<ReserveCodexRuntime>>;
@@ -178,6 +206,7 @@ export function codexContext(options: {
         const launch: CodexLaunch = Object.freeze({
           mode,
           binary: executablePath,
+          version,
           cwd,
           sessionDirectory,
           profile,
@@ -200,6 +229,7 @@ export function codexContext(options: {
         return {
           cwd,
           codexHome,
+          version,
           ...(local && { local: true }),
           start() {
             if (cleanup || transport || !current())

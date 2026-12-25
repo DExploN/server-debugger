@@ -28,7 +28,7 @@ RUN test -x /usr/sbin/policy-rc.d \
     && install -m 0600 /dev/null /home/tester/root-only \
     && printf '%s\n' protected > /home/tester/root-only
 
-COPY tests/environment/sshd_config /etc/ssh/server-debugger-sshd_config
+COPY docker/ssh/sshd_config /etc/ssh/server-debugger-sshd_config
 
 ENV HOME=/home/tester
 USER tester:tester

@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync }
 import { mkdtemp, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
+import { integrationImages, localSettings } from "../../scripts/local-settings.mjs";
 
 const localEndpoint = "unix:///var/run/docker.sock";
 const unixEndpoint = /^unix:\/\/(?:\/[A-Za-z0-9._-]+)+$/u;
@@ -79,23 +80,28 @@ export async function checkEngine(engine, controller, images, signal) {
       if ((await controller.hasImage(tag, signal)) !== true)
         throw new Error("Image ID does not match");
     } catch (cause) {
-      throw failure("IMAGE", `Could not confirm prepared Docker image ${tag}.`, cause);
+      throw failure(
+        "IMAGE",
+        `Could not confirm prepared Docker image ${tag}. Run make prepare-integration.`,
+        cause,
+      );
     }
   }
 }
 
-function preparedImages(root) {
+function preparedImages(root, settings) {
   const digest = (content) => createHash("sha256").update(content).digest("hex");
   try {
     const state = JSON.parse(readInput(root, ".run/images.json", true));
-    const pins = readInput(root, "tests/environment/images.json");
+    const pins = readInput(root, "docker/images.json");
     const manifest = JSON.parse(pins);
     const { runner, server } = manifest;
-    const tags = [runner, server];
+    const tags = integrationImages(settings.tag);
     if (
+      state.user !== settings.user ||
       state.pinsSha256 !== digest(pins) ||
-      runner !== "server-debugger-integration:local" ||
-      server !== "server-debugger-ssh:local" ||
+      runner !== "server-debugger-integration" ||
+      server !== "server-debugger-ssh" ||
       !tags.every((tag) => {
         const id = state.images?.[tag];
         return typeof id === "string" && imageId.exec(id)?.[0] === id;
@@ -124,9 +130,11 @@ function operation([command, subcommand, ...rest]) {
 }
 
 export function createEngineController(root, count = () => {}) {
+  const settings = localSettings(root);
+  settings.requireRunnerUser();
   const { endpoint } = readEngine(root);
   if (endpoint !== localEndpoint) throw failure("ENGINE", "Unexpected local Docker socket.");
-  const images = preparedImages(root);
+  const images = preparedImages(root, settings);
   const cwd = resolve(root);
 
   function checkArgs(args) {

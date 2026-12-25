@@ -13,6 +13,7 @@ import { basename, extname, join, resolve, sep } from "node:path";
 const rootFiles = [
   ".oxfmtrc.json",
   ".oxlintrc.json",
+  "compose.yaml",
   "package.json",
   "playwright.config.ts",
   "pnpm-lock.yaml",
@@ -26,6 +27,22 @@ const rootFiles = [
   "tsconfig.tests.json",
   "vite.config.ts",
   "vitest.config.ts",
+];
+
+export const dockerInputs = [
+  "docker/codex/Dockerfile",
+  "docker/codex/codex-qemu-init.sh",
+  "docker/codex/codex-qemu.sh",
+  "docker/codex/snapshot.Dockerfile",
+  "docker/desktop/Dockerfile",
+  "docker/images.json",
+  "docker/integration/.dockerignore",
+  "docker/integration/Dockerfile",
+  "docker/plugin-qemu/Dockerfile",
+  "docker/plugin-qemu/plugin-qemu.sh",
+  "docker/runner/Dockerfile",
+  "docker/ssh/Dockerfile",
+  "docker/ssh/sshd_config",
 ];
 
 const extensions = new Set([
@@ -47,7 +64,6 @@ const extensions = new Set([
   ".yaml",
   ".yml",
 ]);
-const sourceExceptions = new Set([join("tests", "environment", ".dockerignore")]);
 const blockedName =
   /(?:^\.|^(?:node_modules|home|users|private|profile|profiles|dist|output|coverage)$|(?:^|[._-])(?:secrets?|credentials?|passwords?|tokens?|key(?:s|files)?)(?:[._-]|$)|^id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-]|$)|^authorized_keys$|\.(?:key|pem|pfx|p12|ppk|env|sock|kdbx)$)/i;
 // oxlint-disable-next-line no-control-regex -- Reject control characters and Compose interpolation in paths.
@@ -128,7 +144,7 @@ export function workspaceMounts(root = process.cwd(), onFile) {
     const name = basename(relativePath);
     if (
       unsafePath.test(name) ||
-      (!kind && blockedName.test(name) && !(stat.isFile() && sourceExceptions.has(relativePath))) ||
+      (!kind && blockedName.test(name)) ||
       (device !== undefined && stat.dev !== device) ||
       (kind === "directory" && !stat.isDirectory()) ||
       (kind === "file" && !stat.isFile()) ||

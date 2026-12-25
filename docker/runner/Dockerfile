@@ -32,6 +32,7 @@ RUN apt-get update \
 
 ARG RUNNER_UID=1000
 ARG RUNNER_GID=1000
+LABEL server-debugger.runner-user="${RUNNER_UID}:${RUNNER_GID}"
 
 ENV HOME=/home/node \
     SD_OUT=/home/node/out \

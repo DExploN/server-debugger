@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { localSettings } from "./local-settings.mjs";
 import { checkEngine, createEngineController, readEngine } from "../tests/environment/control.mjs";
 import { createRuntime, images } from "../tests/environment/runtime.mjs";
 import { sftpCases } from "../tests/environment/sftp.mjs";
@@ -170,6 +171,7 @@ export function createRun({
       report.stage = "complete";
     } catch (error) {
       report.error = signal?.aborted ? "INTERRUPTED" : safeCode(error, report.stage.toUpperCase());
+      if (!signal?.aborted && report.error === "IMAGE") console.error(error.message);
       if (
         report.stage === "test" &&
         ["exec", "tap"].includes(error?.testPhase) &&
@@ -262,6 +264,7 @@ async function runWithSignal(selection, signal, options) {
   try {
     signal.throwIfAborted();
     const root = process.cwd();
+    localSettings(root).requireRunnerUser();
     const engine = readEngine(root);
     const controller = createRuntime(
       root,
@@ -275,6 +278,7 @@ async function runWithSignal(selection, signal, options) {
       options,
     );
   } catch (error) {
+    if (!signal.aborted) console.error(error.message);
     return {
       ...reportFor(selection),
       timing: timing.report(),

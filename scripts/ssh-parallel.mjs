@@ -2,12 +2,13 @@ import { addAbortListener } from "node:events";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { run } from "./integration.mjs";
-import { createEngineController, readEngine } from "../tests/environment/control.mjs";
+import { integrationImages, localSettings } from "./local-settings.mjs";
+import { checkEngine, createEngineController, readEngine } from "../tests/environment/control.mjs";
 import { createTiming } from "../tests/environment/timing.mjs";
 import { readWorkspaceInput } from "../tests/environment/inputs.mjs";
 
 const contract = "tests/contracts/ssh-ready.test.mjs";
-const runnerImage = "server-debugger-integration:local";
+const [runnerImage] = integrationImages();
 const ssh = ["ssh", "-F", "/home/node/.ssh/config", "-T", "test-prod"];
 
 function gate() {
@@ -116,14 +117,11 @@ async function main() {
   const gid = process.getgid();
   if (uid === 0 || gid === 0) throw new Error("PRIVILEGED");
   const root = process.cwd();
+  localSettings(root).requireRunnerUser();
   const { endpoint, id } = readEngine(root);
   const timing = createTiming();
   const engine = createEngineController(root, timing.docker);
-  async function verifyEngine() {
-    if ((await engine.connect(endpoint)) !== id || !(await engine.hasImage(runnerImage))) {
-      throw new Error("ENGINE_OR_IMAGE");
-    }
-  }
+  const verifyEngine = () => checkEngine({ endpoint, id }, engine, [runnerImage]);
 
   await timing.measure("preflight", verifyEngine);
   const observations = await timing.measure("parallel", observeParallel);
@@ -170,6 +168,12 @@ try {
   await main();
 } catch (error) {
   process.stderr.write(error.stdout ?? "");
-  console.error(error.code ? `SSH parallel check failed [${error.code}].` : error.message);
+  console.error(
+    ["ENGINE", "IMAGE", "LOCK_MISMATCH"].includes(error.code)
+      ? error.message
+      : error.code
+        ? `SSH parallel check failed [${error.code}].`
+        : error.message,
+  );
   process.exitCode = 1;
 }

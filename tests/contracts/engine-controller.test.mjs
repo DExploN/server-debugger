@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { integrationImages } from "../../scripts/local-settings.mjs";
 
 await test(
   "Docker timeout and abort stop a CLI ignoring SIGTERM",
@@ -15,30 +16,30 @@ await test(
     const root = mkdtempSync(join(realpathSync(tmpdir()), "server-debugger-engine-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     mkdirSync(join(root, ".run"));
-    mkdirSync(join(root, "tests/environment"), { recursive: true });
-    const runner = "server-debugger-integration:local";
-    const server = "server-debugger-ssh:local";
+    mkdirSync(join(root, "docker"));
+    const [runner, server] = integrationImages();
     const digest = (text) => createHash("sha256").update(text).digest("hex");
-    const pins = JSON.stringify({ runner, server });
+    const pins = JSON.stringify({ runner: "server-debugger-integration", server: "server-debugger-ssh" });
     const lockfile = "lockfileVersion: '9.0'";
     const id = `sha256:${digest("image")}`;
     writeFileSync(join(root, "pnpm-lock.yaml"), lockfile);
-    writeFileSync(join(root, "tests/environment/images.json"), pins);
+    writeFileSync(join(root, "docker/images.json"), pins);
     writeFileSync(
       join(root, ".run/engine.json"),
       JSON.stringify({ endpoint: "unix:///var/run/docker.sock", id: "test-engine" }),
       { mode: 0o600 },
     );
-    writeFileSync(
-      join(root, ".run/images.json"),
-      JSON.stringify({
-        lockSha256: digest(lockfile),
-        pinsSha256: digest(pins),
-        resolverId: id,
-        images: { [runner]: id, [server]: id },
-      }),
-      { mode: 0o600 },
-    );
+    const state = {
+      lockSha256: digest(lockfile),
+      user: `${process.getuid()}:${process.getgid()}`,
+      pinsSha256: digest(pins),
+      resolverId: id,
+      images: { [runner]: id, [server]: id },
+    };
+    const saveState = (user) =>
+      writeFileSync(join(root, ".run/images.json"), JSON.stringify({ ...state, user }), {
+        mode: 0o600,
+      });
 
     const realExecFile = childProcess.execFile;
     const abort = new AbortController();
@@ -81,6 +82,10 @@ await test(
 
     const { createEngineController } = await import("../environment/control.mjs");
     const operations = [];
+    saveState(state.user === "1000:1000" ? "1001:1001" : "1000:1000");
+    assert.throws(() => createEngineController(root), /make prepare-integration/);
+    assert.equal(child, undefined);
+    saveState(state.user);
     const { docker } = createEngineController(root, (operation) => operations.push(operation));
     await assert.rejects(docker(["info"], { timeout: 1_000 }), { signal: "SIGKILL" });
     assert.equal(ready, true);

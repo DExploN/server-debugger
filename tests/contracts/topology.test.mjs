@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -151,6 +152,19 @@ await test("no host reachability", () => {
     () => validateTopology(externalVolume, one),
     "Expected rejection for external volume",
   );
+});
+
+await test("Compose ignores the host dotenv file", (t) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "server-debugger-compose-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const path of ["src", "scripts", "tests"]) mkdirSync(join(root, path));
+  copyFileSync("compose.yaml", join(root, "compose.yaml"));
+  writeFileSync(join(root, ".env"), "COMPOSE_PROJECT_NAME=unexpected\nSD_INTEGRATION_IMAGE=unexpected\n");
+  const selection = ["environment"];
+  const config = resolveCompose(selection, "sd-fixture", root);
+  assert.equal(config.name, "sd-fixture");
+  assert.doesNotThrow(() => validateTopology(config, selection, root));
+  assert.ok(!workspaceMounts(root).some(({ target }) => target.endsWith("/.env")));
 });
 
 await test("paths mounts the server-1 log volume at exactly two paths on server-1", () => {

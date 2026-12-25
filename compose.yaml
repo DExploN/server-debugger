@@ -1,6 +1,6 @@
 services:
   test-runner:
-    image: server-debugger-integration:local
+    image: ${SD_INTEGRATION_IMAGE:?Run the project integration controller}
     pull_policy: never
     init: true
     command: ["sleep", "infinity"]
@@ -17,7 +17,7 @@ services:
   server-1:
     profiles:
       - ssh
-    image: server-debugger-ssh:local
+    image: ${SD_SSH_IMAGE:?Run the project integration controller}
     pull_policy: never
     init: true
     command: ["sleep", "infinity"]
@@ -25,7 +25,7 @@ services:
       - front
 
   server-2:
-    image: server-debugger-ssh:local
+    image: ${SD_SSH_IMAGE:?Run the project integration controller}
     pull_policy: never
     init: true
     command: ["sleep", "infinity"]

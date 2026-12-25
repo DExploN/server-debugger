@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { integrationImages, localSettings } from "./local-settings.mjs";
 import { createEngineController, readEngine } from "../tests/environment/control.mjs";
 import { createTiming } from "../tests/environment/timing.mjs";
 import { openReader } from "../tests/environment/reader.mjs";
@@ -14,11 +15,11 @@ const endpoint = "unix:///var/run/docker.sock";
 const projectLabel = "com.docker.compose.project";
 const serviceLabel = "com.docker.compose.service";
 const projectPattern = /^sd-run-[a-z0-9-]+$/;
-const runnerImage = "server-debugger-integration:local";
+const [runnerImage] = integrationImages();
 const probe = "src/environment-probe.ts";
 const environmentTest = "tests/integration/environment.test.ts";
 const contract = "tests/contracts/lifecycle.test.mjs";
-const stateFiles = [".run/images.json", ".run/engine.json"];
+const stateFiles = ["docker/images.json", ".run/images.json", ".run/engine.json"];
 const root = process.cwd();
 let phase;
 const timing = createTiming();
@@ -79,6 +80,7 @@ function installBarrier(cwd, value, fail = false) {
 }
 
 async function lifecycle() {
+  localSettings(root).requireRunnerUser();
   const uid = process.getuid();
   const gid = process.getgid();
   if (uid === 0 || gid === 0) throw new Error("PRIVILEGED");
@@ -89,8 +91,7 @@ async function lifecycle() {
     throw new Error("ENGINE");
   }
   const docker = engine.docker.bind(engine);
-  const pins = JSON.parse(readWorkspaceInput("tests/environment/images.json"));
-  const imageTags = [pins.runner];
+  const imageTags = [runnerImage];
   const prepared = JSON.parse(readWorkspaceInput(".run/images.json")).images;
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "sd-lifecycle-"));
   const children = new Set();
@@ -481,8 +482,8 @@ async function lifecycle() {
 
 try {
   await lifecycle();
-} catch {
-  console.error(`Lifecycle failed [${phase}].`);
+} catch (error) {
+  console.error(`Lifecycle failed [${phase}]. ${error.message}`);
   process.exitCode = 1;
 } finally {
   mark("END");

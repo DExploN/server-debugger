@@ -2,8 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCodexVersion } from "../src/host/codex/version.ts";
 
-const expectedVersion = "codex-cli 0.179.0";
+const versionSetting = process.env.CODEX_VERSION ?? "";
+if (!isCodexVersion(versionSetting))
+  throw new Error("Run make check CHECK_IMAGE=probe for the selected Codex release.");
+const expectedVersion = `codex-cli ${versionSetting}`;
 const output = process.env.SD_OUT;
 if (!output) throw new Error("Run check:codex in the isolated Codex probe runner.");
 
@@ -17,7 +21,8 @@ try {
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, CODEX_HOME: codexHome },
   };
 
-  const version = execFileSync("codex", ["--version"], {
+  const binary = "/usr/lib/server-debugger/codex";
+  const version = execFileSync(binary, ["--version"], {
     ...options,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
@@ -26,7 +31,7 @@ try {
     throw new Error(`Expected ${expectedVersion}, got ${version}. Revalidate the Codex contract.`);
   }
 
-  execFileSync("codex", ["app-server", "generate-ts", "--experimental", "--out", "bindings"], {
+  execFileSync(binary, ["app-server", "generate-ts", "--experimental", "--out", "bindings"], {
     ...options,
     stdio: "inherit",
   });

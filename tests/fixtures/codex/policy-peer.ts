@@ -71,9 +71,10 @@ export function policyPeer(
   };
   let spawns = 0;
   let closed = 0;
+  const version = "0.179.0";
   const defaults: Record<string, unknown> = {
     initialize: {
-      userAgent: "server_debugger/0.179.0 fixture",
+      userAgent: `server_debugger/${version} fixture`,
       codexHome: "/fixture/profile",
       platformFamily: "unix",
       platformOs: "linux",
@@ -99,6 +100,7 @@ export function policyPeer(
       return {
         cwd,
         codexHome: "/fixture/profile",
+        version,
         start() {
           spawns++;
           return {

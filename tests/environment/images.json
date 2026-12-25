@@ -1,7 +1,0 @@
-{
-  "node": "24.24.0",
-  "pnpm": "10.24.0",
-  "openssh": "1:9.2p1-2+deb12u10",
-  "runner": "server-debugger-integration:local",
-  "server": "server-debugger-ssh:local"
-}

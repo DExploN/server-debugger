@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { integrationImages } from "../../scripts/local-settings.mjs";
 import { integrationCases } from "../fixtures/verify-integration.mjs";
 import { runExecCases, runPluginStopCases } from "./break-ssh.mjs";
 import { cleanupRun } from "./cleanup.mjs";
@@ -23,7 +24,7 @@ import { prepareSsh, reachable } from "./ssh.mjs";
 import { runSftpCases, sftpMarker } from "./sftp.mjs";
 import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
-export const images = ["server-debugger-integration:local", "server-debugger-ssh:local"];
+export const images = integrationImages();
 const runner = "test-runner";
 const markerPath = "/output/environment.ok";
 const timeout = 30_000;
@@ -376,10 +377,10 @@ export function createRuntime(root, engine, controller, signal) {
       expect(uid > 0 && gid > 0, "PRIVILEGED");
       const prepared = JSON.parse(readWorkspaceInput(".run/images.json"));
       const [resolver] = await inspect("image", [topologyImage]).catch(() => []);
-      expect(
-        /^sha256:[a-f0-9]{64}$/.test(resolver?.Id ?? "") && resolver.Id === prepared.resolverId,
-        "IMAGE",
-      );
+      if (!/^sha256:[a-f0-9]{64}$/.test(resolver?.Id ?? "") || resolver.Id !== prepared.resolverId)
+        throw Object.assign(new Error("Resolver image changed. Run make prepare-integration."), {
+          code: "IMAGE",
+        });
       scope.images = prepared.images;
       const workspace = join(scope.directory, "workspace");
       workspaceMounts(root, (path, content) => {

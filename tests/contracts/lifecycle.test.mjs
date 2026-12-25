@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const requireReports = process.env.SD_LIFECYCLE_REPORTS === "stdin";
+const runner = `server-debugger-integration:${process.getuid()}-${process.getgid()}`;
 
 function syntheticReports() {
   const lockSha256 = "a".repeat(64);
   const images = {
-    "server-debugger-integration:local": `sha256:${"a".repeat(64)}`,
+    [runner]: `sha256:${"a".repeat(64)}`,
   };
   function run(value, stage = "complete", error = null) {
     const runId = `sd-run-${value}`;
@@ -77,8 +78,8 @@ function checkSourceEdits({ before, after, stale }) {
     assert.equal(run.marker, "ok");
     assert.equal(run.source, text);
     assert.match(run.lockSha256, /^[a-f0-9]{64}$/);
-    assert.match(run.images["server-debugger-integration:local"], /^sha256:[a-f0-9]{64}$/);
-    assert.deepEqual(Object.keys(run.images), ["server-debugger-integration:local"]);
+    assert.match(run.images[runner], /^sha256:[a-f0-9]{64}$/);
+    assert.deepEqual(Object.keys(run.images), [runner]);
   }
 
   assert.equal(after.lockSha256, before.lockSha256);

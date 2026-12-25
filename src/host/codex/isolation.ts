@@ -16,6 +16,7 @@ import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, AgentMode, PreparedCodex } from "./process.js";
 import { decodeResult } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
+import { CodexVersionError } from "./version.js";
 
 export type { AgentContext, AgentMode } from "./process.js";
 
@@ -40,8 +41,9 @@ export class CodexError extends Error {
   constructor(
     readonly code: ErrorCode,
     readonly cleanupFailed = false,
+    message = messages[code],
   ) {
-    super(messages[code]);
+    super(message);
   }
 }
 
@@ -224,10 +226,14 @@ export async function openAgent(
   try {
     prepared = await context.prepare(mode, openingCurrent);
   } catch (error) {
+    if (error instanceof CodexVersionError) {
+      console.error(error.message);
+      throw new CodexError("ISOLATION_UNVERIFIED", false, error.message);
+    }
     throw new CodexError("ISOLATION_UNVERIFIED", error instanceof CodexPreparationCleanupError);
   }
   if (!prepared) throw new CodexError("ISOLATION_UNVERIFIED");
-  const { cwd, codexHome, local } = prepared;
+  const { cwd, codexHome, local, version } = prepared;
   let connection: ReturnType<PreparedCodex["start"]>;
   try {
     if (!openingCurrent()) throw new CodexError("DENIED");
@@ -333,7 +339,7 @@ export async function openAgent(
     same(hello.platformFamily, "unix");
     if (
       typeof hello.userAgent !== "string" ||
-      !hello.userAgent.startsWith("server_debugger/0.179.0 ")
+      !hello.userAgent.startsWith(`server_debugger/${version} `)
     ) {
       throw new CodexError("POLICY_UNVERIFIED");
     }
