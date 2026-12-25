@@ -1,4 +1,4 @@
-export type FileOp = "read" | "write" | "create";
+export type FileOp = "read" | "write" | "create" | "list";
 export type ResourceAccess = "deny" | "unknown" | "allow";
 
 type ResourceNamespace = {
@@ -28,7 +28,7 @@ export interface ResourceProof {
     readonly parent?: ResourceIdentity;
     readonly object?:
       | (ResourceIdentity & {
-          readonly kind: "file" | "other";
+          readonly kind: "file" | "directory" | "other";
           readonly links?: number;
         })
       | null;
@@ -63,7 +63,7 @@ export function resourceAccess(proof: ResourceProof, op: FileOp): ResourceAccess
     !absolutePath(path) ||
     !absolutePath(root) ||
     exclusions.some((entry) => !absolutePath(entry)) ||
-    path === root ||
+    (path === root && op !== "list") ||
     !within(path, root) ||
     exclusions.some((entry) => within(path, entry))
   )
@@ -77,8 +77,8 @@ export function resourceAccess(proof: ResourceProof, op: FileOp): ResourceAccess
     (actualNamespace &&
       (actualNamespace.kind !== namespace.kind || actualNamespace.id !== namespace.id)) ||
     (parent && parent.path !== parentPath) ||
-    (object && (object.path !== path || object.kind !== "file")) ||
-    (object?.links !== undefined && object.links !== 1) ||
+    (object && (object.path !== path || object.kind !== (op === "list" ? "directory" : "file"))) ||
+    (op !== "list" && object?.links !== undefined && object.links !== 1) ||
     evidence.symlinks === "present" ||
     evidence.mount === "crossed" ||
     (op === "create" ? !!object : object === null)
@@ -91,7 +91,7 @@ export function resourceAccess(proof: ResourceProof, op: FileOp): ResourceAccess
     actualTarget === undefined ||
     !actualNamespace ||
     !parent?.id ||
-    (op === "create" ? object !== null : !object?.id || object.links !== 1) ||
+    (op === "create" ? object !== null : !object?.id || (op !== "list" && object.links !== 1)) ||
     evidence.symlinks !== "none" ||
     evidence.mount !== "same" ||
     (evidence.basis !== "held" && evidence.basis !== "immutable")

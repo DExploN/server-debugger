@@ -18,7 +18,7 @@ type StopReason = "TIMEOUT" | "CANCELLED" | "STATUS_LOST";
 export type SshResult =
   | { status: "exited"; code: number; stdout: string; stderr: string; truncated: boolean }
   | { status: "refused"; code: "HOST_KEY" | "AUTH" }
-  | { status: "notStarted"; code: "SPAWN" | "PERMISSION" }
+  | { status: "notStarted"; code: "SPAWN" | "PERMISSION" | "CANCELLED" }
   | { status: "unknown"; reason: StopReason };
 
 const timeoutMs = 30_000;
@@ -119,6 +119,7 @@ export function openSsh(
   spawn: Spawn = spawnProcess,
   cancellation?: Scope["signal"],
   stdin?: string,
+  outputLimit = maxOutput,
 ): Promise<SshResult> {
   if (
     cancellation?.revoked ||
@@ -161,7 +162,7 @@ export function openSsh(
     const log = Buffer.alloc(maxDiagnostics + 1);
     let logBytes = 0;
     let outputBytes = 0;
-    let remainingTextBytes = maxOutput;
+    let remainingTextBytes = outputLimit;
     let sawStdout = false;
     let exited = false;
     let interrupted: StopReason | undefined;
@@ -193,7 +194,7 @@ export function openSsh(
       return {
         collect: (chunk: Buffer) => {
           if (interrupted) return;
-          const retained = Math.min(chunk.length, maxOutput - outputBytes);
+          const retained = Math.min(chunk.length, outputLimit - outputBytes);
           outputBytes += retained;
           if (retained > 0) text += decoder.write(chunk.subarray(0, retained));
           truncated ||= retained < chunk.length;

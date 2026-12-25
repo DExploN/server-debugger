@@ -15,6 +15,9 @@ const sshPath = "/usr/bin/ssh";
 const live = process.env.SD_SSH_READY === "paths";
 const log = "/var/log/nginx/access.log";
 const protectedLog = "/var/log/nginx/root-only.log";
+const pageFile = "/home/tester/work/pages/line ; sample";
+const binaryFile = "/home/tester/work/pages/binary";
+const pageResources = [pageFile, binaryFile];
 const blocked = [
   "/var/log/nginx/final-link.log",
   "/var/log/nginx/via-link/access.log",
@@ -27,7 +30,7 @@ const prod = "GET /index 200 ok\nGET /api/orders 502 timeout\nGET /api/cart 502 
 const stage = "GET /health 200 stage\n";
 const marker = "t15-protected-marker";
 
-await test("same name is not the same file", { skip: !live, timeout: 45_000 }, async (t) => {
+await test("same name is not the same file", { skip: !live, timeout: 58_000 }, async (t) => {
   assert.equal(process.env.HOME, "/home/node");
   assert.equal(process.env.SD_OUT, "/output");
   const trustedRoot = process.env.SD_PATHS_ROOT;
@@ -130,7 +133,9 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
       resource.access === "read" &&
       (resource.path === log ||
         (resource.targetId === "test-prod" &&
-          (resource.path === protectedLog || blocked.includes(resource.path))))
+          (resource.path === protectedLog ||
+            blocked.includes(resource.path) ||
+            pageResources.includes(resource.path))))
         ? "allow"
         : "deny",
     isTemplateAllowed: (key) => grants.has(key),
@@ -161,12 +166,21 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     catalog,
     facts,
     trustedRoot: (id) => (id === targets[0].id ? trustedRoot : undefined),
+    readBoundary(id, path) {
+      if (!pageResources.includes(path)) return;
+      return {
+        targetId: id,
+        namespace: { kind: "host", id },
+        root: "/home/tester/work",
+        exclusions: [],
+      };
+    },
     classifyOutput({ action }, stream) {
       const [resource] = action.resources;
       return stream === "stdout" &&
         resource?.kind === "file" &&
         resource.access === "read" &&
-        resource.path === log &&
+        (resource.path === log || pageResources.includes(resource.path)) &&
         targets.some(({ id }) => id === resource.targetId)
         ? ["public"]
         : ["private"];
@@ -276,7 +290,9 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     };
     const path = `${boundary.root}/current/rotation.log`;
     const { signal } = scope;
-    async function runFixture(operation: "prepare-rotation" | "rotate") {
+    async function runFixture(
+      operation: "prepare-rotation" | "rotate" | "prepare-pages" | "change-pages",
+    ) {
       const result = await openSsh(
         target,
         `/bin/sh -s -- ${operation}`,
@@ -313,6 +329,63 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
       stderr: "",
       truncated: false,
     });
+    await runFixture("prepare-pages");
+    async function requestPage(selected: NonNullable<typeof tool>, args: Record<string, unknown>) {
+      const requestScope = session.actionScope(session.contextScope(chat), ["test-prod"]);
+      assert.ok(requestScope);
+      return invoke(
+        requestScope,
+        {
+          key: {
+            profileId: "paths",
+            sessionId: scope.sessionId,
+            chatId: chat,
+            dialogId: "paths",
+            turnId: "pages",
+            callId: `page-${++pageCall}`,
+          },
+          toolId: selected.id,
+          revision: selected.revision,
+          args: { target: "test-prod", ...args },
+        },
+        { diagnostic: true },
+      );
+    }
+    let pageCall = 0;
+    const range = { path: pageFile, start_line: 2, end_line: 2 };
+    const firstPage = await requestPage(tool, range);
+    assert.ok(
+      firstPage.status === "ok" && firstPage.page?.continuation,
+      `first page: ${firstPage.status}`,
+    );
+    assert.equal(firstPage.page.format, "utf8");
+    assert.equal(firstPage.output?.stdout?.value, "x".repeat(131071));
+    const continuation = firstPage.page.continuation;
+    const secondPage = await requestPage(tool, { ...range, continuation });
+    assert.ok(secondPage.status === "ok" && secondPage.page?.end);
+    assert.equal(secondPage.output?.stdout?.value, "λ\n");
+    assert.deepEqual(await requestPage(tool, { ...range, end_line: 3, continuation }), {
+      status: "denied",
+      code: "SOURCE_CHANGED",
+    });
+    assert.deepEqual(await requestPage(tool, { ...range, end_line: 1 }), {
+      status: "denied",
+      code: "INVALID",
+    });
+    const binary = await requestPage(tool, { path: binaryFile });
+    assert.ok(binary.status === "ok" && binary.page?.format === "base64" && binary.page.end);
+    assert.deepEqual(
+      Buffer.from(binary.output?.stdout?.value ?? "", "base64"),
+      Buffer.from("\0ÿ".repeat(65536), "latin1"),
+    );
+
+    await runFixture("change-pages");
+    for (const reply of [
+      await requestPage(tool, { ...range, continuation }),
+    ]) {
+      assert.equal(reply.status, "error");
+      assert.ok("reason" in reply && reply.reason === "SOURCE_CHANGED");
+    }
   } finally {
     await target.release();
   }

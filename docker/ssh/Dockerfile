@@ -5,7 +5,7 @@ ARG RUNNER_GID
 
 RUN test -x /usr/sbin/policy-rc.d \
     && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server=1:9.2p1-2+deb12u10 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server=1:9.2p1-2+deb12u10 perl \
     && rm -f /etc/ssh/ssh_host_* \
     && rm -rf /var/lib/apt/lists/* \
     && test "$RUNNER_UID" -gt 0 && test "$RUNNER_GID" -gt 0 \

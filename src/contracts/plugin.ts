@@ -206,10 +206,10 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
   ) {
     invalid("templates.executable");
   }
-  const cat = toolId === "cat" && executable === "/usr/bin/cat";
+  const pathTool = (toolId === "cat" || toolId === "ls") && executable === `/usr/bin/${toolId}`;
   const args = list<SshTemplate["args"][number]>(raw.args, 64, "templates.args", (arg) => {
     if (
-      cat &&
+      pathTool &&
       hasFields(arg, "type", "parameter") &&
       arg.type === "path" &&
       arg.parameter === "path"
@@ -221,8 +221,8 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
     return arg;
   });
   if (
-    toolId === "cat" &&
-    (!cat ||
+    (toolId === "cat" || toolId === "ls") &&
+    (!pathTool ||
       target !== "target" ||
       args.length !== 2 ||
       args[0] !== "--" ||
@@ -325,7 +325,16 @@ export function parseManifest(raw: unknown): ToolSpec {
     };
     if (templates.length || streams.length || result.type !== "text") invalid("program");
     if (
-      ["hostname", "ssh-command", "cat", "grep", "tail", "nginx-compare", "nginx-logs"].includes(id)
+      [
+        "hostname",
+        "ssh-command",
+        "cat",
+        "ls",
+        "grep",
+        "tail",
+        "nginx-compare",
+        "nginx-logs",
+      ].includes(id)
     )
       invalid("id");
   } else if (id === "nginx-compare") {
@@ -359,18 +368,24 @@ export function parseManifest(raw: unknown): ToolSpec {
     ) {
       invalid("input");
     }
-  } else if (id === "cat") {
+  } else if (id === "cat" || id === "ls") {
     if (templates.length !== 1) invalid("templates");
     if (result.type !== "text") invalid("result");
     const { target, path } = input;
     if (
-      !hasFields(input, "target", "path") ||
       target?.type !== "string" ||
       !target.required ||
       target.minLength < 1 ||
       path?.type !== "string" ||
       !path.required ||
-      path.minLength < 1
+      path.minLength < 1 ||
+      Object.entries(input).some(([key, field]) => {
+        if (key === "target" || key === "path") return false;
+        if (field.required) return true;
+        if (key === "continuation" || (id === "ls" && key === "mask"))
+          return field.type !== "string";
+        return id !== "cat" || !["start_line", "end_line"].includes(key) || field.type !== "number";
+      })
     ) {
       invalid("input");
     }

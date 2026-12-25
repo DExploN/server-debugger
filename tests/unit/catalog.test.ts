@@ -465,11 +465,19 @@ test("legacy SQL manifests and agent calls cannot enter the execution catalog", 
 });
 
 test("cat maps model input to a pinned SSH read", async ({ profile }) => {
+  await checkFilePlan(profile, catManifest, { start_line: 2, end_line: 5 });
+});
+
+async function checkFilePlan(
+  profile: string,
+  manifest: typeof catManifest,
+  parameters: Record<string, string | number>,
+) {
   const { a, session, catalog } = await openCatalogFixture(profile);
   try {
-    expect(catalog.register(catManifest)).toMatchObject({ code: "OK" });
-    const tool = catalog.describe(a, "cat");
-    if (!tool) throw new Error("Missing cat tool");
+    expect(catalog.register(manifest)).toMatchObject({ code: "OK" });
+    const tool = catalog.describe(a, manifest.id);
+    if (!tool) throw new Error("Missing file tool");
     const prepare = createToolPreparation(catalog, {
       resolveTarget: (alias) => (alias === prod.alias ? prod : undefined),
       facts: () => ({
@@ -488,19 +496,22 @@ test("cat maps model input to a pinned SSH read", async ({ profile }) => {
         command: {
           kind: "template",
           template: {
-            executable: "/usr/bin/cat",
+            executable: `/usr/bin/${manifest.id}`,
             args: ["--", { type: "path", parameter: "path" }],
           },
-          parameters: { path },
+          parameters: { path, ...parameters },
         },
       });
       return { status: "ok" };
     });
     const path = "/var/log/nginx/log 'test'.txt";
     expect(
-      await execute(a, call(a, "cat", tool.revision, "read", { target: prod.alias, path })),
+      await execute(
+        a,
+        call(a, manifest.id, tool.revision, "read", { target: prod.alias, path, ...parameters }),
+      ),
     ).toEqual({ status: "ok" });
   } finally {
     await session.close();
   }
-});
+}

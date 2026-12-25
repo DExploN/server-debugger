@@ -20,7 +20,14 @@ export function pipelineInput(tool: ToolSpec, id: Stage["toolId"]) {
     template.executable !== shape.executable ||
     JSON.stringify(template.args) !== JSON.stringify(shape.args) ||
     tool.result.type !== "text" ||
-    Object.keys(tool.input).length !== 2 ||
+    Object.entries(tool.input).some(
+      ([key, field]) =>
+        key !== "target" &&
+        key !== name &&
+        (id !== "cat" ||
+          field.required ||
+          !["start_line", "end_line", "continuation"].includes(key)),
+    ) ||
     target?.type !== "string" ||
     !target.required ||
     !argument?.required ||

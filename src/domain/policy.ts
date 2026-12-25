@@ -1,6 +1,12 @@
 import { parsePipeline, pipelineTemplate } from "./pipeline";
 import type { Grants } from "./access";
-import { isCatTemplate, isHostnameTemplate, templateKey } from "./action";
+import {
+  isCatTemplate,
+  isHostnameTemplate,
+  isListTemplate,
+  readPageParameters,
+  templateKey,
+} from "./action";
 import { containerOperation, containerRestartId, nginxLogsId } from "./container";
 import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
 
@@ -172,18 +178,22 @@ function assessSsh(
     );
   }
 
-  if (template.utilityId === "cat" || template.executable === "/usr/bin/cat") {
+  if (
+    ["cat", "ls"].includes(template.utilityId) ||
+    ["/usr/bin/cat", "/usr/bin/ls"].includes(template.executable)
+  ) {
     const [resource] = action.resources;
+    const directory = template.utilityId === "ls";
     if (
-      template.utilityId !== "cat" ||
-      !isCatTemplate(template) ||
+      !(directory
+        ? isListTemplate(template)
+        : template.utilityId === "cat" && isCatTemplate(template)) ||
       template.effect !== "read" ||
       effect !== "read" ||
       action.containerId !== undefined ||
       redirect !== undefined ||
       action.targetIds.length !== 1 ||
-      Reflect.ownKeys(parameters).length !== 1 ||
-      !Object.hasOwn(parameters, "path") ||
+      !readPageParameters(parameters, directory) ||
       action.resources.length !== 1 ||
       resource?.kind !== "file" ||
       resource.access !== "read" ||

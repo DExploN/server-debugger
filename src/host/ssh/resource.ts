@@ -7,13 +7,14 @@ import {
 } from "../../domain/resource";
 import { openSsh, prepareSshDiagnostics, type SshResult } from "./client";
 import type { PinnedTarget } from "./target";
+import { pageScript, resourcePageBytes } from "./page-script";
 
 type ResourceOptions = {
   readonly spawn?: Parameters<typeof openSsh>[3];
   readonly signal?: Parameters<typeof openSsh>[4];
 };
 
-type ReadOptions = ResourceOptions & {
+export type ReadOptions = ResourceOptions & {
   readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
 };
 
@@ -33,6 +34,8 @@ const checked = new WeakMap<
     trustedRoot: string;
   }
 >();
+
+const directorySwitch = "$ARGV[5] && $ARGV[5] eq 'directory'";
 
 const walk = String.raw`
 use strict;
@@ -67,7 +70,7 @@ exit 1 unless $mode eq 'protected' || $mode eq 'explicit';
 exit 1 if length($trusted_root) &&
     ($mode ne 'protected' || $root ne '${root}' || $trusted_root !~ /\A${identityPart}\z/);
 my $prefix = $root eq '/' ? '/' : "$root/";
-exit ${denied} unless index($path, $prefix) == 0;
+exit ${denied} unless index($path, $prefix) == 0 || ((${directorySwitch}) && $path eq $root);
 my @components = split('/', substr($path, 1), -1);
 exit ${denied} if grep { !length || $_ eq '.' || $_ eq '..' } @components;
 my $leaf = pop @components;
@@ -117,7 +120,17 @@ sub walk_path {
     my $object = inspect(fd_path($dirs->[-1]) . '/' . $leaf, 0);
     my @s = stat($object);
     exit 1 unless @s;
-    exit ${denied} unless S_ISREG($s[2]) && $s[3] == 1 && mount_id($object) eq $mount && $s[0] eq $dev;
+    my $object_mount = mount_id($object);
+    if (${directorySwitch}) {
+        my $object_id = dir_identity($object, $object_mount);
+        if (length($trusted_root) && $path eq $root) {
+            exit ${denied} unless $object_id eq $trusted_root;
+            ($mount, $dev) = ($object_mount, $s[0]);
+        }
+    } else {
+        exit ${denied} unless S_ISREG($s[2]) && $s[3] == 1;
+    }
+    exit ${denied} unless $object_mount eq $mount && $s[0] eq $dev;
     my $id = join(' ', "$boot:$ns", join(',', @$dir_ids), join(':', $mount, @s[0, 1]));
     return ($id, $object, $mount, $s[0], $s[1], $dirs);
 }
@@ -235,9 +248,10 @@ function parseIdentity(output: string, path: string, trustedRoot: string) {
   if (directories.length !== path.split("/").length - 1) return undefined;
 
   const rootIndex = root.split("/").length - 1;
-  if (trustedRoot && directories[rootIndex] !== trustedRoot) return undefined;
+  const chainIds = [...directories, object!];
+  if (trustedRoot && chainIds[rootIndex] !== trustedRoot) return undefined;
   let [mount, dev] = directories[0]!.split(":");
-  for (const [index, entry] of directories.entries()) {
+  for (const [index, entry] of chainIds.entries()) {
     const [nextMount, nextDev] = entry.split(":");
     if (trustedRoot && index === rootIndex && nextMount !== mount) {
       mount = nextMount;
@@ -245,8 +259,6 @@ function parseIdentity(output: string, path: string, trustedRoot: string) {
     }
     if (nextMount !== mount || nextDev !== dev) return undefined;
   }
-  const [objectMount, objectDev] = object!.split(":");
-  if (objectMount !== mount || objectDev !== dev) return undefined;
   return { namespace: namespace!, parent: directories.at(-1)!, object: object! };
 }
 
@@ -274,6 +286,9 @@ export async function resolveResource(
         exclusions: [],
       };
   const candidate = { boundary, path, op };
+  if (op === "list" && boundary.exclusions.some((entry) => entry.startsWith(`${path}/`))) {
+    return { ...candidate, boundary: { ...boundary, exclusions: [path] } };
+  }
   if (
     explicit &&
     (boundary.targetId !== target.id ||
@@ -281,7 +296,11 @@ export async function resolveResource(
       boundary.namespace.id !== target.id)
   )
     return { ...candidate, boundary: { ...boundary, exclusions: [path] } };
-  if (resourceAccess(candidate, op) === "deny" || op !== "read" || signal?.revoked)
+  if (
+    resourceAccess(candidate, op) === "deny" ||
+    (op !== "read" && op !== "list") ||
+    signal?.revoked
+  )
     return candidate;
   if (trustedRoot !== undefined && (explicit || !trustedRootPattern.test(trustedRoot)))
     return candidate;
@@ -295,7 +314,14 @@ export async function resolveResource(
   const mode = explicit ? "explicit" : "protected";
   const result = await openSsh(
     target,
-    command(probe, path, boundary.root, mode, trustedRoot ?? ""),
+    command(
+      probe,
+      path,
+      boundary.root,
+      mode,
+      trustedRoot ?? "",
+      ...(op === "list" ? ["", "directory"] : []),
+    ),
     diagnostics,
     spawn,
     signal,
@@ -318,7 +344,10 @@ export async function resolveResource(
       targetId: target.id,
       namespace,
       parent: { path: path.slice(0, path.lastIndexOf("/")) || "/", id: parsed.parent },
-      object: { path, id: parsed.object, kind: "file", links: 1 },
+      object:
+        op === "list"
+          ? { path, id: parsed.object, kind: "directory" }
+          : { path, id: parsed.object, kind: "file", links: 1 },
       symlinks: "none",
       mount: "same",
       basis: "held",
@@ -376,6 +405,57 @@ export async function startResourceRead(
     );
     if (result.status !== "exited") return result;
     return { ...result, stdout: result.code === 0 ? result.stdout : "", stderr: "" };
+  } finally {
+    await diagnostics?.close();
+  }
+}
+
+export async function startResourcePage(
+  target: PinnedTarget,
+  proof: ResourceProof,
+  args: {
+    directory: boolean;
+    stamp: string;
+    offset: number;
+    line: number;
+    last: number;
+    mask: string;
+  },
+  { diagnostics, spawn, signal }: ReadOptions = {},
+): Promise<SshResult> {
+  try {
+    const prepared = checked.get(proof);
+    if (prepared?.target !== target || !permits(proof, args.directory ? "list" : "read")) {
+      return { status: "notStarted", code: "PERMISSION" };
+    }
+    checked.delete(proof);
+    if (signal?.revoked) return { status: "notStarted", code: "CANCELLED" };
+    diagnostics ??= await prepareSshDiagnostics();
+    if (signal?.revoked) return { status: "notStarted", code: "CANCELLED" };
+    const channel = diagnostics;
+    diagnostics = undefined;
+    return await openSsh(
+      target,
+      command(
+        walk + pageScript,
+        prepared.path,
+        prepared.root,
+        prepared.mode,
+        prepared.trustedRoot,
+        prepared.identity,
+        args.directory ? "directory" : "file",
+        args.stamp,
+        String(args.offset),
+        String(args.line),
+        String(args.last),
+        args.mask,
+      ),
+      channel,
+      spawn,
+      signal,
+      undefined,
+      Math.ceil(resourcePageBytes / 3) * 4 + 256,
+    );
   } finally {
     await diagnostics?.close();
   }

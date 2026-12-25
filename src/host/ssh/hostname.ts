@@ -1,13 +1,18 @@
 import { samePlan, snapshotPlan } from "../../application/approval";
 import type { Outcome } from "../../application/audit-types";
 import { createContainers, type ContainerEngine } from "../../application/containers";
-import { catId } from "../../application/plugins/catalog";
+import { catId, lsId } from "../../application/plugins/catalog";
 import { createToolPreparation } from "../../application/plugins/invoke";
 import type { ExecutionPorts } from "../../application/ports";
 import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
 import { containerRestartId, nginxLogsId } from "../../domain/container";
-import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
+import {
+  isCatTemplate,
+  isHostnameTemplate,
+  isListTemplate,
+  readPageParameters,
+} from "../../domain/action";
 import type { Plan } from "../../domain/action";
 import { evaluate } from "../../domain/policy";
 import { pipelinePath } from "../../domain/pipeline";
@@ -21,9 +26,11 @@ import {
   quoteWord,
   resolveResource,
   resourceFingerprint,
+  startResourcePage,
   startResourceRead,
 } from "./resource";
 import { createTargetResolver } from "./target";
+import { createResourcePages } from "./pages";
 
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
   readonly session: Pick<Session, "current" | "snapshot" | "own" | "containerDecisions">;
@@ -83,6 +90,7 @@ function createSshAdapter(
   const targets = ports.profile && parseTargets(ports.profile.targets);
   const resolve = createTargetResolver(ports);
   const running = new WeakMap<Scope, Set<Promise<Outcome>>>();
+  const pages = createResourcePages();
   const prepare = createToolPreparation(ports.catalog, {
     resolveTarget(alias) {
       if (targets) return targets.find((target) => target.alias === alias);
@@ -115,6 +123,8 @@ function createSshAdapter(
       )
         return prepared;
       let path: string | undefined;
+      let page: ReturnType<typeof pages.open> | undefined;
+      let directory = false;
       if (command.kind === "pipeline") {
         if (!allowText) throw new Error("Unsupported SSH action");
         if (!id || evaluate(prepared.plan, prepared.facts) === "deny") return prepared;
@@ -167,12 +177,20 @@ function createSshAdapter(
         }
       } else if (
         allowText &&
-        command.template.utilityId === catId &&
-        isCatTemplate(command.template)
+        ((command.template.utilityId === catId && isCatTemplate(command.template)) ||
+          (command.template.utilityId === lsId && isListTemplate(command.template)))
       ) {
-        const file = command.parameters.path;
-        if (typeof file !== "string") throw new Error("Invalid cat path");
-        path = file;
+        directory = command.template.utilityId === lsId;
+        const selection = readPageParameters(command.parameters, directory);
+        if (!selection) throw new Error("Invalid file selection");
+        path = selection.path;
+        if (request.diagnostic) {
+          const revision = ports.catalog.describe(scope, command.template.utilityId)?.revision;
+          if (!revision) throw new Error("Unavailable file utility");
+          page = pages.open(scope, selection, revision, directory);
+        } else if (directory || Object.keys(command.parameters).length > 1) {
+          throw new Error("File pages require a diagnostic recipient");
+        }
       } else if (!isHostnameTemplate(command.template)) {
         throw new Error("Unsupported SSH action");
       }
@@ -239,15 +257,17 @@ function createSshAdapter(
         if (resource) {
           if (!permitted(ports.facts(scope))) throw new Error("SSH file read is not granted");
           const trustedRoot = boundary ? undefined : ports.trustedRoot?.(id);
-          proof = await resolveResource(target, resource.path, "read", {
+          const operation = directory ? "list" : "read";
+          proof = await resolveResource(target, resource.path, operation, {
             ...(ports.spawn && { spawn: ports.spawn }),
             signal: scope.signal,
             ...(boundary && { boundary }),
             ...(trustedRoot !== undefined && { trustedRoot }),
           });
           const identity = resourceFingerprint(proof);
-          if (!identity || !permits(proof, "read")) throw new Error("SSH file read is unproven");
+          if (!identity || !permits(proof, operation)) throw new Error("SSH file read is unproven");
           routeFingerprint = JSON.stringify([target.fingerprint, proof.boundary, identity]);
+          page?.checkRoute(routeFingerprint);
         }
         const plan = snapshotPlan({
           ...prepared.plan,
@@ -307,11 +327,22 @@ function createSshAdapter(
                 reportRefusal: (code: "HOST_KEY" | "AUTH") =>
                   ports.reportRefusal?.({ callId: plan.callId, code }),
               };
-              const attempt = proof
-                ? startResourceRead(target, proof, { ...options, signal: scope.signal }).then(
-                    (result) => resourceOutcome(result, plan, options),
-                  )
-                : startCommand(target, plan, options);
+              const readOptions = { ...options, signal: scope.signal };
+              const attempt =
+                proof && page
+                  ? startResourcePage(target, proof, page.args, readOptions).then(
+                      (result) =>
+                        page.outcome(
+                          result,
+                          routeFingerprint,
+                          options.classifyOutput?.(plan, "stdout") ?? ["private"],
+                        ) ?? resourceOutcome(result, plan, options),
+                    )
+                  : proof
+                    ? startResourceRead(target, proof, readOptions).then((result) =>
+                        resourceOutcome(result, plan, options),
+                      )
+                    : startCommand(target, plan, options);
               const process = attempt
                 .then((result) =>
                   !allowText && result.status === "unknown"

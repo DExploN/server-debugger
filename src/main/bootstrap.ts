@@ -33,6 +33,7 @@ import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 import shippedHostname from "../../plugins/hostname/plugin.json";
+import shippedCat from "../../plugins/cat/plugin.json";
 
 async function startDesktop() {
   prepareDesktop();
@@ -51,7 +52,7 @@ async function startDesktop() {
   const pluginGrants = await openTemplateGrants(
     join(app.getPath("userData"), "plugin-grants.json"),
   );
-  for (const manifest of [shippedHostname]) {
+  for (const manifest of [shippedHostname, shippedCat]) {
     const tool = catalog.registerStock(
       manifest,
       createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
