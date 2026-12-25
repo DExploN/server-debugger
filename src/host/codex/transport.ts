@@ -19,6 +19,7 @@ export type FrameLimits = {
   maxIncomingFrames: number;
   maxOutgoingFrames: number;
   requestTimeoutMs: number;
+  toolTimeoutMs?: number;
 };
 
 type FailureCode =
@@ -244,11 +245,11 @@ export type Transport = {
 };
 
 export function createTransport(io: Stdio, limits: FrameLimits): Transport {
-  const { requestTimeoutMs, maxOutgoingFrames } = limits;
+  const { requestTimeoutMs, toolTimeoutMs = requestTimeoutMs, maxOutgoingFrames } = limits;
   if (
-    !Number.isInteger(requestTimeoutMs) ||
-    requestTimeoutMs <= 0 ||
-    requestTimeoutMs > 2 ** 31 - 1
+    [requestTimeoutMs, toolTimeoutMs].some(
+      (timeout) => !Number.isInteger(timeout) || timeout <= 0 || timeout > 2 ** 31 - 1,
+    )
   ) {
     throw new RangeError("Codex request timeout is outside the timer range");
   }
@@ -375,7 +376,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
         } catch {
           // writeRequired already closed the connection.
         }
-      }, requestTimeoutMs);
+      }, toolTimeoutMs);
       incoming.set(id, pending);
     } else {
       switch (frame.method) {

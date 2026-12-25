@@ -245,6 +245,7 @@ export function codexContext(options: {
               maxIncomingFrames: 8,
               maxOutgoingFrames: 8,
               requestTimeoutMs: 10_000,
+              toolTimeoutMs: 180_000,
             });
             transport.closed.then(closeAfterExit).catch(() => {});
             return { transport, close };

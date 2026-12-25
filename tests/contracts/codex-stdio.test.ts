@@ -19,7 +19,7 @@ const limits = {
   requestTimeoutMs: 30_000,
 };
 
-function setup(overrides?: Partial<typeof limits>) {
+function setup(overrides?: Partial<Parameters<typeof createTransport>[1]>) {
   const peer = createPeer();
   const transport = createTransport(peer.io, { ...limits, ...overrides });
   const onFrame = vi.fn<(epoch: string, frame: unknown) => void>();
@@ -493,7 +493,7 @@ test("bounds unanswered server calls", async () => {
 });
 
 test("a request deadline releases its ID without consuming a subsequent reply", async () => {
-  const connection = setup();
+  const connection = setup({ toolTimeoutMs: 180_000 });
   const { peer, transport } = connection;
   await ready(connection);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -503,8 +503,15 @@ test("a request deadline releases its ID without consuming a subsequent reply", 
 
   const first = transport.request(accountRead);
   const timedOut = expect(first).rejects.toMatchObject({ code: "TIMEOUT" });
+  peer.send(stringCall);
+  await settleIO();
+  const tool = transport.requestSignal("0");
+  expect(tool).toBeDefined();
   await vi.advanceTimersByTimeAsync(limits.requestTimeoutMs);
   await timedOut;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(tool?.aborted).toBe(false);
+  transport.respond("0", { id: "0", result: { success: false, contentItems: [] } });
 
   const secondRequest = { ...accountRead, id: 2 };
   const second = transport.request(secondRequest);

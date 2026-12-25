@@ -15,7 +15,7 @@ const warning =
 type SshPlan = Plan & { action: Extract<Plan["action"], { kind: "ssh" }> };
 type Resolution = Awaited<ReturnType<ReturnType<typeof createApproval>["propose"]>>;
 type FixtureOptions = Partial<
-  Pick<Parameters<typeof createApproval>[0], "binding" | "revise" | "maxPending"> &
+  Pick<Parameters<typeof createApproval>[0], "binding" | "revise" | "maxPending" | "timeoutMs"> &
     Pick<Facts, "isTemplateAllowed"> &
     Pick<Facts["grants"], "containerDecisions">
 >;
@@ -76,7 +76,7 @@ function setup(
       return onPublish?.(prompt);
     },
     maxPending: options.maxPending ?? 2,
-    timeoutMs: 1_000,
+    timeoutMs: options.timeoutMs ?? 1_000,
   });
 
   return {
@@ -412,6 +412,24 @@ test("limits pending approvals and invalidates expired buttons and tickets", asy
     expect(actualTexts).toEqual([]);
     expect(approval.pendingCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a custom SSH command waits one minute and expires without approval", async () => {
+  vi.useFakeTimers();
+  try {
+    const { approval, plan, nextPrompt } = setup(undefined, { timeoutMs: 120_000 });
+    const outcome = approval.propose(plan("whoami"));
+    const { id } = await nextPrompt();
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(approval.pendingCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toMatchObject({ kind: "deny" });
+    submitInvalidCommand(() => approval.decide(id, { kind: "allow" }));
+    expect(approval.pendingCount()).toBe(0);
   } finally {
     vi.useRealTimers();
   }

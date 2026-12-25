@@ -445,7 +445,12 @@ export function createApproval(ports: ApprovalPorts) {
       if (!ports.current(plan.scope)) return deny;
       const binding = ports.binding(plan);
       if (!binding) return deny;
-      const deadline = Date.now() + timeoutMs;
+      const { action } = plan;
+      const lifetime =
+        action.kind === "ssh" && action.command.kind === "text"
+          ? Math.min(timeoutMs, 60_000)
+          : timeoutMs;
+      const deadline = Date.now() + lifetime;
       let review: Review = {
         plan,
         binding: { ...binding },
