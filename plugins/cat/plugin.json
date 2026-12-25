@@ -1,7 +1,7 @@
 {
   "id": "cat",
   "name": "Cat",
-  "description": "Read an absolute file path using the selected SSH account. Use pipeline with head to limit the number of lines.",
+  "description": "SSH wrapper for the standard cat command. Use this tool to read a file on the selected server. Pass the server alias as target and the absolute file path as path. Use cat followed by head in pipeline to limit the number of lines.",
   "version": "2.0.0",
   "sdkVersion": "1.0.0",
   "input": {

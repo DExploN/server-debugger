@@ -1,7 +1,7 @@
 {
   "id": "head",
   "name": "Head",
-  "description": "Keep the first lines of a pipeline text stream",
+  "description": "Pipeline wrapper for the standard head -n command. Use head as a stage after cat to keep the first lines of a remote file. Set lines to the number of lines to keep.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "input": {

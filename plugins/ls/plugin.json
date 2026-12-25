@@ -1,7 +1,7 @@
 {
   "id": "ls",
   "name": "List directory",
-  "description": "List one level of a directory readable by the selected SSH account. The optional mask matches names with * and ?. Repeat the same arguments with the returned continuation for the next page.",
+  "description": "Structured SSH equivalent of the standard ls command. Use this tool to list one directory level, including hidden entries. Set target to the selected server alias and path to the absolute directory path. To filter by name, set the optional mask (for example, *.log). It supports * and ?. For the next page, repeat target, path and mask with the returned continuation.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "input": {

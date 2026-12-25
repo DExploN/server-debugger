@@ -10,6 +10,7 @@ import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
+import { systemPrompt } from "./system-prompt.js";
 import { CodexVersionError } from "./version.js";
 
 export type { AgentContext } from "./process.js";
@@ -383,15 +384,7 @@ export async function openAgent(
           ephemeral: true,
           isolatedDynamicTools: true,
           baseInstructions:
-            "Use only the diagnostic tools provided by Server Debugger. " +
-            "Use cat to read a file. For selected lines, describe pipeline and each stage, " +
-            "then use pipeline revision 2 with one target and cat followed by head, grep or tail. " +
-            "Use search_tools to find a suitable plugin before falling back to ssh-exec. " +
-            "Describe ssh-exec before calling it. Set purpose to the overall effect and details to " +
-            "an explanation of each command, its arguments, flags and redirections. " +
-            "On EXPLANATION_REQUIRED, use a new call with the exact target and command in revision, " +
-            "retain the original stdin if present, and write explanations for the revised request." +
-            (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
+            systemPrompt + (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
           developerInstructions: "",
           environments: [],
           dynamicTools: diagnosticTools(),

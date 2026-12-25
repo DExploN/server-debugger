@@ -1,7 +1,7 @@
 {
   "id": "grep",
   "name": "Grep",
-  "description": "Filter a pipeline text stream",
+  "description": "Pipeline wrapper for the standard grep command in fixed-string mode (grep -aF). Use grep as a stage after cat to find matching lines in a remote file. Pass the literal search string as pattern.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "input": {

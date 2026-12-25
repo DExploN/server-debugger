@@ -1,7 +1,7 @@
 {
   "id": "nginx-logs",
   "name": "Nginx logs",
-  "description": "Read up to 50 lines since 2 minutes ago from one container of the shop/nginx Compose service",
+  "description": "SSH wrapper for docker logs --since=2m --tail=50 for the shop/nginx Compose service. Use this tool to read recent logs from one container of that service. Pass the server alias as target and the exact container name as container.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "input": {

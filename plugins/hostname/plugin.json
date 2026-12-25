@@ -1,7 +1,7 @@
 {
   "id": "hostname",
   "name": "Hostname",
-  "description": "Read the host name of the selected server",
+  "description": "SSH wrapper for the standard hostname command. Use this tool to read the host name of the selected server. Pass its alias as target.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "input": {

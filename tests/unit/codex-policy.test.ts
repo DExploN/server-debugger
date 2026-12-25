@@ -3,6 +3,7 @@ import { createAgentSessions } from "../../src/application/agent/session";
 import { createSession } from "../../src/application/session";
 import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation.js";
 import { createCodexHost, trackCodexPorts } from "../../src/host/codex/runtime.js";
+import { systemPrompt } from "../../src/host/codex/system-prompt.js";
 import { settleIO } from "../fixtures/codex/peer";
 
 import {
@@ -51,16 +52,7 @@ it("projects scoped wire notifications and interrupts the original active turn",
   expect(id).toBe(turn.id);
   expect(peer.requests.find(({ method }) => method === "thread/start")).toMatchObject({
     params: {
-      baseInstructions:
-        "Use only the diagnostic tools provided by Server Debugger. " +
-        "Use cat to read a file. For selected lines, describe pipeline and each stage, " +
-        "then use pipeline revision 2 with one target and cat followed by head, grep or tail. " +
-        "Use search_tools to find a suitable plugin before falling back to ssh-exec. " +
-        "Describe ssh-exec before calling it. Set purpose to the overall effect and details to " +
-        "an explanation of each command, its arguments, flags and redirections. " +
-        "On EXPLANATION_REQUIRED, use a new call with the exact target and command in revision, " +
-        "retain the original stdin if present, and write explanations for the revised request." +
-        '\nSelected SSH aliases: ["Stage"].',
+      baseInstructions: `${systemPrompt}\nSelected SSH aliases: ["Stage"].`,
     },
   });
   const params = { threadId: "thread", turnId: id, itemId: "item", delta: "text" };
