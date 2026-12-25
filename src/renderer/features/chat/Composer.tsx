@@ -92,9 +92,9 @@ export function Composer({ chatId }: ChatProps) {
           send();
         }}
       >
-        <label htmlFor="draft">Сообщение</label>
         <textarea
           id="draft"
+          aria-label="Сообщение"
           rows={1}
           placeholder="Напишите сообщение…"
           maxLength={maxMessageLength}

@@ -77,8 +77,9 @@ test("starts and closes the current portable application from an isolated direct
   const ssh = join(env.HOME!, ".ssh");
   await mkdir(ssh, { mode: 0o700 });
   const config = join(ssh, "config");
-  const sshConfig = "Host Artifact-Test\n    HostName artifact.invalid\n";
-  const oldTargets = JSON.stringify([{ id: "artifact-test", alias: "legacy" }]);
+  const sshConfig =
+    "Include extra.conf\nHost Artifact-Test Artifact-Other\n    HostName artifact.invalid\n";
+  const oldTargets = JSON.stringify([{ id: "ofset-test", alias: "ofset-test" }]);
   const oldConfig = "Host legacy\n    HostName legacy.invalid\n";
 
   const sessions = new Set();
@@ -120,8 +121,10 @@ test("starts and closes the current portable application from an isolated direct
       ]);
       const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
       if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
-      await page.getByRole("button", { name: "Новый чат", exact: true }).click();
+      await page.locator("button.new-chat").click();
       const input = page.getByRole("textbox", { name: "Сообщение" });
+      await expect(page.locator('label[for="draft"]')).toHaveCount(0);
+      await expect(input).toHaveAttribute("placeholder", "Напишите сообщение…");
       await input.fill("Проверка ввода");
       await expect(input).toHaveValue("Проверка ввода");
       const chatId = (await page.evaluate(() => window.ide.snapshot())).chats[0]?.id;
@@ -130,20 +133,37 @@ test("starts and closes the current portable application from an isolated direct
       await expect(
         page.evaluate((id) => window.ide.sendMessage(id, "Синтетический запрос"), chatId),
       ).rejects.toThrow("Unable to handle the agent command");
+      const extra = join(ssh, "extra.conf");
+      await writeFile(extra, "Host Artifact-Included\n    HostName included.invalid\n", {
+        mode: 0o600,
+      });
       await writeFile(config, sshConfig, { mode: 0o600 });
       const snapshot = () => page.evaluate(() => window.ide.snapshot());
       const serverButton = page.getByRole("button", { name: "Серверы", exact: true });
       await expect(page.getByRole("status")).toHaveCount(0);
       await serverButton.click();
       const alias = page.getByRole("checkbox", { name: "Artifact-Test", exact: true });
-      await expect(page.getByRole("checkbox")).toHaveCount(1);
+      await expect(page.getByRole("checkbox")).toHaveCount(3);
       await expect(alias).not.toBeChecked();
       await alias.check();
       await page.getByRole("button", { name: "Применить", exact: true }).click();
       expect((await snapshot()).chats[0]?.serverIds).toEqual(["artifact-test"]);
-      expect((await snapshot()).targetImport?.servers).toEqual([
-        { id: "artifact-test", label: "Artifact-Test" },
-      ]);
+      const imported = (await snapshot()).targetImport?.servers;
+      expect(imported).toHaveLength(3);
+      expect(imported).toEqual(
+        expect.arrayContaining([
+          { id: "artifact-included", label: "Artifact-Included" },
+          { id: "artifact-other", label: "Artifact-Other" },
+          { id: "artifact-test", label: "Artifact-Test" },
+        ]),
+      );
+      if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+      await page.locator("button.new-chat").click();
+      await serverButton.click();
+      await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
+      await page.getByRole("button", { name: "Закрыть", exact: true }).click();
+      await page.getByRole("button", { name: "Закрыть чат", exact: true }).click();
+      await expect.poll(async () => (await snapshot()).chats).toHaveLength(1);
       await rm(config);
       await expect.poll(async () => (await snapshot()).chats[0]?.serverIds).toEqual([]);
       await expect(input).toHaveValue("Проверка ввода");
