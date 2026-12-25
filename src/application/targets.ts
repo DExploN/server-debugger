@@ -9,6 +9,22 @@ export type ResolveResource<T extends Target> = (
 
 const targetName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
+export type TargetImport = Readonly<{ targets: readonly Target[]; revision: number }> &
+  (
+    | Readonly<{ status: "loading" | "ready" }>
+    | Readonly<{ status: "unavailable"; reason: "unreadable" | "invalid-config" | "closed" }>
+  );
+
+export function importedTargets(aliases: Iterable<string>): readonly Target[] {
+  const targets = new Map<string, Target>();
+  for (const alias of aliases) {
+    if (!targetName.test(alias)) continue;
+    const id = alias.toLowerCase();
+    if (!targets.has(id)) targets.set(id, { id, alias });
+  }
+  return parseTargets([...targets.values()]);
+}
+
 export function parseTargets(value: unknown): readonly Target[] {
   if (!Array.isArray(value) || value.length > 256) throw new Error("Invalid SSH target list");
   const ids = new Set<string>();
