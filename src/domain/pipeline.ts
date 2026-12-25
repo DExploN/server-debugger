@@ -14,10 +14,6 @@ export interface PipelineLimits {
 export const pipelineId = "pipeline";
 export const pipelineRevision = "2";
 
-export function isCatHeadPipeline(stages: readonly Stage[]): boolean {
-  return stages.length === 2 && stages[0]?.toolId === "cat" && stages[1]?.toolId === "head";
-}
-
 const templates = {
   cat: { executable: "/usr/bin/cat", args: ["--", { type: "path", parameter: "path" }] },
   grep: { executable: "/usr/bin/grep", args: ["-aF", "--"] },
