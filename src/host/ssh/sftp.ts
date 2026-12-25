@@ -4,6 +4,7 @@ import { posix } from "node:path";
 import type { FileAccess, FileRef, FileTransfer } from "../../application/files";
 import type { Outcome } from "../../application/audit-types";
 import type { Scope } from "../../application/session";
+import { hasSelectedTarget } from "../../application/targets";
 import { permits } from "../../domain/resource";
 import { resolveResource, resourceFingerprint } from "./resource";
 import { createTargetResolver, type PinnedTarget } from "./target";
@@ -51,7 +52,7 @@ async function withSftp<T>(
   if (signal.revoked) throw new Error("SFTP scope revoked");
   const child = spawn(
     target.sshPath,
-    [...target.args, "-o", "ClearAllForwardings=yes", "-s", "--", target.alias, "sftp"],
+    ["-s", ...target.args, "-o", "ClearAllForwardings=yes", "--", target.alias, "sftp"],
     { shell: false, env: target.env, stdio: ["pipe", "pipe", "ignore"] },
   );
   if (onStart) child.once("spawn", onStart);
@@ -297,10 +298,11 @@ export function createSftp(
   options: Parameters<typeof createTargetResolver>[0] & {
     controlledRoot(serverId: string): string | undefined;
     readonly onSftpStart?: () => void;
+    readonly spawn?: NonNullable<Parameters<typeof resolveResource>[3]>["spawn"];
   },
 ): FileAccess {
   const resolveTarget = createTargetResolver(options);
-  return async (scope, refs) => {
+  return async (scope, refs, expectedTransport) => {
     const targets = new Map<string, PinnedTarget>();
     const entries = new Map<string, { target: PinnedTarget; root: string }>();
     const release = async () => {
@@ -309,6 +311,8 @@ export function createSftp(
     const key = ({ serverId, path }: FileRef) => JSON.stringify([serverId, path]);
     const fingerprints: string[] = [];
     try {
+      if (!refs.every(({ serverId }) => hasSelectedTarget(options.session, scope, serverId)))
+        throw new Error("SFTP pair is not granted");
       for (const ref of refs) {
         const root = options.controlledRoot(ref.serverId);
         if (
@@ -322,8 +326,25 @@ export function createSftp(
           target = await resolveTarget(scope, ref.serverId);
           targets.set(ref.serverId, target);
         }
+        entries.set(key(ref), { root, target });
+      }
+      const transport = JSON.stringify([...targets.values()].map(({ fingerprint }) => fingerprint));
+      if (expectedTransport !== undefined && expectedTransport !== transport)
+        throw new Error("SFTP route changed");
+      const refreshRoutes = async () => {
+        await options.system?.aliases.refresh();
+      };
+      const routesCurrent = () =>
+        [...targets.values()].every(
+          (target) =>
+            hasSelectedTarget(options.session, scope, target.id) && (target.current?.() ?? true),
+        );
+      for (const ref of refs) {
+        if (!routesCurrent()) throw new Error("SFTP route changed");
+        const { target, root } = entries.get(key(ref))!;
         const proof = await resolveResource(target, ref.path, "read", {
           signal: scope.signal,
+          ...(options.spawn && { spawn: options.spawn }),
           boundary: {
             targetId: target.id,
             namespace: { kind: "host", id: target.id },
@@ -333,9 +354,10 @@ export function createSftp(
         });
         const identity = resourceFingerprint(proof);
         if (!identity || !permits(proof, "read")) throw new Error("Unproven SFTP file");
-        entries.set(key(ref), { root, target });
         fingerprints.push(JSON.stringify([target.fingerprint, root, identity]));
       }
+      await refreshRoutes();
+      if (!routesCurrent()) throw new Error("SFTP route changed");
       const roots = [...entries.values()].map(({ target, root }) => [target.id, root] as const);
       const entry = (ref: FileRef) => {
         const prepared = entries.get(key(ref));
@@ -349,20 +371,22 @@ export function createSftp(
         const current = sftpAdmission(
           roots,
           (id) => options.controlledRoot(id),
-          () => !scope.signal.revoked && operation.current(),
+          () => !scope.signal.revoked && operation.current() && routesCurrent(),
         );
+        async function connect<T>(
+          target: PinnedTarget,
+          run: (client: Awaited<ReturnType<typeof createSftpProtocol>>) => Promise<T>,
+        ): Promise<T | undefined> {
+          await refreshRoutes();
+          if (!current()) return undefined;
+          return withSftp(target, scope.signal, run, options.onSftpStart);
+        }
         try {
           if (!current()) return { status: "notSent" };
           if (operation.kind === "read" && !destination && plan.effect === "read") {
             const { target } = entry({ serverId: source.targetId, path: source.path });
             return await transferSftpRead(
-              (sent) =>
-                withSftp(
-                  target,
-                  scope.signal,
-                  (client) => client.read(source.path, current, sent),
-                  options.onSftpStart,
-                ),
+              (sent) => connect(target, (client) => client.read(source.path, current, sent)),
               { current, receive: (bytes) => operation.receive(bytes) },
             );
           }
@@ -378,38 +402,30 @@ export function createSftp(
             path: destination.path,
           });
           const { target: origin } = entry({ serverId: source.targetId, path: source.path });
-          return withSftp(
-            target,
-            scope.signal,
-            async (client): Promise<Outcome> => {
-              if (!client.canRename || !current()) return { status: "notSent" };
-              const temporary = posix.join(root, `.sd-${randomUUID()}`);
-              const recheck = async () => {
-                const from = await withSftp(
-                  origin,
-                  scope.signal,
-                  (reader) => reader.read(source.path, current),
-                  options.onSftpStart,
-                );
-                if (!from || !current()) return false;
-                const to = await client.read(destination.path, current);
-                return to !== undefined && current() && operation.matches(from, to);
-              };
-              return replaceSftpFile(
-                client,
-                temporary,
-                destination.path,
-                { bytes: operation.bytes, current },
-                recheck,
-              );
-            },
-            options.onSftpStart,
-          ).catch(failure);
+          const outcome = await connect(target, async (client): Promise<Outcome> => {
+            if (!client.canRename || !current()) return { status: "notSent" };
+            const temporary = posix.join(root, `.sd-${randomUUID()}`);
+            const recheck = async () => {
+              const from = await connect(origin, (reader) => reader.read(source.path, current));
+              if (!from || !current()) return false;
+              const to = await client.read(destination.path, current);
+              await refreshRoutes();
+              return to !== undefined && current() && operation.matches(from, to);
+            };
+            return replaceSftpFile(
+              client,
+              temporary,
+              destination.path,
+              { bytes: operation.bytes, current },
+              recheck,
+            );
+          });
+          return outcome ?? { status: "notSent" };
         } catch (error) {
           return failure(error);
         }
       };
-      return { fingerprint: JSON.stringify(fingerprints), transfer, release };
+      return { fingerprint: JSON.stringify(fingerprints), transport, transfer, release };
     } catch (error) {
       await release();
       throw error;

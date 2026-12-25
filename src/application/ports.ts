@@ -87,6 +87,8 @@ export interface Executor {
 export interface PreparedAction {
   readonly plan: Plan;
   readonly facts: Facts;
+  /** Verified independently before probing remote resources in final preparation. */
+  readonly transportFingerprint?: string;
   readonly local?: Executor & { release(): Promise<void> };
 }
 
@@ -108,5 +110,10 @@ export interface ExecutionPorts {
   /** Transport preflight for new work, after checking for an authorized replay. */
   checkNewAction?(scope: Scope, request: ActionRequest): ActionReply | undefined;
   /** Only final preparation, after a durable intent, may retain a local executor. */
-  prepareAction(scope: Scope, request: ActionRequest, final?: boolean): Promise<PreparedAction>;
+  prepareAction(
+    scope: Scope,
+    request: ActionRequest,
+    final?: boolean,
+    expectedTransport?: string,
+  ): Promise<PreparedAction>;
 }

@@ -62,6 +62,7 @@ export function createSshCommands(
     },
 ) {
   const containers =
+    ports.profile &&
     ports.containerEngine &&
     createContainers({
       session: ports.session,
@@ -79,21 +80,28 @@ function createSshAdapter(
   allowText: boolean,
   containers?: ReturnType<typeof createContainers>,
 ): Pick<ExecutionPorts, "prepareAction" | "executor"> {
-  const targets = parseTargets(ports.profile.targets);
+  const targets = ports.profile && parseTargets(ports.profile.targets);
   const resolve = createTargetResolver(ports);
   const running = new WeakMap<Scope, Set<Promise<Outcome>>>();
   const prepare = createToolPreparation(ports.catalog, {
-    resolveTarget: (alias) => targets.find((target) => target.alias === alias),
+    resolveTarget(alias) {
+      if (targets) return targets.find((target) => target.alias === alias);
+      const imported = ports.system?.aliases.snapshot();
+      return imported?.status === "ready"
+        ? imported.targets.find((target) => target.alias === alias)
+        : undefined;
+    },
     facts: ports.facts,
     ...(containers && { prepareLogs: containers.prepareLogs }),
   });
 
   return {
-    async prepareAction(scope, request, final) {
+    async prepareAction(scope, request, final, expectedTransport) {
       if (request.key.actionId === containerRestartId) {
         if (!containers) throw new Error("Container restart is unavailable");
         return containers.prepareRestart(scope, request, final);
       }
+      await ports.system?.aliases.refresh();
       const prepared = await prepare(scope, request, final);
       const { action } = prepared.plan;
       if (action.kind !== "ssh") throw new Error("Unsupported SSH action");
@@ -187,7 +195,9 @@ function createSshAdapter(
         throw new Error("SSH text cat requires a trusted boundary");
       }
 
+      if (!permitted(prepared.facts)) throw new Error("SSH target is not granted");
       const target = await resolve(scope, id);
+      const transportFingerprint = ports.system ? target.fingerprint : undefined;
       function routeFacts() {
         const facts = ports.facts(scope);
         if (command.kind !== "text") return facts;
@@ -219,6 +229,9 @@ function createSshAdapter(
       }
 
       try {
+        if (expectedTransport !== undefined && transportFingerprint !== expectedTransport)
+          throw new Error("SSH route changed");
+        const transport = transportFingerprint === undefined ? {} : { transportFingerprint };
         let proof: ResourceProof | undefined;
         let routeFingerprint = pipeline
           ? JSON.stringify([target.fingerprint, pipeline.commands])
@@ -244,16 +257,20 @@ function createSshAdapter(
           }),
           ...(resource && { effect: "read", action: { ...action, resources: [resource] } }),
         });
-        if (final) diagnostics = await prepareSshDiagnostics();
+        if (final) {
+          diagnostics = await prepareSshDiagnostics();
+          if (target.refresh && !(await target.refresh())) throw new Error("SSH route changed");
+        }
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");
         const facts = routeFacts();
         if (resource && !permitted(facts)) throw new Error("SSH file read is not granted");
-        if (!final) return { plan, facts };
+        if (!final) return { plan, facts, ...transport };
 
         retained = true;
         return {
           plan,
           facts,
+          ...transport,
           local: {
             start(approved): Promise<Outcome> {
               if (!diagnostics || !samePlan(approved, plan)) {

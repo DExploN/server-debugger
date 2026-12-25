@@ -19,7 +19,7 @@ export function writeFile(run, service, path, input) {
   return run.exec(service, ["sh", "-ec", 'umask 077; cat > "$1"', "sh", path], { input });
 }
 
-export async function prepareSsh(run, nodes, serverOptions = []) {
+export async function prepareSsh(run, nodes, serverOptions = () => []) {
   if (nodes !== 1 && nodes !== 2) throw new Error("Expected one or two SSH nodes");
   const active = targets.slice(0, nodes);
   const aliases = active.map(({ alias }) => alias);
@@ -67,7 +67,7 @@ Host ${aliases.join(" ")}
       "/usr/sbin/sshd",
       "-f",
       "/etc/ssh/server-debugger-sshd_config",
-      ...serverOptions,
+      ...serverOptions(service),
     ]);
   }
   return { aliases, configPath };

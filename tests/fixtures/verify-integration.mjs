@@ -36,7 +36,7 @@ export const integrationCases = {
   sftp: repeated(
     "sftp",
     ["only the confirmed destination changes"],
-    ["stale-destination", "allow"],
+    ["stale-destination", "allow", "route-changed"],
   ),
   pipeline: repeated(
     "pipeline",

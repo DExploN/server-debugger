@@ -528,7 +528,19 @@ export function createRuntime(root, engine, controller, signal) {
       const { nodes } = scenarios[scenario];
       if (scenario === "ssh-trust") {
         const run = { exec: scope.exec };
-        await prepareSsh(run, nodes, await prepareTrustServer(run));
+        const trust = await prepareTrustServer(run);
+        await prepareSsh(run, nodes, (service) =>
+          service === "server-1"
+            ? trust
+            : [
+                "-o",
+                "DisableForwarding=no",
+                "-o",
+                "AllowTcpForwarding=local",
+                "-o",
+                "PermitOpen=server-1:2222",
+              ],
+        );
         return;
       }
       if (nodes) {

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import type { Facts } from "../../src/domain/policy";
 
-const target = { id: "server-1", alias: "test-prod" };
+const target = { id: "test-prod", alias: "test-prod" };
 const log = "/var/log/nginx/access.log";
 const work = "/home/tester/work/pipeline";
 const fixtures = "/home/tester/fixtures";
@@ -34,6 +34,7 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     { evaluate },
     { openAudit },
     { createSshCommands },
+    { observeSshAliases },
   ] = await Promise.all([
     import("../../src/application/session"),
     import("../../src/application/results"),
@@ -45,15 +46,19 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
     import("../../src/domain/policy"),
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/hostname"),
+    import("../../src/host/ssh/import"),
   ]).finally(() => hook.deregister());
   const directory = await mkdtemp("/tmp/pipeline-test-");
-  const session = createSession([target], "pipeline");
+  const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
+  const session = createSession(aliases.snapshot(), "pipeline");
+  await aliases.refresh();
   t.after(async () => {
+    aliases.close();
     await session.close();
     await rm(directory, { recursive: true, force: true });
   });
   const chat = session.openChat("Pipeline");
-  session.setServers(chat, [target.id]);
+  session.setServers(chat, [target.id], session.snapshot().revision);
   const scope = session.scope(chat);
   const catalog = createCatalog(parseManifest);
   const revisions = new Map<string, string>();
@@ -111,7 +116,7 @@ await test("pipeline starts only after full approval", { timeout: 30_000 }, asyn
   const results = createResults(session);
   const operatorIds: string[] = [];
   const ssh = createSshCommands({
-    profile: { directory: "/home/node/.ssh", configFile: "config", targets: [target] },
+    system: { aliases },
     sshPath: "/usr/bin/ssh",
     session,
     catalog,

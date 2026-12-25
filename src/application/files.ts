@@ -44,12 +44,19 @@ export type FileTransfer = (plan: Plan, operation: TransferOperation) => Promise
 export type FileAccess = (
   scope: Scope,
   refs: readonly FileRef[],
-) => Promise<{ fingerprint: string; transfer: FileTransfer; release(): Promise<void> }>;
+  expectedTransport?: string,
+) => Promise<{
+  fingerprint: string;
+  transport?: string;
+  transfer: FileTransfer;
+  release(): Promise<void>;
+}>;
 
 type Snapshot = {
   readonly scope: Scope;
   readonly pair: readonly [FileRef, FileRef];
   readonly fingerprint: string;
+  readonly transport?: string;
   readonly source: Uint8Array;
   readonly destination: Uint8Array;
   readonly view: Extract<DiffView, { kind: "different" }>;
@@ -200,6 +207,7 @@ export function createFiles(
       (action.guard?.afterStart?.() ?? action.guard?.current() ?? true);
     if (!current()) return denied;
     let fingerprint: string | undefined;
+    let transport: string | undefined;
     const files: Uint8Array[] = [];
     for (const [index, ref] of pair.entries()) {
       if (!current()) return denied;
@@ -218,11 +226,12 @@ export function createFiles(
         if (!fingerprint) {
           const initial = await ports.open(scope, pair);
           fingerprint = initial.fingerprint;
+          transport = initial.transport;
           await initial.release();
         }
         const plan = { ...planFor(scope, step, ref), routeFingerprint: fingerprint };
         if (!final) return { plan, facts };
-        const route = await ports.open(scope, pair);
+        const route = await ports.open(scope, pair, transport);
         const refreshed = ports.facts(scope);
         if (fingerprint !== route.fingerprint || !permits(scope, resources, refreshed)) {
           await route.release();
@@ -271,6 +280,7 @@ export function createFiles(
       scope,
       pair,
       fingerprint,
+      ...(transport !== undefined && { transport }),
       source,
       destination,
       view,
@@ -316,7 +326,7 @@ export function createFiles(
         if (!permits(scope, plan.action.resources, facts))
           throw new Error("SFTP copy grant changed");
         if (!final) return { plan, facts };
-        const route = await ports.open(scope, diff.pair);
+        const route = await ports.open(scope, diff.pair, diff.transport);
         if (diff.fingerprint !== route.fingerprint || !current()) {
           await route.release();
           throw new Error("SFTP copy route changed");

@@ -159,27 +159,42 @@ await substitutedTest(
 await substitutedTest(
   "editing hostname to whoami executes and records only the approved revision",
   async (t) => {
+    const original = "synthetic original\n";
+    const revised = "synthetic revised\n";
     const run = await fixture(
       t,
       (_file, args) => {
         assert.equal(args.at(-1), "/usr/bin/whoami");
-        const child = channel();
-        queueMicrotask(() => finish(child, 0, "tester\n"));
+        const child = Object.assign(channel(), { stdin: new PassThrough() });
+        let input = "";
+        child.stdin.setEncoding("utf8").on("data", (chunk: string) => {
+          input += chunk;
+        });
+        child.stdin.on("end", () => {
+          assert.equal(input, revised);
+          finish(child, 0, "tester\n");
+        });
         return child;
       },
       undefined,
       {
         decide: (_prompt, count, edit) =>
-          count === 1 ? edit("/usr/bin/whoami") : { kind: "allow" },
+          count === 1 ? edit("/usr/bin/whoami", revised) : { kind: "allow" },
       },
     );
-    const reply = await run.invokeTool("edit");
+    const reply = await run.invokeTool("edit", "/usr/bin/hostname", original);
     assert.equal(reply.status, "ok");
     assert.ok("action" in reply && reply.action?.edited);
     assert.deepEqual(run.attempts, ["/usr/bin/whoami"]);
     assert.equal(run.prompts.length, 2);
     assert.notEqual(run.prompts[0]?.id, run.prompts[1]?.id);
-    assert.equal((await run.audit.entries({}))[0]?.text, "/usr/bin/whoami");
+    const inputs = run.prompts.map(({ action }) =>
+      action.kind === "ssh" && action.command.kind === "text" ? action.command.stdin : undefined,
+    );
+    assert.deepEqual(inputs, [original, revised]);
+    const [entry] = await run.audit.entries({});
+    assert.equal(entry?.text, "/usr/bin/whoami");
+    assert.equal(Object.hasOwn(entry!, "stdin"), false);
   },
 );
 

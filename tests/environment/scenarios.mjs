@@ -6,7 +6,7 @@ export const scenarios = {
   environment: { tests: ["tests/integration/environment.test.ts"] },
   "ready-one": { nodes: 1, tests: ["tests/integration/ssh-ready.test.ts"] },
   "ready-two": { nodes: 2, tests: ["tests/integration/ssh-ready.test.ts"] },
-  "ssh-trust": { nodes: 1, tests: ["tests/integration/ssh-trust.test.ts"] },
+  "ssh-trust": { nodes: 2, tests: ["tests/integration/ssh-trust.test.ts"] },
   "ssh-exec": { nodes: 1, tests: ["tests/integration/ssh-exec.test.ts"] },
   "plugin-stop": { nodes: 1, tests: ["tests/integration/plugin-stop.test.ts"] },
   pipeline: { nodes: 1, tests: ["tests/integration/pipeline.test.ts"] },

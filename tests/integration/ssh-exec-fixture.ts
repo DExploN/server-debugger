@@ -27,6 +27,7 @@ const [
   { evaluate },
   { openAudit },
   { createSshCommands },
+  { observeSshAliases },
 ] = await Promise.all([
   import("../../src/application/execute"),
   import("../../src/application/plugins/invoke"),
@@ -37,9 +38,10 @@ const [
   import("../../src/domain/policy"),
   import("../../src/host/audit/jsonl"),
   import("../../src/host/ssh/hostname"),
+  import("../../src/host/ssh/import"),
 ]).finally(() => hook.deregister());
 
-export const target = { id: "server-1", alias: "test-prod" };
+export const target = { id: "test-prod", alias: "test-prod" };
 export const fixtures = "/home/tester/fixtures";
 export const workRoot = "/home/tester/work";
 export const testIdentity = "00000000-0000-4000-8000-000000000001:1 1:2:1,1:2:2,1:2:3,1:2:4 1:2:5";
@@ -57,7 +59,7 @@ export async function fixture(
     decide?: (
       prompt: ApprovalPrompt,
       count: number,
-      edit: (command: string) => Decision,
+      edit: (command: string, stdin?: string) => Decision,
     ) => Decision;
     waitForDecision?: (prompt: ApprovalPrompt) => void;
     readPath?: string;
@@ -67,13 +69,17 @@ export async function fixture(
   } = {},
 ) {
   const directory = await mkdtemp("/tmp/ssh-exec-");
-  const session = createSession([target], "ssh-exec");
+  const aliases =
+    options.live && observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
+  const session = createSession(aliases ? aliases.snapshot() : [target], "ssh-exec");
+  if (aliases) await aliases.refresh();
   testContext.after(async () => {
+    if (aliases) aliases.close();
     await session.close();
     await rm(directory, { recursive: true, force: true });
   });
   const chat = session.openChat("SSH");
-  session.setServers(chat, [target.id]);
+  session.setServers(chat, [target.id], session.snapshot().revision);
   const scope = session.scope(chat);
   const facts = () => ({
     targetIds: new Set([target.id]),
@@ -121,9 +127,9 @@ export async function fixture(
       }
       approval.decide(
         prompt.id,
-        options.decide?.(prompt, prompts.length, (text) => ({
+        options.decide?.(prompt, prompts.length, (text, stdin) => ({
           kind: "edit",
-          input: toolInput(text),
+          input: toolInput(text, stdin),
         })) ?? { kind: "allow" },
       );
     },
@@ -182,11 +188,9 @@ export async function fixture(
       }
       return { targetId: id, namespace: { kind: "host", id }, root: workRoot, exclusions: [] };
     },
-    profile: {
-      directory: options.live ? "/home/node/.ssh" : directory,
-      configFile: "config",
-      targets: [target],
-    },
+    ...(aliases
+      ? { system: { aliases } }
+      : { profile: { directory, configFile: "config", targets: [target] } }),
     sshPath: options.live ? "/usr/bin/ssh" : "/usr/bin/true",
     ...(!options.live && {
       async readConfig(_file: string, args: readonly string[]) {

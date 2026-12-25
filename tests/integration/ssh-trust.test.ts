@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
+import { once } from "node:events";
 import { test } from "node:test";
 import type { Intent } from "../../src/application/audit-types";
 
-const target = { id: "server-1", alias: "test-prod" };
+const target = { id: "test-prod", alias: "test-prod" };
 const clientDirectory = "/home/node/.ssh";
 const knownHosts = join(clientDirectory, "known_hosts");
-const profile = { directory: clientDirectory, configFile: "config", targets: [target] };
 
-await test("hostname honors the enrolled server and leaves trust files unchanged", async () => {
+await test("hostname honors the enrolled server and leaves trust files unchanged", async (t) => {
   // T12 runs each case with a fresh marker and restores its synthetic keys in the controller.
   assert.equal(process.env.SD_SSH_READY, "ssh-trust");
   assert.equal(process.env.HOME, "/home/node");
@@ -46,6 +46,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     { evaluate },
     { openAudit },
     { createSshHostname },
+    { observeSshAliases },
   ] = await Promise.all([
     import("../../src/application/execute"),
     import("../../src/application/plugins/invoke"),
@@ -56,12 +57,47 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     import("../../src/domain/policy"),
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/hostname"),
+    import("../../src/host/ssh/import"),
   ]).finally(() => hook.deregister());
 
   const directory = await mkdtemp(join("/tmp", "ssh-trust-"));
-  const session = createSession(profile.targets, marker);
+  const config = join(clientDirectory, "config");
+  const original = await readFile(config, "utf8");
+  const agentSocket = join(directory, "agent");
+  const agent =
+    scenario === "trusted"
+      ? spawn("/usr/bin/ssh-agent", ["-D", "-a", agentSocket], {
+          stdio: ["ignore", "pipe", "ignore"],
+        })
+      : undefined;
+  const stopped = agent && once(agent, "close");
+  if (agent) {
+    t.after(async () => {
+      agent.kill();
+      await stopped;
+      await writeFile(config, original);
+    });
+    await once(agent.stdout!, "data");
+    execFileSync("/usr/bin/ssh-add", [join(clientDirectory, "id_ed25519")], {
+      env: { PATH: "/usr/bin:/bin", SSH_AUTH_SOCK: agentSocket },
+    });
+    await writeFile(
+      config,
+      original
+        .replace(
+          "Host test-prod\n",
+          "Host test-prod\n    ProxyJump test-stage\n    ForwardAgent yes\n    ForwardX11 yes\n    RequestTTY force\n",
+        )
+        .replaceAll(/IdentityFile .*$/gm, "IdentityFile none")
+        .replaceAll("IdentityAgent none", "IdentityAgent SSH_AUTH_SOCK")
+        .replaceAll("IdentitiesOnly yes", "IdentitiesOnly no"),
+    );
+  }
+  const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
+  const session = createSession(aliases.snapshot(), marker);
+  await aliases.refresh();
   const chat = session.openChat("SSH");
-  session.setServers(chat, [target.id]);
+  session.setServers(chat, [target.id], session.snapshot().revision);
   const scope = session.scope(chat);
   try {
     const trustBefore = await readFile(knownHosts);
@@ -101,7 +137,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     const refusals: { callId: string; code: "HOST_KEY" | "AUTH" }[] = [];
     let attempts = 0;
     const ssh = createSshHostname({
-      profile,
+      system: { aliases, ...(agent && { env: { ...process.env, SSH_AUTH_SOCK: agentSocket } }) },
       sshPath: "/usr/bin/ssh",
       session,
       catalog,
@@ -110,7 +146,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       spawn(file, args, options) {
         assert.equal(file, "/usr/bin/ssh");
         assert.equal(options?.shell, false);
-        assert.ok(args.includes("-F"), "expected an explicit pinned config");
+        assert.ok(args.includes("StrictHostKeyChecking=yes"));
         assert.deepEqual(args.slice(-2), [target.alias, "/usr/bin/hostname"]);
         const child = spawn(file, [...args], options);
         attempts++;
@@ -177,6 +213,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       flag: "wx",
     });
   } finally {
+    aliases.close();
     await session.close();
     await rm(directory, { recursive: true, force: true });
   }

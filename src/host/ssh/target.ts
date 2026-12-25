@@ -7,33 +7,15 @@ import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { Scope, Session, Target } from "../../application/session";
 import { hasSelectedTarget, parseTargets } from "../../application/targets";
+import { systemTargetResolver, type SystemSsh, type PinnedTarget, type ReadConfig } from "./system";
+
+export type { PinnedTarget } from "./system";
 
 export interface SshProfile {
   readonly directory: string;
   readonly configFile: string;
   readonly targets: readonly Target[];
 }
-
-export interface PinnedTarget extends Target {
-  readonly hostname: string;
-  readonly user: string;
-  readonly port: number;
-  readonly hostKeyAlias: string;
-  readonly identityFiles: readonly string[];
-  readonly knownHostsFile: string;
-  readonly sshPath: string;
-  readonly args: readonly string[];
-  readonly env: Readonly<NodeJS.ProcessEnv>;
-  readonly fingerprint: string;
-  readonly nodeFingerprint?: string;
-  release(): Promise<void>;
-}
-
-type ReadConfig = (
-  file: string,
-  args: readonly string[],
-  env: Readonly<NodeJS.ProcessEnv>,
-) => Promise<string>;
 
 const maxFile = 128 * 1024;
 const maxResources = 64;
@@ -356,17 +338,53 @@ function effectiveConfig(
   };
 }
 
-export function createTargetResolver({
+async function checkSshBinary(sshPath: string) {
+  const binaryDir = await directoryHandle(join(sshPath, ".."), false);
+  try {
+    const binary = await lstat(join(fdPath(binaryDir), sshPath.split("/").at(-1)!));
+    if (
+      !isAbsolute(sshPath) ||
+      normalize(sshPath) !== sshPath ||
+      !binary.isFile() ||
+      binary.uid !== 0 ||
+      (binary.mode & 0o022) !== 0 ||
+      (binary.mode & 0o111) === 0
+    ) {
+      throw new Error("Untrusted SSH binary");
+    }
+  } finally {
+    await binaryDir.close();
+  }
+}
+
+type TargetOptions = {
+  sshPath: string;
+  session: Pick<Session, "current" | "snapshot">;
+  readConfig?: ReadConfig;
+} & ({ profile: SshProfile; system?: never } | { system: SystemSsh; profile?: never });
+
+export function createTargetResolver(options: TargetOptions) {
+  if (options.system) {
+    return systemTargetResolver(
+      options.system,
+      options.session,
+      options.sshPath,
+      options.readConfig ?? readWithSsh,
+      () => checkSshBinary(options.sshPath),
+    );
+  }
+  return createProfileResolver(options);
+}
+
+function createProfileResolver({
   profile,
   sshPath,
   session,
   readConfig = readWithSsh,
-}: {
-  profile: SshProfile;
-  sshPath: string;
-  session: Pick<Session, "current" | "snapshot">;
-  readConfig?: ReadConfig;
-}): (scope: Scope, id: string) => Promise<PinnedTarget> {
+}: Extract<TargetOptions, { profile: SshProfile }>): (
+  scope: Scope,
+  id: string,
+) => Promise<PinnedTarget> {
   const settings = Object.freeze({ ...profile, targets: parseTargets(profile.targets) });
 
   return async (scope, id) => {
@@ -421,22 +439,7 @@ export function createTargetResolver({
         }
       })();
 
-      const binaryDir = await directoryHandle(join(sshPath, ".."), false);
-      try {
-        const binary = await lstat(join(fdPath(binaryDir), sshPath.split("/").at(-1)!));
-        if (
-          !isAbsolute(sshPath) ||
-          normalize(sshPath) !== sshPath ||
-          !binary.isFile() ||
-          binary.uid !== 0 ||
-          (binary.mode & 0o022) !== 0 ||
-          (binary.mode & 0o111) === 0
-        ) {
-          throw new Error("Untrusted SSH binary");
-        }
-      } finally {
-        await binaryDir.close();
-      }
+      await checkSshBinary(sshPath);
 
       const args = Object.freeze([
         "-F",

@@ -8,10 +8,9 @@ import type { Facts } from "../../src/domain/policy";
 import type { ResourceBoundary } from "../../src/domain/resource";
 
 const targets = [
-  { id: "server-1", alias: "test-prod" },
-  { id: "server-2", alias: "test-stage" },
+  { id: "test-prod", alias: "test-prod" },
+  { id: "test-stage", alias: "test-stage" },
 ] as const;
-const profile = { directory: "/home/node/.ssh", configFile: "config", targets };
 const sshPath = "/usr/bin/ssh";
 const live = process.env.SD_SSH_READY === "paths";
 const log = "/var/log/nginx/access.log";
@@ -55,6 +54,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     { openAudit },
     { openSsh, prepareSshDiagnostics },
     { createSshCommands },
+    { observeSshAliases },
     { resolveResource, startResourceRead },
     { createTargetResolver },
     { createSftp },
@@ -71,6 +71,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/client"),
     import("../../src/host/ssh/hostname"),
+    import("../../src/host/ssh/import"),
     import("../../src/host/ssh/resource"),
     import("../../src/host/ssh/target"),
     import("../../src/host/ssh/sftp"),
@@ -78,9 +79,13 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
   ]).finally(() => hook.deregister());
 
   const directory = await mkdtemp("/tmp/paths-");
-  const session = createSession(targets, "paths");
+  const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
+  const session = createSession(aliases.snapshot(), "paths");
+  await aliases.refresh();
+  const system = { aliases };
   t.after(async () => {
     try {
+      aliases.close();
       await session.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -90,6 +95,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
   session.setServers(
     chat,
     targets.map(({ id }) => id),
+    session.snapshot().revision,
   );
   const scope = session.scope(chat);
   const catalog = createCatalog(parseManifest);
@@ -123,7 +129,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
       resource.kind === "file" &&
       resource.access === "read" &&
       (resource.path === log ||
-        (resource.targetId === "server-1" &&
+        (resource.targetId === "test-prod" &&
           (resource.path === protectedLog || blocked.includes(resource.path))))
         ? "allow"
         : "deny",
@@ -149,7 +155,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
     describe: ({ action }) => ({ chat: "File reads", target: action.targetIds[0] ?? "" }),
   });
   const ssh = createSshCommands({
-    profile,
+    system,
     sshPath,
     session,
     catalog,
@@ -206,7 +212,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
 
   // The separate log mount requires an attestation. A directory path alone grants no SFTP route.
   const open = createSftp({
-    profile,
+    system,
     sshPath,
     session,
     controlledRoot: () => "/var/log/nginx",
@@ -244,9 +250,9 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
       return [entry.target, entry.status, entry.code, entry.stdout];
     }),
     [
-      ["server-1", "ok", 0, prod],
-      ["server-2", "ok", 0, stage],
-      ["server-1", "error", 1, undefined],
+      ["test-prod", "ok", 0, prod],
+      ["test-stage", "ok", 0, stage],
+      ["test-prod", "error", 1, undefined],
     ],
   );
   assert.ok(!JSON.stringify(entries).includes(marker));
@@ -259,7 +265,7 @@ await test("same name is not the same file", { skip: !live, timeout: 45_000 }, a
   }
 
   const script = await readFile(new URL("../environment/paths.sh", import.meta.url), "utf8");
-  const resolveTarget = createTargetResolver({ profile, sshPath, session });
+  const resolveTarget = createTargetResolver({ system, sshPath, session });
   const target = await resolveTarget(scope, targets[0].id);
   try {
     const boundary: ResourceBoundary = {

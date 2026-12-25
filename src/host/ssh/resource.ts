@@ -288,7 +288,7 @@ export async function resolveResource(
   if (Buffer.byteLength(path) > 4095 || Buffer.from(path).toString() !== path) return candidate;
 
   const diagnostics = await prepareSshDiagnostics();
-  if (signal?.revoked) {
+  if ((target.refresh && !(await target.refresh())) || signal?.revoked) {
     await diagnostics.close();
     return candidate;
   }

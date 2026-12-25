@@ -6,7 +6,7 @@ const file = `${root}/nginx [test] 'config'.bin`;
 const original = { "server-1": "66 0 10 254", "server-2": "65 0 10 255" };
 const octets = { "server-1": "\\102\\000\\012\\376", "server-2": "\\101\\000\\012\\377" };
 const external = "67 0 10 253";
-export const sftpCases = ["stale-destination", "allow"];
+export const sftpCases = ["stale-destination", "allow", "route-changed"];
 export const sftpMarker = "FULL_FILE_MARKER";
 
 const write = (exec, node, bytes) =>
@@ -28,7 +28,12 @@ export async function runSftpCases({ exec, observe, signal }, test) {
   for (const scenario of sftpCases) {
     for (const [node, bytes] of Object.entries(octets)) await write(exec, node, bytes);
     const stale = scenario === "stale-destination" ? "server-1" : undefined;
-    const running = test([`SD_SFTP_CASE=${scenario}`], `sftp-${scenario}`);
+    const hostname =
+      scenario === "route-changed" ? (await exec("server-2", ["/usr/bin/hostname"])).trimEnd() : "";
+    const running = test(
+      [`SD_SFTP_CASE=${scenario}`, `SD_SFTP_HOSTNAME=${hostname}`],
+      `sftp-${scenario}`,
+    );
     if (stale) {
       const completion = new AbortController();
       const stop = AbortSignal.any([signal, completion.signal].filter(Boolean));

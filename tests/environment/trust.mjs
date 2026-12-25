@@ -21,6 +21,7 @@ export async function prepareTrustServer(run) {
     `#!/bin/sh
 set -eu
 test "\${SSH_ORIGINAL_COMMAND-}" = /usr/bin/hostname
+test -z "\${SSH_TTY-}\${SSH_AUTH_SOCK-}\${DISPLAY-}"
 read -r marker < "${markerPath}"
 printf '%s\\n' "$marker" >> "${startsDir}/$marker"
 exec /usr/bin/hostname
@@ -39,7 +40,12 @@ export async function runTrustCases(run, test) {
 
   for (const [name, host, client, starts] of [
     ["trusted", enrolledHost, enrolledClient, 1],
-    ["replaced", `${server} ${otherKey}\n`, enrolledClient, 0],
+    [
+      "replaced",
+      enrolledHost.replace(new RegExp(`^${server} .*$`, "m"), `${server} ${otherKey}`),
+      enrolledClient,
+      0,
+    ],
   ]) {
     const marker = randomUUID();
     let failure;

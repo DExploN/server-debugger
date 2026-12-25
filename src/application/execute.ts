@@ -109,10 +109,17 @@ export function createExecution(ports: ExecutionPorts) {
   }
   const { pending, writes } = state;
 
-  async function prepareCandidate(scope: Scope, request: ActionRequest, final?: true) {
+  async function prepareCandidate(
+    scope: Scope,
+    request: ActionRequest,
+    final?: true,
+    expectedTransport?: string,
+  ) {
     try {
       return await (final
-        ? ports.prepareAction(scope, request, final)
+        ? expectedTransport === undefined
+          ? ports.prepareAction(scope, request, final)
+          : ports.prepareAction(scope, request, final, expectedTransport)
         : ports.prepareAction(scope, request));
     } catch {
       return undefined;
@@ -210,7 +217,9 @@ export function createExecution(ports: ExecutionPorts) {
         verdict = evaluate(plan, facts);
       }
       if (verdict === "deny") return undefined;
-      return verdict === "clarify" ? clarify : { plan, facts, candidate };
+      return verdict === "clarify"
+        ? clarify
+        : { plan, facts, candidate, transportFingerprint: result.transportFingerprint };
     }
 
     const current = () => authorized(scope, request.key) && (request.guard?.current() ?? true);
@@ -264,6 +273,7 @@ export function createExecution(ports: ExecutionPorts) {
       return denied;
     }
     const { plan, ticket } = review;
+    const { transportFingerprint } = prepared;
     const action = samePlan(initial.plan, plan)
       ? undefined
       : {
@@ -371,12 +381,16 @@ export function createExecution(ports: ExecutionPorts) {
       let local: PreparedAction["local"];
       try {
         if (ownsPlan(plan)) {
-          const refreshed = await prepareCandidate(scope, candidate, true);
+          const refreshed = await prepareCandidate(scope, candidate, true, transportFingerprint);
           local = refreshed?.local;
           if (!refreshed) {
             reply = prepareFailed;
-          } else if (ownsPlan(plan) && samePlan(plan, refreshed.plan)) {
-            latest.prepared = { facts: refreshed.facts, plan, candidate };
+          } else if (
+            ownsPlan(plan) &&
+            samePlan(plan, refreshed.plan) &&
+            transportFingerprint === refreshed.transportFingerprint
+          ) {
+            latest.prepared = { facts: refreshed.facts, plan, candidate, transportFingerprint };
             if (ports.approval.consume(ticket, plan) && ownsPlan(plan)) {
               audit.assertCanStart(intent);
               let result: Promise<Outcome> | undefined;
