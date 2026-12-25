@@ -12,6 +12,7 @@
   "[\"tests/contracts/local-settings.test.mjs\",\"Codex version selection distinguishes a new image from verified compatibility\"]",
   "[\"tests/contracts/local-settings.test.mjs\",\"Docker input snapshots omit unrelated local files\"]",
   "[\"tests/contracts/local-settings.test.mjs\",\"build settings select an exact UID and GID pair without evaluating dotenv\"]",
+  "[\"tests/contracts/local-settings.test.mjs\",\"desktop launcher reads current dotenv settings as literal values\"]",
   "[\"tests/contracts/outputs.test.mjs\",\"main build contains its CommonJS entry\"]",
   "[\"tests/contracts/outputs.test.mjs\",\"preload build contains one CommonJS chunk with only electron external\"]",
   "[\"tests/contracts/parallel.test.mjs\",\"parallel acceptance reports require completion and cleanup\"]",

@@ -1,4 +1,4 @@
-import { utf8Size } from "./disclosure";
+import { utf8Size } from "./disclosure.js";
 
 export type Stage = { readonly revision: string } & (
   | { readonly toolId: "cat"; readonly path: string }
