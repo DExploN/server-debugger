@@ -82,6 +82,7 @@ export function watchPlugins({
       }
       for (const id of ids) {
         if (installations.has(id)) continue;
+        catalog.observe(id);
         const previous = observed.get(id);
         if (!observed.has(id)) observed.set(id, undefined);
         let snapshot: Snapshot;
@@ -91,6 +92,7 @@ export function watchPlugins({
           if (stopped) break;
           if (installations.has(id) || observed.get(id) !== previous) continue;
           observed.set(id, undefined);
+          catalog.retireRead(id);
           catalog.invalidate(id);
           reportOnce(id, reason(error));
           continue;
@@ -104,11 +106,12 @@ export function watchPlugins({
         )
           continue;
         const attempt: NonNullable<typeof previous> = { fingerprint, building: true };
+        if (previous?.fingerprint !== fingerprint) catalog.retireRead(id);
         observed.set(id, attempt);
         const work = catalog
           .refresh(
             id,
-            () => preparePlugin(snapshot, runPlugin, build),
+            async () => ({ ...(await preparePlugin(snapshot, runPlugin, build)), fingerprint }),
             async () => {
               try {
                 return (await readPluginSnapshot(projectRoot, id)).fingerprint === fingerprint;

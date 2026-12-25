@@ -69,9 +69,9 @@ function isReadTemplateKey(key: unknown): key is TemplateKey {
   } catch {
     return false;
   }
-  if (!Array.isArray(value) || (value.length !== 4 && value.length !== 5)) return false;
+  if (!Array.isArray(value) || value.length < 4 || value.length > 6) return false;
 
-  const [utilityId, executable, args, effect, input] = value as unknown[];
+  const [utilityId, executable, args, effect, input, edition] = value as unknown[];
   return (
     typeof utilityId === "string" &&
     typeof executable === "string" &&
@@ -79,6 +79,8 @@ function isReadTemplateKey(key: unknown): key is TemplateKey {
     args.every(isKeyArgument) &&
     effect === "read" &&
     (value.length === 4 || isInputKey(input)) &&
+    (value.length < 6 ||
+      (typeof edition === "string" && /^(stock|local)\/[0-9a-f]{64}$/.test(edition))) &&
     JSON.stringify(value) === key
   );
 }
@@ -198,6 +200,26 @@ export async function openTemplateGrants(privateFile: string) {
   };
 
   return {
+    seed(template: Template) {
+      try {
+        const keys = parseGrants(readSnapshot(file, uid));
+        if (
+          !keys ||
+          keys.some((key) => {
+            const fields = JSON.parse(key) as unknown[];
+            return (
+              fields[0] === template.utilityId &&
+              typeof fields[5] === "string" &&
+              fields[5].startsWith("stock/")
+            );
+          })
+        )
+          return;
+        saveTemplate(reviewTemplate(template, saveTemplate).key);
+      } catch {
+        // A damaged profile grants no automatic execution.
+      }
+    },
     has(this: void, key: TemplateKey): boolean {
       try {
         return parseGrants(readSnapshot(file, uid))?.includes(key) ?? false;

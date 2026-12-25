@@ -22,6 +22,9 @@ export function createRefresh<T extends Revision>(
   const active = new Map<string, Entry>();
   const generations = new Map<string, object>();
   const listeners = new Set<() => void>();
+  const changed = () => {
+    for (const notify of listeners) notify();
+  };
 
   function retire(entry: Entry | undefined) {
     if (!entry) return;
@@ -37,12 +40,13 @@ export function createRefresh<T extends Revision>(
     }
     active.set(id, { value, users: 0, retired: false });
     retire(previous);
-    for (const notify of listeners) notify();
+    changed();
     return "published";
   }
 
   return {
     get: (id: string) => active.get(id)?.value,
+    changed,
     values: () => [...active.values()].map(({ value }) => value),
     publish,
     subscribe(this: void, notify: () => void) {
@@ -59,7 +63,7 @@ export function createRefresh<T extends Revision>(
       const entry = active.get(id);
       if (!active.delete(id)) return;
       retire(entry);
-      for (const notify of listeners) notify();
+      changed();
     },
     async refresh(
       id: string,

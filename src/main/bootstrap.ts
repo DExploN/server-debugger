@@ -1,11 +1,15 @@
 import { createWorkbenchApproval } from "./approval";
 import { createComparisons } from "./comparisons";
 import { openTemplateGrants } from "../host/storage/template-grants";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
-import { createCompiledPluginInvoker, createFileTools } from "../application/plugins/invoke";
+import {
+  createCompiledPluginInvoker,
+  createFileTools,
+  readTemplate,
+} from "../application/plugins/invoke";
 import { createArchiveActions } from "./archive";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
@@ -28,6 +32,7 @@ import { createContainerLogs } from "./container-logs";
 import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
+import shippedHostname from "../../plugins/hostname/plugin.json";
 
 async function startDesktop() {
   prepareDesktop();
@@ -43,6 +48,17 @@ async function startDesktop() {
   const templateGrants = await openTemplateGrants(
     join(app.getPath("userData"), "template-grants.json"),
   );
+  const pluginGrants = await openTemplateGrants(
+    join(app.getPath("userData"), "plugin-grants.json"),
+  );
+  for (const manifest of [shippedHostname]) {
+    const tool = catalog.registerStock(
+      manifest,
+      createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
+    );
+    const [template] = tool.templates;
+    if (template) pluginGrants.seed(readTemplate(tool, template));
+  }
   const sshPath = "/usr/bin/ssh";
   function facts(scope: Scope) {
     const { targetImport } = session.snapshot();
@@ -52,7 +68,7 @@ async function startDesktop() {
       ),
       grants: { serverIds: session.authorizedTargets(scope), containerDecisions: new Map() },
       resourceAccess: () => "deny" as const,
-      isTemplateAllowed: templateGrants.has,
+      isTemplateAllowed: (key: string) => pluginGrants.has(key) || templateGrants.has(key),
     };
   }
   const journal = await openAudit(app.getPath("userData"), {
@@ -139,7 +155,7 @@ async function startDesktop() {
     });
   const prompts = createWorkbenchApproval(session, {
     allowTemplate(template) {
-      const review = templateGrants.review(template);
+      const review = (template.edition ? pluginGrants : templateGrants).review(template);
       review.allowTemplate(review.key);
     },
     canDevelop: Boolean(drafts),

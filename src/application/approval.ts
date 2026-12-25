@@ -197,7 +197,7 @@ function describeCommand(
     const { kind, text, stdin } = command;
     return { kind, text, ...(stdin !== undefined && { stdin }) };
   }
-  const { utilityId, executable, description, effect, input } = command.template;
+  const { utilityId, executable, description, effect, input, edition } = command.template;
   const parameters: Record<string, string | number> = Object.create(null);
   if (utilityId === "cat" || utilityId === "ls") {
     for (const key of ["start_line", "end_line", "mask"]) {
@@ -226,6 +226,7 @@ function describeCommand(
       args,
       effect,
       ...(input && { input }),
+      ...(edition && { edition }),
     },
     parameters,
   };

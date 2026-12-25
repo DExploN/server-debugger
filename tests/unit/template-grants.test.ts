@@ -39,6 +39,31 @@ test("a private registry restores only the approved template", async () => {
   expect(reopened.has(otherKey)).toBe(false);
 });
 
+test("stock baseline and local approval bind to complete editions across restarts", async () => {
+  const root = await temporaryDirectory();
+  const file = join(root, "plugin-grants.json");
+  const first = { ...template, input: {}, edition: `stock/${"a".repeat(64)}` };
+  const changed = { ...first, edition: `stock/${"b".repeat(64)}` };
+  const local = { ...first, edition: `local/${"a".repeat(64)}` };
+  const store = await openTemplateGrants(file);
+  store.seed(first);
+  expect(store.has(templateKey(first))).toBe(true);
+  expect(store.has(templateKey(local))).toBe(false);
+  expect(store.has(savedKey)).toBe(false);
+  const review = store.review(local);
+  review.allowTemplate(review.key);
+
+  const reopened = await openTemplateGrants(file);
+  reopened.seed(changed);
+  expect(reopened.has(templateKey(first))).toBe(true);
+  expect(reopened.has(templateKey(local))).toBe(true);
+  expect(reopened.has(templateKey(changed))).toBe(false);
+  await writeFile(file, "{");
+  reopened.seed(changed);
+  expect(reopened.has(templateKey(changed))).toBe(false);
+  expect(await readFile(file, "utf8")).toBe("{");
+});
+
 test.each([
   ["symlink", savedGrants],
   ["plugins", savedGrants],

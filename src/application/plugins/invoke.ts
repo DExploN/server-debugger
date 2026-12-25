@@ -1,4 +1,4 @@
-import type { Plan } from "../../domain/action";
+import { readPageParameters, type Plan } from "../../domain/action";
 import type {
   PluginInvocation,
   PluginLimits,
@@ -26,13 +26,29 @@ import type {
   ToolInvocationOptions,
 } from "../ports";
 import type { Scope, Target } from "../session";
-import { catId, compareId, sshCommandId } from "./catalog";
+import { catId, compareId, lsId, sshCommandId } from "./catalog";
 import type { CompiledBundle, createCatalog } from "./catalog";
 import type { Lease } from "./refresh";
+import { matchesToolInput } from "./sdk-input";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe"> &
   Partial<Pick<ReturnType<typeof createCatalog>, "actionGuard">>;
 const actionId = "tool";
+
+export function readTemplate(
+  tool: NonNullable<ReturnType<Catalog["describe"]>>,
+  template: ToolSpec["templates"][number],
+) {
+  return {
+    utilityId: tool.id,
+    executable: template.executable,
+    args: template.args,
+    description: tool.description,
+    effect: "read" as const,
+    input: tool.input,
+    ...(tool.edition && { edition: tool.edition }),
+  };
+}
 
 function validString(
   value: unknown,
@@ -112,17 +128,19 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
   }
   const [template] = tool.templates;
   if (!template) return { status: "denied", code: "UNAVAILABLE" } as const;
-  if (tool.id === catId) {
+  if (tool.id === catId || tool.id === lsId) {
     if (
-      !hasFields(args, "target", "path") ||
+      !matchesToolInput(tool.input, args) ||
       !validString(args.target, tool.input.target) ||
       !validString(args.path, tool.input.path) ||
       !args.path.startsWith("/")
     ) {
       return { status: "denied", code: "INVALID" } as const;
     }
-    const { target, path } = args;
-    return { tool, alias: target, args: { target, path }, template, path } as const;
+    const { target, ...parameters } = args;
+    if (!readPageParameters(parameters, tool.id === lsId))
+      return { status: "denied", code: "INVALID" } as const;
+    return { tool, alias: target, args, template, path: args.path, parameters } as const;
   }
 
   if (tool.id === nginxLogsId) {
@@ -269,6 +287,13 @@ export function createToolInvoker(
       );
     }
     const { tool, args } = checked;
+    if (
+      options.diagnostic &&
+      (tool.id === catId || tool.id === lsId) &&
+      (!tool.streams.includes("stdout") || tool.result.maxBytes < 128 * 1024)
+    ) {
+      return { status: "denied", code: "UNAVAILABLE" };
+    }
     const input = { toolId: tool.id, revision: tool.revision, args };
     const reply = await execute(scope, {
       key: { ...call.key, actionId },
@@ -291,6 +316,7 @@ export function createToolInvoker(
     if (reply.status === "denied") return reply;
 
     const { output, result: _result, ...status } = reply;
+    if (status.page) return { ...status, ...(output && { output }) };
     return output
       ? {
           ...status,
@@ -396,15 +422,8 @@ export function createToolPreparation(
               ? checked.command
               : {
                   kind: "template",
-                  template: {
-                    utilityId: tool.id,
-                    executable: checked.template.executable,
-                    args: checked.template.args,
-                    description: tool.description,
-                    effect: "read",
-                    input: tool.input,
-                  },
-                  parameters: path === undefined ? {} : { path },
+                  template: readTemplate(tool, checked.template),
+                  parameters: "parameters" in checked ? checked.parameters : {},
                 },
         },
       },

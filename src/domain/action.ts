@@ -25,6 +25,7 @@ export interface Template {
   readonly args: readonly (string | Substitution)[];
   readonly effect: Effect;
   readonly input?: TemplateInput;
+  readonly edition?: string;
 }
 
 export function isHostnameTemplate(template: Pick<Template, "executable" | "args">): boolean {
@@ -32,9 +33,20 @@ export function isHostnameTemplate(template: Pick<Template, "executable" | "args
 }
 
 export function isCatTemplate(template: Pick<Template, "executable" | "args">): boolean {
+  return isPathTemplate(template, "/usr/bin/cat");
+}
+
+export function isListTemplate(template: Pick<Template, "executable" | "args">): boolean {
+  return isPathTemplate(template, "/usr/bin/ls");
+}
+
+function isPathTemplate(
+  template: Pick<Template, "executable" | "args">,
+  executable: string,
+): boolean {
   const [separator, path] = template.args;
   return (
-    template.executable === "/usr/bin/cat" &&
+    template.executable === executable &&
     template.args.length === 2 &&
     separator === "--" &&
     typeof path === "object" &&
@@ -43,6 +55,41 @@ export function isCatTemplate(template: Pick<Template, "executable" | "args">): 
     path.parameter === "path" &&
     Reflect.ownKeys(path).length === 2
   );
+}
+
+export function readPageParameters(
+  parameters: Readonly<Record<string, unknown>>,
+  directory: boolean,
+) {
+  const {
+    path,
+    start_line = 1,
+    end_line = Number.MAX_SAFE_INTEGER,
+    continuation,
+    mask = "*",
+  } = parameters;
+  const allowed = directory
+    ? ["path", "mask", "continuation"]
+    : ["path", "start_line", "end_line", "continuation"];
+  if (
+    typeof path !== "string" ||
+    !path.startsWith("/") ||
+    path.includes("\0") ||
+    Object.keys(parameters).some((key) => !allowed.includes(key)) ||
+    typeof start_line !== "number" ||
+    typeof end_line !== "number" ||
+    !Number.isSafeInteger(start_line) ||
+    !Number.isSafeInteger(end_line) ||
+    start_line < 1 ||
+    end_line < start_line ||
+    typeof mask !== "string" ||
+    mask.includes("\0") ||
+    mask.includes("/") ||
+    (continuation !== undefined &&
+      (typeof continuation !== "string" || !/^[0-9a-f-]{36}$/.test(continuation)))
+  )
+    return;
+  return { path, startLine: start_line, endLine: end_line, mask, continuation };
 }
 
 export type TemplateKey = string;
@@ -69,6 +116,7 @@ export function templateKey(template: Template): TemplateKey {
     args,
     template.effect,
     ...(input ? [input] : []),
+    ...(template.edition ? [template.edition] : []),
   ]);
 }
 

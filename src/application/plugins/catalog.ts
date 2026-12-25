@@ -2,15 +2,16 @@ import type { PluginStart } from "../../contracts/plugin-runtime";
 import type { ActionGuard } from "../ports";
 import { createRefresh } from "./refresh";
 import type { ToolSpec, ToolSummary } from "../../contracts/plugin";
-import { isCatTemplate, isHostnameTemplate } from "../../domain/action";
+import { isCatTemplate, isHostnameTemplate, isListTemplate } from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
 import { isNginxLogsTemplate, nginxLogsId } from "../../domain/container";
 import type { Scope } from "../session";
 
 export const sshCommandId = "ssh-command";
 export const catId = "cat";
+export const lsId = "ls";
 export const compareId = "nginx-compare";
-type PublishedTool = ToolSpec & { readonly revision: string };
+type PublishedTool = ToolSpec & { readonly revision: string; readonly edition?: string };
 export type CompiledBundle = Pick<PluginStart, "entry" | "modules">;
 interface Publication {
   readonly revision: string;
@@ -28,9 +29,16 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
     undefined,
     (left, right) => left.contents === right.contents,
   );
+  const stock = new Map<string, Publication>();
+  const local = new Set<string>();
+  const get = (id: string) => tools.get(id) ?? (local.has(id) ? undefined : stock.get(id));
+  const values = () => [
+    ...tools.values(),
+    ...[...stock.values()].filter(({ tool }) => get(tool.id) === stock.get(tool.id)),
+  ];
   let generation = 0;
 
-  function prepare(raw: unknown, bundle?: CompiledBundle) {
+  function prepare(raw: unknown, bundle?: CompiledBundle, edition?: string) {
     try {
       const spec = parseManifest(raw);
       const [template] = spec.templates;
@@ -50,17 +58,19 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
             spec.result.type === "text" &&
             (spec.id === catId
               ? isCatTemplate(template)
-              : spec.id === "grep" || spec.id === "tail"
-                ? pipelineInput(spec, spec.id) !== undefined
-                : spec.id === nginxLogsId
-                  ? isNginxLogs
-                  : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
+              : spec.id === lsId
+                ? isListTemplate(template)
+                : spec.id === "grep" || spec.id === "tail"
+                  ? pipelineInput(spec, spec.id) !== undefined
+                  : spec.id === nginxLogsId
+                    ? isNginxLogs
+                    : isHostnameTemplate(template) && Object.keys(spec.input).length === 1);
       if (spec.program ? !bundle : !supported || bundle) {
         return { code: "UNSUPPORTED", message: "Unsupported plugin implementation" } as const;
       }
       const revision = String(++generation);
-      const contents = JSON.stringify(spec);
-      const tool: PublishedTool = { ...spec, revision };
+      const contents = JSON.stringify([spec, edition, bundle]);
+      const tool: PublishedTool = { ...spec, revision, ...(edition && { edition }) };
       return {
         code: "OK",
         value: { revision, contents, tool, ...(bundle && { bundle }) },
@@ -77,6 +87,13 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
   }
 
   return {
+    registerStock(raw: unknown, fingerprint: string) {
+      const prepared = prepare(raw, undefined, `stock/${fingerprint}`);
+      if (prepared.code !== "OK") throw new Error(prepared.code);
+      const { value } = prepared;
+      stock.set(value.tool.id, value);
+      return value.tool;
+    },
     register(raw: unknown) {
       const prepared = prepare(raw);
       if (prepared.code !== "OK") return prepared;
@@ -92,14 +109,15 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       prepareBundle: () => Promise<{
         raw: unknown;
         bundle?: CompiledBundle;
+        fingerprint?: string;
       }>,
       stillPresent: (current: () => boolean) => Promise<boolean>,
     ) {
       return tools.refresh(
         id,
         async () => {
-          const { raw, bundle } = await prepareBundle();
-          const prepared = prepare(raw, bundle);
+          const { raw, bundle, fingerprint } = await prepareBundle();
+          const prepared = prepare(raw, bundle, fingerprint && `local/${fingerprint}`);
           if (prepared.code !== "OK") throw new Error(prepared.code);
           if (prepared.value.tool.id !== id) throw new Error("ID_MISMATCH");
           return prepared.value;
@@ -107,8 +125,21 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         stillPresent,
       );
     },
+    observe(id: string) {
+      const hadStock = !local.has(id) && stock.has(id) && !tools.get(id);
+      local.add(id);
+      if (hadStock) tools.changed();
+    },
+    retireRead(id: string) {
+      const tool = tools.get(id)?.tool;
+      if (tool?.edition && tool.templates.length && !tool.program) tools.remove(id);
+    },
     invalidate: tools.invalidate,
-    remove: tools.remove,
+    remove(id: string) {
+      const restoresStock = local.delete(id) && stock.has(id) && !tools.get(id);
+      tools.remove(id);
+      if (restoresStock) tools.changed();
+    },
     subscribe: tools.subscribe,
     acquire(this: void, id: string, revision: string) {
       const lease = tools.acquire(id, revision);
@@ -119,7 +150,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       };
     },
     actionGuard(id: string, revision: string, parent?: ActionGuard): ActionGuard {
-      const current = () => tools.get(id)?.revision === revision && (parent?.current() ?? true);
+      const current = () => get(id)?.revision === revision && (parent?.current() ?? true);
       return {
         current,
         subscribe(cancel) {
@@ -147,8 +178,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
     },
     search(this: void, _scope: Scope, query: string): ToolSummary[] {
       const term = query.trim().toLowerCase();
-      return tools
-        .values()
+      return values()
         .map(({ tool }) => tool)
         .filter((tool) =>
           [tool.id, tool.name, tool.description].some((part) => part.toLowerCase().includes(term)),
@@ -156,7 +186,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         .map(summary);
     },
     describeProgram(this: void, _scope: Scope, id: string) {
-      const tool = tools.get(id)?.tool;
+      const tool = get(id)?.tool;
       if (!tool?.program) return;
       return {
         id,
@@ -166,7 +196,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       };
     },
     describe(this: void, _scope: Scope, id: string): PublishedTool | undefined {
-      const tool = tools.get(id)?.tool;
+      const tool = get(id)?.tool;
       return tool && (JSON.parse(JSON.stringify(tool)) as PublishedTool);
     },
   };

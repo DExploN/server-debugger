@@ -622,7 +622,7 @@ export function createPluginWorkspace({
           try {
             const result = await catalog.refresh(
               id,
-              () => Promise.resolve(prepared),
+              () => Promise.resolve({ ...prepared, fingerprint: candidate.fingerprint }),
               async (current) => {
                 await checkGeneration();
                 await checkRoot();
