@@ -42,6 +42,11 @@ function commandPrompt(prompt: ApprovalPrompt, canDevelop: boolean): CommandProm
         ? containerCommandText(containerId, { kind: restart ? "restart" : "logs" })
         : [command.template.executable, ...words].join(" ");
     args.unshift(`Исполняемый файл ${command.template.executable}`);
+    if (command.template.edition) args.push(`Редакция ${command.template.edition}`);
+    for (const field of ["start_line", "end_line", "mask"]) {
+      const value = command.parameters[field];
+      if (value !== undefined) args.push(`${field}: ${value}`);
+    }
     for (const [name, field] of Object.entries(command.template.input ?? {})) {
       const range =
         field.type === "string"
@@ -54,6 +59,11 @@ function commandPrompt(prompt: ApprovalPrompt, canDevelop: boolean): CommandProm
       );
     }
   }
+  const purpose = restart
+    ? "В docker compose параметр -p shop выбирает проект shop, а restart nginx перезапускает контейнеры сервиса nginx. Проверенная команда перезапустит один указанный экземпляр и может прервать его работу."
+    : template?.executable === "/usr/bin/hostname"
+      ? "Прочитать имя выбранного сервера"
+      : (template?.description ?? "Выполнить предложенную SSH-команду");
   return {
     kind: prompt.templateId ? "template" : "command",
     id,
@@ -61,11 +71,9 @@ function commandPrompt(prompt: ApprovalPrompt, canDevelop: boolean): CommandProm
     containerId: containerId ?? "",
     text,
     stdin: command.kind === "text" ? (command.stdin ?? null) : null,
-    purpose: restart
-      ? "В docker compose параметр -p shop выбирает проект shop, а restart nginx перезапускает контейнеры сервиса nginx. Проверенная команда перезапустит один указанный экземпляр и может прервать его работу."
-      : template?.executable === "/usr/bin/hostname"
-        ? "Прочитать имя выбранного сервера"
-        : (template?.description ?? "Выполнить предложенную SSH-команду"),
+    purpose: prompt.diagnostic
+      ? `${purpose}. Согласие разрешает передать разрешённый вывод агенту этого чата.`
+      : purpose,
     effect,
     warning: warning ?? "",
     edited: prompt.edited === true,

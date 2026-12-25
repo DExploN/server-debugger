@@ -42,6 +42,7 @@ interface Review {
   readonly deadline: number;
   readonly evaluate?: (plan: Plan) => Verdict;
   readonly guard?: ActionGuard;
+  readonly diagnostic?: true;
 }
 
 type ApprovedVerdict = Exclude<Verdict, "deny" | "clarify">;
@@ -52,6 +53,7 @@ interface ProposalChecks {
   readonly guard?: ActionGuard;
   readonly evaluate: (plan: Plan) => Verdict;
   readonly editable?: boolean;
+  readonly diagnostic?: true;
   onPublished?(this: void): void;
   revise(plan: Plan, input: unknown, current: () => boolean): Promise<Plan | undefined>;
 }
@@ -197,6 +199,12 @@ function describeCommand(
   }
   const { utilityId, executable, description, effect, input } = command.template;
   const parameters: Record<string, string | number> = Object.create(null);
+  if (utilityId === "cat" || utilityId === "ls") {
+    for (const key of ["start_line", "end_line", "mask"]) {
+      const value = command.parameters[key];
+      if (typeof value === "string" || typeof value === "number") parameters[key] = value;
+    }
+  }
   const args = command.template.args.map((arg) => {
     if (typeof arg === "string") return arg;
     const { type, parameter } = arg;
@@ -211,7 +219,14 @@ function describeCommand(
   });
   return {
     kind: "template",
-    template: { utilityId, executable, description, args, effect, ...(input && { input }) },
+    template: {
+      utilityId,
+      executable,
+      description,
+      args,
+      effect,
+      ...(input && { input }),
+    },
     parameters,
   };
 }
@@ -355,6 +370,7 @@ export function createApproval(ports: ApprovalPorts) {
       ...(edited && { edited: true }),
       ...(editable && { editable: true }),
       ...(templateId && { templateId }),
+      ...(review.diagnostic && { diagnostic: true }),
     };
     const answer = Promise.withResolvers<Decision>();
     const cancel = () => finish(deny);
@@ -436,6 +452,7 @@ export function createApproval(ports: ApprovalPorts) {
         ...(checks?.filePreview && { filePreview: checks.filePreview }),
         ...(checks && { evaluate: (plan: Plan) => checks.evaluate(plan) }),
         ...(checks?.guard && { guard: checks.guard }),
+        ...(checks?.diagnostic && { diagnostic: true }),
       };
       let edited = false;
 

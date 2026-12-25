@@ -120,7 +120,7 @@ export function createAudit(options: AuditOptions, store: AuditStore): Audit {
       return conflictKeys(plan, store);
     },
 
-    async prepare(plan, identity) {
+    async prepare(plan, identity, sessionOutput) {
       if (failed) throw auditIoError();
       const { sessionId: session, chatId } = plan.scope;
       const { kind, targetIds } = plan.action;
@@ -151,9 +151,24 @@ export function createAudit(options: AuditOptions, store: AuditStore): Audit {
         serverId,
         fingerprint,
         effect: plan.effect,
-        delivery: plan.delivery,
+        delivery: sessionOutput ? "private" : plan.delivery,
         resourceKeys: conflictKeys(plan, store),
-        fields: safeIntent(plan, options),
+        fields: safeIntent(
+          plan,
+          sessionOutput
+            ? {
+                ...options,
+                describe: (approved) => {
+                  const { chat, target } = options.describe(approved);
+                  return {
+                    chat,
+                    target,
+                    text: { value: "Диагностическая SSH-операция", sources: ["public"] },
+                  };
+                },
+              }
+            : options,
+        ),
       };
       return enqueue(async () => {
         if (failed) throw auditIoError();

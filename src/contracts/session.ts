@@ -74,9 +74,29 @@ export interface ContainerLogView {
   readonly stdout: string;
   readonly stderr: string;
   readonly truncated: boolean;
+  readonly command?: string;
+  readonly error?: string;
+  readonly format?: "utf8" | "base64" | "json";
 }
 
 export function isContainerLogView(value: unknown): value is ContainerLogView {
+  if (
+    hasFields(value, "stdout", "stderr", "truncated", "command", "error") ||
+    hasFields(value, "stdout", "stderr", "truncated", "command", "error", "format")
+  ) {
+    const format = "format" in value ? value.format : undefined;
+    const limit = format === "base64" ? Math.ceil((128 * 1024) / 3) * 4 : 128 * 1024;
+    return (
+      typeof value.stdout === "string" &&
+      typeof value.stderr === "string" &&
+      typeof value.error === "string" &&
+      (format === undefined || format === "utf8" || format === "base64" || format === "json") &&
+      value.stdout.length + value.stderr.length + value.error.length <= limit &&
+      typeof value.command === "string" &&
+      value.command.length <= 65_536 &&
+      typeof value.truncated === "boolean"
+    );
+  }
   return (
     hasFields(value, "stdout", "stderr", "truncated") &&
     typeof value.stdout === "string" &&

@@ -274,6 +274,7 @@ export function createToolInvoker(
       key: { ...call.key, actionId },
       utilityVersion: tool.version,
       input,
+      ...(options.diagnostic && !pluginRecipient && { diagnostic: true as const }),
       ...(tool.id === sshCommandId && {
         editCommand: (command: string, serverId: string, original: Plan) => ({
           ...input,

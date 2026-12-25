@@ -23,8 +23,8 @@ export type DiagnosticInput =
   | { tool: "describe_tool"; toolId: string }
   | { tool: "execute_tool"; toolId: string; revision: string; args: Record<string, unknown> };
 
-export function toolResponse(success: boolean, value: unknown) {
-  const { value: clipped, truncated } = truncateValue(JSON.stringify(value), 32_768);
+export function toolResponse(success: boolean, value: unknown, maxBytes = 32_768) {
+  const { value: clipped, truncated } = truncateValue(JSON.stringify(value), maxBytes);
   const text = truncated ? clipped + "\n[truncated]" : clipped;
   return { success, contentItems: [{ type: "inputText" as const, text }] };
 }
@@ -71,8 +71,10 @@ export async function handleToolCall(
         { guard },
       );
       const success = reply.status === "ok" && !reply.code;
+      const fullOutput =
+        input.toolId === "ssh-command" || (reply.status !== "denied" && reply.page);
       return {
-        response: toolResponse(success, reply),
+        response: toolResponse(success, reply, fullOutput ? 800_000 : undefined),
         replay: toolResponse(success, {
           status: reply.status,
           ...(reply.code && { code: reply.code }),

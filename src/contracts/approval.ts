@@ -35,6 +35,7 @@ type Command =
   | {
       readonly kind: "template";
       readonly template: {
+        readonly edition?: string;
         readonly utilityId: string;
         readonly executable: string;
         readonly description: string;
@@ -82,6 +83,7 @@ export interface ApprovalPrompt {
   readonly edited?: true;
   readonly editable?: true;
   readonly templateId?: string;
+  readonly diagnostic?: true;
   readonly effect: "read" | "write" | "unknown";
   readonly delivery: "agent" | "private" | "save";
 }

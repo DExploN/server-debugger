@@ -117,12 +117,51 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   const errorEntry = (await audit.entries({})).at(-1);
   assert.equal(errorEntry?.status, "error");
   assert.equal(errorEntry?.stderr, undefined);
+  const continuationMarker = `${marker}-diagnostic`;
+  const approvedText = `IFS= read -r value; printf '%s' "$value"; printf '%s' '${continuationMarker}' >&2; exit 7`;
+  const diagnosticArgs = {
+    target: "test-prod",
+    command: approvedText,
+    stdin: `${continuationMarker}\n`,
+  };
+  const diagnostic = core.agent(a, "ssh-command", "diagnostic", diagnosticArgs);
+  const completedDiagnostic = core.call(a, "ssh-command", "diagnostic", diagnosticArgs);
+  const genericDuplicate = core.invoke(a, completedDiagnostic);
+  const nestedDuplicate = core.invoke(a, completedDiagnostic, true);
+  await allow();
+  const diagnosticReply = await diagnostic;
+  assert.equal(diagnosticReply.status, "error");
+  assert.ok("output" in diagnosticReply);
+  assert.equal(diagnosticReply.output?.code, 7);
+  assert.equal(diagnosticReply.output?.stdout?.value, continuationMarker);
+  assert.equal(diagnosticReply.output?.stderr?.value, continuationMarker);
+  assert.deepEqual(await genericDuplicate, { status: "error" });
+  assert.deepEqual(await nestedDuplicate, { status: "error" });
+  const diagnosticRow = (await audit.entries({})).at(-1);
+  assert.ok(diagnosticRow?.type === "SSH");
+  const visible = core.consoleOutput.read(a.chatId, diagnosticRow.seq);
+  assert.equal(visible?.command, approvedText);
+  assert.equal(visible?.stdout, continuationMarker);
+  assert.equal(core.consoleOutput.read(b.chatId, diagnosticRow.seq), undefined);
+
+  const large = core.agent(a, "ssh-command", "large", {
+    target: "test-prod",
+    command: "/usr/bin/head -c 131073 /dev/zero | /usr/bin/tr '\\000' x",
+  });
+  await allow();
+  const largeReply = await large;
+  assert.ok(largeReply.status === "ok" && largeReply.output?.truncated);
+  assert.equal(largeReply.output.stdout?.value, "x".repeat(128 * 1024));
+
   const rawJournal = await journalFiles(core.profile);
   const privateExport = (await archive.exportLog(owner, { kind: "live" }, {})).bytes;
   const finalArchive = archive.load(owner, privateExport);
   const reexport = (await archive.exportLog(owner, { kind: "archive", id: finalArchive.id }, {}))
     .bytes;
   assert.deepEqual(reexport, privateExport);
+  assert.deepEqual(leakSites({ rawJournal, privateExport, reexport }, [continuationMarker]), []);
+  await core.session.closeChat(a.chatId);
+  assert.equal(core.consoleOutput.read(a.chatId, diagnosticRow.seq), undefined);
   const report = { status: "ok", chronology: rows.map(({ seq, type }) => [seq, type]) };
   assert.equal(Buffer.concat(core.remoteStderr).toString(), privateStderr);
   assert.deepEqual(

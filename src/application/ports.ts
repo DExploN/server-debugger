@@ -5,7 +5,7 @@ import type { Plan } from "../domain/action";
 import type { Facts } from "../domain/policy";
 import type { ActionGuard, createApproval, Resolution } from "./approval";
 import type { FilePreview } from "../contracts/files";
-import type { Audit, Outcome } from "./audit-types";
+import type { Audit, DiagnosticPage, Outcome } from "./audit-types";
 import type { createResults } from "./results";
 import type { Scope, Session } from "./session";
 
@@ -26,6 +26,7 @@ export interface PluginRecipient {
 export interface ToolInvocationOptions {
   readonly guard?: ActionGuard;
   readonly pluginRecipient?: PluginRecipient;
+  readonly diagnostic?: true;
 }
 
 export interface ActionRequest extends ToolInvocationOptions {
@@ -50,6 +51,7 @@ export type ActionReply =
         | "PREPARE_FAILED"
         | "INVALID"
         | "STALE"
+        | "SOURCE_CHANGED"
         | "UNAVAILABLE"
         | "DENIED";
     }
@@ -59,6 +61,7 @@ export type ActionReply =
       readonly reason?: NonNullable<Outcome["reason"]>;
       readonly truncated?: true;
       readonly output?: DeliveredOutput;
+      readonly page?: DiagnosticPage;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;
       readonly comparison?: SdkComparison;

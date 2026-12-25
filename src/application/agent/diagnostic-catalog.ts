@@ -50,7 +50,7 @@ export function createDiagnosticCatalog({
     describe,
     async invokeTool(scope, call, options) {
       const tool = describe(scope, call.toolId);
-      if (!tool?.program) return invokeTool(scope, call, options);
+      if (!tool?.program) return invokeTool(scope, call, { ...options, diagnostic: true });
       if (tool.revision !== call.revision) return { status: "denied", code: "STALE" };
       if (!matchesToolInput(tool.input, call.args)) return { status: "denied", code: "INVALID" };
       const { guard } = options;

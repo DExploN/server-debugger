@@ -21,6 +21,7 @@ import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { createSftp } from "../../src/host/ssh/sftp";
+import { createContainerLogs } from "../../src/main/container-logs";
 import { createOperator } from "./operator";
 
 const targets = [
@@ -137,7 +138,12 @@ export async function initiate(directory: string, sessionId: string) {
     results,
     maxPending: 8,
   };
-  const execute = createExecution({ ...ssh, ...execution });
+  const consoleOutput = createContainerLogs(session);
+  const execute = createExecution({
+    ...ssh,
+    ...execution,
+    publishContainerLog: consoleOutput.publish,
+  });
   const openSftp = (root: string) =>
     createSftp({
       profile,
@@ -176,7 +182,12 @@ export async function initiate(directory: string, sessionId: string) {
     const request = call(scope, toolId, callId, args);
     const { profileId, dialogId, turnId } = request.key;
     const response = await handleToolCall(
-      { search: catalog.search, describe: catalog.describe, invokeTool },
+      {
+        search: catalog.search,
+        describe: catalog.describe,
+        invokeTool: (owner, tool, options) =>
+          invokeTool(owner, tool, { ...options, diagnostic: true }),
+      },
       { scope, profileId, threadId: dialogId, turnId },
       callId,
       { tool: "execute_tool", toolId, revision: request.revision, args },
@@ -249,6 +260,7 @@ export async function initiate(directory: string, sessionId: string) {
     operator,
     audit,
     archive,
+    consoleOutput,
     starts,
     remoteStderr,
     protocol,

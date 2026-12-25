@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ArchiveEntry, ArchiveView, AuditEntry, AuditFilter } from "../../../contracts/audit";
+import type { ContainerLogView } from "../../../contracts/session";
 import { ide } from "../../platform/ide";
 import { Dialog } from "../../ui/Dialog";
 
@@ -34,10 +35,47 @@ function operationDetails(row: ArchiveEntry) {
   }
 }
 
-function Operation({ row, chatLabel }: { row: ArchiveEntry; chatLabel: string }) {
+function Operation({
+  row,
+  chatLabel,
+  live,
+}: {
+  row: ArchiveEntry;
+  chatLabel: string;
+  live: boolean;
+}) {
   const modern = "version" in row;
   const code = "code" in row ? row.code : undefined;
   const details = operationDetails(row);
+  const [output, setOutput] = useState<ContainerLogView | null>();
+  const [open, setOpen] = useState(false);
+  const { chatId, seq } = row;
+  useEffect(() => {
+    if (!live || !open) return;
+    let revision = 0;
+    function refresh() {
+      const own = ++revision;
+      setOutput(undefined);
+      void ide.readContainerLog(chatId, seq).then(
+        (value) => {
+          if (own === revision) setOutput(value.command === undefined ? null : value);
+        },
+        () => {
+          if (own === revision) setOutput(null);
+        },
+      );
+    }
+    const unsubscribe = ide.onChange(refresh);
+    refresh();
+    return () => {
+      revision++;
+      unsubscribe();
+    };
+  }, [chatId, live, open, seq]);
+  function show(value: boolean) {
+    setOutput(undefined);
+    setOpen(value);
+  }
   return (
     <article>
       <strong>
@@ -52,7 +90,36 @@ function Operation({ row, chatLabel }: { row: ArchiveEntry; chatLabel: string })
         </div>
       )}
       {details.some(Boolean) && <pre>{details.filter(Boolean).join("\n")}</pre>}
-      {row.text && <pre>{row.text}</pre>}
+      {((open && output?.command) || row.text) && (
+        <pre>{(open && output?.command) || row.text}</pre>
+      )}
+      {live && modern && row.type === "SSH" && (
+        <>
+          <button type="button" aria-expanded={open} onClick={() => show(!open)}>
+            {open ? "Свернуть вывод" : "Показать вывод"}
+          </button>
+          {open &&
+            (output === null ? (
+              <p>Вывод недоступен.</p>
+            ) : (
+              output && (
+                <div>
+                  <pre>
+                    stdout{output.format === "base64" ? " (base64)" : ""}
+                    {"\n"}
+                    {output.stdout}
+                  </pre>
+                  <pre>
+                    stderr{"\n"}
+                    {output.stderr}
+                  </pre>
+                  {output.error && <pre>{output.error}</pre>}
+                  {output.truncated && <p>Вывод усечён.</p>}
+                </div>
+              )
+            ))}
+        </>
+      )}
       {modern && row.stdout !== undefined && (
         <pre>
           stdout{"\n"}
@@ -238,7 +305,14 @@ export function Console({ chatId, onClose }: { chatId?: string; onClose: () => v
         {shown
           ? matches
               .slice(0, shown)
-              .map((row) => <Operation key={row.seq} row={row} chatLabel={chatLabel(row.chatId)} />)
+              .map((row) => (
+                <Operation
+                  key={`${archive?.id ?? "live"}:${row.chatId}:${row.seq}`}
+                  row={row}
+                  chatLabel={chatLabel(row.chatId)}
+                  live={!archive}
+                />
+              ))
           : "Нет операций"}
       </div>
       <div className="console-controls">

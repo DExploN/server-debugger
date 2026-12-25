@@ -1,7 +1,7 @@
 import { hasFields } from "./fields";
 import type { Action, Plan } from "../domain/action";
 import { containerOperation } from "../domain/container";
-import { classify, truncateValue } from "../domain/disclosure";
+import { classify, truncateValue, utf8Size } from "../domain/disclosure";
 import { evaluate } from "../domain/policy";
 import type { Facts } from "../domain/policy";
 import { samePlan, snapshotPlan } from "./approval";
@@ -23,14 +23,18 @@ const denied = { status: "denied" } as const;
 const reused = { status: "denied", code: "ID_REUSED" } as const;
 const clarify = { status: "denied", code: "CLARIFY" } as const;
 const prepareFailed = { status: "denied", code: "PREPARE_FAILED" } as const;
+const sourceChanged = { status: "denied", code: "SOURCE_CHANGED" } as const;
 const auditIo = { status: "denied", code: "AUDIT_IO" } as const;
 const notSent = { status: "notSent" } as const;
 const unknown = { status: "unknown" } as const;
 
-function publicText(field: DeliveredOutput["stdout"]) {
-  const value = publicValue(field);
+function responseText(field: DeliveredOutput["stdout"], allowPrivate: boolean, maxBytes: number) {
+  const value =
+    allowPrivate && field && classify(field.sources) !== "secret"
+      ? field.value
+      : publicValue(field);
   if (value !== undefined) {
-    const { value: clipped, truncated } = truncateValue(value, 4096);
+    const { value: clipped, truncated } = truncateValue(value, maxBytes);
     return { text: { value: clipped, sources: ["public"] as const }, truncated };
   }
 }
@@ -44,6 +48,7 @@ interface Pending {
   readonly owner: Scope;
   readonly fingerprint: string;
   readonly recipient: object | undefined;
+  readonly diagnostic: boolean;
   started: boolean;
   readonly reply: Promise<ActionReply>;
 }
@@ -121,7 +126,8 @@ export function createExecution(ports: ExecutionPorts) {
           ? ports.prepareAction(scope, request, final)
           : ports.prepareAction(scope, request, final, expectedTransport)
         : ports.prepareAction(scope, request));
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message === "SOURCE_CHANGED") return sourceChanged;
       return undefined;
     }
   }
@@ -163,6 +169,7 @@ export function createExecution(ports: ExecutionPorts) {
       const candidate = { ...request, input };
       const result = await prepareCandidate(scope, candidate);
       if (!result) return prepareFailed;
+      if ("status" in result) return current() ? result : undefined;
       if (!current() || !ownsPlan(result.plan)) return undefined;
       const plan = snapshotPlan(result.plan);
       if (original && !sameTransport(original.action, plan.action)) {
@@ -210,6 +217,7 @@ export function createExecution(ports: ExecutionPorts) {
         if (!current() || !ownsPlan(plan)) return undefined;
         const refreshed = await prepareCandidate(scope, candidate);
         if (!refreshed) return prepareFailed;
+        if ("status" in refreshed) return current() ? refreshed : undefined;
         if (!current() || !samePlan(plan, refreshed.plan) || !ownsPlan(refreshed.plan)) {
           return undefined;
         }
@@ -230,6 +238,7 @@ export function createExecution(ports: ExecutionPorts) {
     const latest: { prepared: Awaited<ReturnType<typeof prepare>> } = { prepared: initial };
     const review = await ports.approval.propose(initial.plan, {
       ...(request.guard && { guard: request.guard }),
+      ...(request.diagnostic && !request.pluginRecipient && { diagnostic: true }),
       ...(request.filePreview && { filePreview: request.filePreview }),
       editable: request.editCommand !== undefined,
       ...(request.onPublished && { onPublished: request.onPublished }),
@@ -296,6 +305,10 @@ export function createExecution(ports: ExecutionPorts) {
     const canDeliver = () =>
       authorized(scope, request.key) &&
       (request.guard?.afterStart?.() ?? request.guard?.current() ?? true);
+    const diagnostic =
+      request.diagnostic === true &&
+      request.pluginRecipient === undefined &&
+      plan.action.kind === "ssh";
 
     function deliver(outcome: Outcome): Exclude<ActionReply, { status: "denied" }> {
       const { status, reason } = outcome;
@@ -329,11 +342,37 @@ export function createExecution(ports: ExecutionPorts) {
           ...(result.kind !== "denied" && result.kind !== "page" && { result }),
         };
       }
-      if (plan.delivery !== "agent") return reply;
+      if (plan.delivery !== "agent" && !diagnostic) return reply;
 
-      const stdout = publicText(outcome.stdout);
-      const stderr = publicText(outcome.stderr);
-      const errorText = publicText(outcome.errorText);
+      if (outcome.page && diagnostic) {
+        const value = publicValue(outcome.stdout);
+        return value === undefined
+          ? { status: "withheld" }
+          : {
+              ...reply,
+              page: outcome.page,
+              output: {
+                status,
+                stdout: { value, sources: ["public"] },
+                ...(outcome.code !== undefined && { code: outcome.code }),
+                ...(!outcome.page.end && { truncated: true }),
+              },
+            };
+      }
+      const allowPrivate =
+        diagnostic &&
+        plan.action.kind === "ssh" &&
+        plan.action.command.kind === "text" &&
+        plan.action.resources.length === 0;
+      let remaining = 128 * 1024;
+      const take = (field: DeliveredOutput["stdout"]) => {
+        const selected = responseText(field, allowPrivate, diagnostic ? remaining : 4096);
+        if (selected) remaining -= utf8Size(selected.text.value);
+        return selected;
+      };
+      const stdout = take(outcome.stdout);
+      const stderr = take(outcome.stderr);
+      const errorText = take(outcome.errorText);
       const code =
         plan.action.kind === "ssh" && Number.isSafeInteger(outcome.code) ? outcome.code : undefined;
       const fields = {
@@ -373,7 +412,7 @@ export function createExecution(ports: ExecutionPorts) {
     }
 
     async function dispatchApproved(candidate: ActionRequest): Promise<ActionReply> {
-      const intent = await audit.prepare(plan, identity);
+      const intent = await audit.prepare(plan, identity, diagnostic);
       let outcome: Outcome = notSent;
       let reply: ActionReply = denied;
       let journalFailed = false;
@@ -382,9 +421,11 @@ export function createExecution(ports: ExecutionPorts) {
       try {
         if (ownsPlan(plan)) {
           const refreshed = await prepareCandidate(scope, candidate, true, transportFingerprint);
-          local = refreshed?.local;
+          if (refreshed && !("status" in refreshed)) local = refreshed.local;
           if (!refreshed) {
             reply = prepareFailed;
+          } else if ("status" in refreshed) {
+            reply = refreshed;
           } else if (
             ownsPlan(plan) &&
             samePlan(plan, refreshed.plan) &&
@@ -451,6 +492,26 @@ export function createExecution(ports: ExecutionPorts) {
       }
       if (reply.status === "denied") return reply;
       try {
+        const delivered = deliver(outcome);
+        if (
+          diagnostic &&
+          seq !== undefined &&
+          outcome.status !== "notSent" &&
+          plan.action.kind === "ssh" &&
+          canDeliver()
+        ) {
+          const command = plan.action.command;
+          if (command.kind !== "pipeline") {
+            ports.publishContainerLog?.(scope, seq, {
+              command: command.kind === "text" ? command.text : command.template.executable,
+              stdout: delivered.output?.stdout?.value ?? "",
+              stderr: delivered.output?.stderr?.value ?? "",
+              error: delivered.output?.errorText?.value ?? "",
+              ...(delivered.page && { format: delivered.page.format }),
+              truncated: outcome.truncated === true || delivered.output?.truncated === true,
+            });
+          }
+        }
         if (
           ports.publishContainerLog &&
           seq !== undefined &&
@@ -469,7 +530,7 @@ export function createExecution(ports: ExecutionPorts) {
             });
           }
         }
-        return { ...reply, ...deliver(outcome) };
+        return { ...reply, ...delivered };
       } catch {
         return reply;
       }
@@ -549,6 +610,7 @@ export function createExecution(ports: ExecutionPorts) {
     }
 
     const recipient = pluginRecipient?.owner;
+    const diagnostic = request.diagnostic === true && pluginRecipient === undefined;
     const id = JSON.stringify(fields);
     let work = pending.get(id);
     if (work) {
@@ -569,6 +631,7 @@ export function createExecution(ports: ExecutionPorts) {
               ...(onPublished && { onPublished }),
               ...(onSettled && { onSettled }),
               ...(pluginRecipient && { pluginRecipient }),
+              ...(diagnostic && { diagnostic: true }),
             },
             { key: id, fingerprint },
             () => {
@@ -582,7 +645,14 @@ export function createExecution(ports: ExecutionPorts) {
           return answer;
         })
         .finally(() => pending.delete(id));
-      const pendingWork = { owner: scope, recipient, fingerprint, reply, started: false };
+      const pendingWork = {
+        owner: scope,
+        recipient,
+        diagnostic,
+        fingerprint,
+        reply,
+        started: false,
+      };
       pending.set(id, pendingWork);
       work = pendingWork;
     }
@@ -592,7 +662,10 @@ export function createExecution(ports: ExecutionPorts) {
       authorized(scope, key) &&
       ((work.started ? guard?.afterStart?.() : undefined) ?? guard?.current() ?? true);
     if (!authorizedDelivery) return reply.status === "unknown" ? unknown : denied;
-    if ((scope !== work.owner || recipient !== work.recipient) && reply.status !== "denied")
+    if (
+      (scope !== work.owner || recipient !== work.recipient || diagnostic !== work.diagnostic) &&
+      reply.status !== "denied"
+    )
       return { status: reply.status };
     return reply;
   };

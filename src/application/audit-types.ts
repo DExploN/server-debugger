@@ -8,11 +8,17 @@ interface ClassifiedText {
   readonly sources: readonly DataClass[];
 }
 
+export type DiagnosticPage = {
+  readonly format: "utf8" | "base64" | "json";
+  readonly end: boolean;
+  readonly continuation?: string;
+};
+
 export type Outcome =
   | { readonly status: "notSent"; readonly reason?: "SPAWN" | "CANCELLED" | "PERMISSION" }
   | {
       readonly status: AuditEntry["status"];
-      readonly reason?: "TIMEOUT" | "CANCELLED" | "STATUS_LOST" | "PERMISSION";
+      readonly reason?: "TIMEOUT" | "CANCELLED" | "STATUS_LOST" | "PERMISSION" | "SOURCE_CHANGED";
       readonly truncated?: true;
       readonly stdout?: ClassifiedText;
       readonly stderr?: ClassifiedText;
@@ -20,6 +26,7 @@ export type Outcome =
       readonly error?: unknown;
       readonly errorText?: ClassifiedText;
       readonly code?: number;
+      readonly page?: DiagnosticPage;
       readonly table?: Table;
       readonly operatorTable?: Table;
     };
@@ -79,7 +86,7 @@ export interface AuditOptions {
 export interface Audit {
   fingerprint(utilityVersion: string, input: unknown): string;
   resourceKeys(plan: Plan): Intent["resourceKeys"];
-  prepare(plan: Plan, identity?: EffectIdentity): Promise<Intent>;
+  prepare(plan: Plan, identity?: EffectIdentity, sessionOutput?: boolean): Promise<Intent>;
   /** Checks that a prepared intent can still be sent without waiting. */
   assertCanStart(intent: Intent): void;
   /** Reserves the sequence at handoff to the executor. */
