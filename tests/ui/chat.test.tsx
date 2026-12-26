@@ -15,6 +15,12 @@ let session: SessionView;
 const listeners = new Set<() => void>();
 const snapshot = vi.fn(() => Promise.resolve(session));
 const openChat = vi.fn(() => Promise.resolve("C"));
+const models = [
+  { id: "sol", displayName: "Sol", isDefault: false },
+  { id: "astra", displayName: "Astra", isDefault: false },
+];
+const listModels = vi.fn(async () => models);
+const setModel = vi.fn(async () => {});
 const sendMessage = vi.fn(async () => "turn");
 
 function change(value: SessionView) {
@@ -37,6 +43,9 @@ beforeEach(() => {
     },
     sendMessage,
     openChat,
+    listModels,
+    setModel,
+    cancelModels: async () => {},
   });
   session = {
     sessionId: "local",
@@ -62,7 +71,7 @@ afterEach(() => {
 });
 
 function button(text: string) {
-  const found = [...mount.querySelectorAll("button")].find(
+  const found = [...document.querySelectorAll("button")].find(
     (item) => (item.getAttribute("aria-label") ?? item.textContent?.trim()) === text,
   );
   if (!found) throw new Error(`Button not found: ${text}`);
@@ -130,7 +139,19 @@ function enter(options: KeyboardEventInit = {}) {
 }
 
 test("Enter sends once and a rejected send preserves the text", async () => {
+  session = { ...session, chats: session.chats.map((chat) => ({ ...chat, model: models[0]! })) };
   await act(async () => root.render(<Shell />));
+  async function rejectModel() {
+    setModel.mockRejectedValueOnce(new Error("refused"));
+    await act(async () => button("Модель чата: Sol").click());
+    await act(async () => button("Astra").click());
+    expect(mount.querySelector('[role="alert"]')?.textContent).toBe("Не удалось изменить модель.");
+  }
+  await rejectModel();
+  await act(async () => button("Модель чата: Sol").click());
+  await act(async () => button("Sol").click());
+  expect(mount.querySelector('[role="alert"]')).toBeNull();
+  await rejectModel();
   act(() => type("   "));
   act(() => {
     enter();
@@ -214,13 +235,20 @@ test("retries reading without a session mutation and preserves the draft", async
   expect(button("Отправить").disabled).toBe(false);
 });
 
-test("a late create response does not replace a manual selection", async () => {
+test("retries an empty model catalog and requires an explicit choice without a default", async () => {
   const reply = Promise.withResolvers<string>();
   openChat.mockReturnValueOnce(reply.promise);
+  listModels.mockResolvedValueOnce([]);
   await act(async () => root.render(<Shell />));
   act(() => type("Черновик A"));
-  act(() => button("Новый чат").click());
-  expect(draft().disabled).toBe(true);
+  await act(async () => button("Новый чат").click());
+  expect(document.querySelector("dialog")?.textContent).toContain("Список моделей пуст.");
+  expect(button("Создать чат").disabled).toBe(true);
+  await act(async () => button("Повторить загрузку").click());
+  expect(button("Создать чат").disabled).toBe(true);
+  act(() => document.querySelector<HTMLInputElement>('dialog input[type="radio"]')?.click());
+  act(() => button("Создать чат").click());
+  expect(openChat).toHaveBeenCalledExactlyOnceWith("Новый чат", "sol");
   act(() => button("B").click());
   act(() => type("Черновик B"));
   await act(async () => {

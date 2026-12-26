@@ -12,11 +12,12 @@ import {
   type AuditEntry,
 } from "../src/contracts/audit";
 import type { CompareProposal } from "../src/contracts/files";
-import type { ContainerLogView, Ide, SessionView } from "../src/contracts/session";
+import type { ContainerLogView, Ide, ModelView, SessionView } from "../src/contracts/session";
 
 type DemoChat = {
   id: string;
   title: string;
+  model: ModelView;
   serverIds: readonly string[];
   turns: AgentTurn[];
   prompts: (CommandPrompt | FilePrompt)[];
@@ -24,6 +25,10 @@ type DemoChat = {
 };
 
 const sessionId = "mockup";
+const models = [
+  { id: "gpt-6.2-sol", displayName: "6.2 Sol", isDefault: true },
+  { id: "gpt-6.3-astra", displayName: "6.3 Astra", isDefault: false },
+] as const;
 const servers = ["prod-web", "stage-web"].map((id) => ({ id, label: id }));
 const path = "/etc/nginx/nginx.conf";
 const configs = new Map([
@@ -47,8 +52,8 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
-function createChat(title: string): DemoChat {
-  return { id: id(), title, serverIds: [], turns: [], prompts: [], comparisons: [] };
+function createChat(title: string, model: ModelView = models[0]): DemoChat {
+  return { id: id(), title, model, serverIds: [], turns: [], prompts: [], comparisons: [] };
 }
 
 function addTurn(chat: DemoChat, question: string, answer: string) {
@@ -175,6 +180,7 @@ window.ide = {
     const current = [...chats.values()].map((chat) => ({
       id: chat.id,
       title: chat.title,
+      model: chat.model,
       serverIds: chat.serverIds,
       containerRequests: [],
       ...(chat.turns.length && { agent: agent(chat) }),
@@ -196,11 +202,24 @@ window.ide = {
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
-  async openChat(title) {
-    const chat = createChat(title);
+  async listModels() {
+    return models;
+  },
+  async cancelModels() {},
+  async openChat(title, modelId) {
+    const model = models.find(({ id }) => id === modelId);
+    if (!model) throw new Error("Unknown model");
+    const chat = createChat(title, model);
     chats.set(chat.id, chat);
     notify();
     return chat.id;
+  },
+  async setModel(chatId, modelId) {
+    const model = models.find(({ id }) => id === modelId);
+    const chat = chats.get(chatId);
+    if (!chat || !model) throw new Error("Unknown chat or model");
+    chat.model = model;
+    notify();
   },
   async closeChat(chatId) {
     for (const prompt of chats.get(chatId)!.prompts) {

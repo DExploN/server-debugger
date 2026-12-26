@@ -19,6 +19,7 @@ import type { createAgentSessions } from "../application/agent/session";
 import type { Session } from "../application/session";
 import {
   hasFields,
+  isModelCatalog,
   isServerSelection,
   isSessionIdentifier,
   isSessionRevision,
@@ -26,18 +27,22 @@ import {
   sessionChannels,
   sessionVersion,
 } from "../contracts/session";
-import type { ContainerLogView, SessionView } from "../contracts/session";
+import type { ContainerLogView, ModelView, SessionView } from "../contracts/session";
 
 interface Services {
   webContents: WebContents;
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
+  listModels?(this: void, signal: AbortSignal): Promise<readonly ModelView[]>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
   readContainerLog?(this: void, chatId: string, seq: number): ContainerLogView | undefined;
   archives?: ReturnType<typeof createArchiveActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
-  actions: Pick<Session, "openChat" | "setServers" | "decideContainer" | "closeChat"> &
+  actions: Pick<
+    Session,
+    "openChat" | "updateModels" | "setModel" | "setServers" | "decideContainer" | "closeChat"
+  > &
     Partial<Pick<Session, "cancelContainerRequests">>;
 }
 
@@ -64,6 +69,7 @@ export function registerIpc({
   webContents,
   readSession,
   onSessionChange,
+  listModels,
   actions,
   agent,
   archives,
@@ -76,6 +82,7 @@ export function registerIpc({
   let routeRevoked = false;
   let binding: Binding | undefined;
   let subscription: Subscription | undefined;
+  let catalogRequest: { id: string; controller: AbortController } | undefined;
 
   function isCurrentFrame(frame: WebFrameMain | null | undefined): frame is WebFrameMain {
     return (
@@ -102,6 +109,7 @@ export function registerIpc({
   function revoke() {
     const previous = binding;
     binding = undefined;
+    catalogRequest?.controller.abort();
     if (previous?.confirmed) {
       archives?.release(previous);
       comparisons?.bind(false);
@@ -308,11 +316,49 @@ export function registerIpc({
       unsubscribe();
       return accepted;
     }),
-    [sessionChannels.openChat]: withAction((value) => {
-      if (!isSessionIdentifier(value.title)) return denied;
-      const id = actions.openChat(value.title);
-      return isSessionIdentifier(id) ? { ok: true, value: id } : denied;
-    }, "title"),
+    [sessionChannels.listModels]: serviceAction(
+      listModels,
+      async (list, { requestId }, current) => {
+        if (
+          !isSessionIdentifier(requestId) ||
+          (catalogRequest && !catalogRequest.controller.signal.aborted)
+        )
+          return denied;
+        const controller = new AbortController();
+        catalogRequest = { id: requestId, controller };
+        try {
+          const models = await list(controller.signal);
+          if (!current() || controller.signal.aborted || !isModelCatalog(models)) return denied;
+          actions.updateModels(models);
+          return { ok: true, value: models };
+        } finally {
+          if (catalogRequest?.controller === controller) catalogRequest = undefined;
+        }
+      },
+      "requestId",
+    ),
+    [sessionChannels.cancelModels]: withAction(({ requestId }) => {
+      if (!isSessionIdentifier(requestId)) return denied;
+      if (catalogRequest?.id === requestId) catalogRequest.controller.abort();
+      return accepted;
+    }, "requestId"),
+    [sessionChannels.openChat]: withAction(
+      ({ title, modelId }) => {
+        if (!isSessionIdentifier(title) || !isSessionIdentifier(modelId)) return denied;
+        const id = actions.openChat(title, modelId);
+        return isSessionIdentifier(id) ? { ok: true, value: id } : denied;
+      },
+      "title",
+      "modelId",
+    ),
+    [sessionChannels.setModel]: withAction(
+      ({ chatId, modelId }) => {
+        if (!isSessionIdentifier(chatId) || !isSessionIdentifier(modelId)) return denied;
+        return complete(actions.setModel(chatId, modelId));
+      },
+      "chatId",
+      "modelId",
+    ),
     [sessionChannels.setServers]: withAction(
       (value) => {
         if (
@@ -572,6 +618,7 @@ export function attachSession(
       | "readSession"
       | "onSessionChange"
       | "agent"
+      | "listModels"
       | "readContainerLog"
       | "archives"
       | "approval"
@@ -585,6 +632,7 @@ export function attachSession(
     onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
     actions: session,
     ...(overrides?.agent && { agent: overrides.agent }),
+    ...(overrides?.listModels && { listModels: overrides.listModels }),
     ...(overrides?.readContainerLog && { readContainerLog: overrides.readContainerLog }),
     ...(overrides?.archives && { archives: overrides.archives }),
     ...(overrides?.approval && { approval: overrides.approval }),

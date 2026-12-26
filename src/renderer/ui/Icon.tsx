@@ -6,6 +6,7 @@ const paths = {
   up: "M12 20V4m-7 7 7-7 7 7",
   chat: "M21 14a4 4 0 0 1-4 4H9l-6 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z",
   close: "M6 6l12 12M18 6 6 18",
+  chevron: "m6 9 6 6 6-6",
 };
 
 interface IconProps {

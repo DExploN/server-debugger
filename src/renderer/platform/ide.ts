@@ -1,5 +1,10 @@
 import { isArchiveLoad, isArchiveName, isAuditEntries } from "../../contracts/audit";
-import { isContainerLogView, isSessionIdentifier, isSessionView } from "../../contracts/session";
+import {
+  isContainerLogView,
+  isModelCatalog,
+  isSessionIdentifier,
+  isSessionView,
+} from "../../contracts/session";
 import { isCopyResult, isDiffView, sameFile } from "../../contracts/files";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
 import type { Ide } from "../../contracts/session";
@@ -77,10 +82,23 @@ export const ide: Ide = {
   onChange(callback) {
     return window.ide.onChange(callback);
   },
-  async openChat(title) {
-    const id: unknown = await window.ide.openChat(title);
+  async listModels(requestId) {
+    const value: unknown = await window.ide.listModels(requestId);
+    if (!isModelCatalog(value)) throw new Error("Invalid model catalog");
+    return value;
+  },
+  async cancelModels(requestId) {
+    if ((await window.ide.cancelModels(requestId)) !== undefined)
+      throw new Error("Invalid catalog cancellation response");
+  },
+  async openChat(title, modelId) {
+    const id: unknown = await window.ide.openChat(title, modelId);
     if (!isSessionIdentifier(id)) throw new Error("Invalid chat ID");
     return id;
+  },
+  async setModel(chatId, modelId) {
+    if ((await window.ide.setModel(chatId, modelId)) !== undefined)
+      throw new Error("Invalid model selection response");
   },
   async setServers(chatId, serverIds, revision) {
     if ((await window.ide.setServers(chatId, serverIds, revision)) !== undefined) {

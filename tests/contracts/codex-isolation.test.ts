@@ -5,7 +5,8 @@ import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 
 import { join } from "node:path";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { createSession } from "../../src/application/session";
-import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation.js";
+import { createAgentSessions } from "../../src/application/agent/session";
+import { openAgent, readModelCatalog, verifyDiagnostic } from "../../src/host/codex/isolation.js";
 import { codexContext } from "../../src/host/codex/process.js";
 import type { AgentContext, CodexLaunch } from "../../src/host/codex/process.js";
 import type { ClientRequest } from "../../src/host/codex/protocol.js";
@@ -105,6 +106,94 @@ test("real App Server verifies the clean configuration and requires login", asyn
     code: "ENOENT",
   });
   if (pid !== undefined) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+  const models = await readModelCatalog(await openAgent(context));
+  expect(models).toEqual(expect.arrayContaining([expect.objectContaining({ isDefault: true })]));
+  expect(lease?.pid).toBeTypeOf("number");
+  expect(existsSync(seen?.sessionDirectory ?? "")).toBe(false);
+});
+
+test("projects visible model IDs across pages and closes an aborted catalog read", async () => {
+  const directory = await scratch();
+  const context = codexContext({
+    directory,
+    binary,
+    reserve: (launch) => Promise.resolve(protocolLease(launch)),
+  });
+  const waiting = Promise.withResolvers<void>();
+  const calls: ClientRequest[] = [];
+  let waitOnSecondPage = false;
+  const scripted: AgentContext = {
+    async prepare(current) {
+      const prepared = await context.prepare(current);
+      if (!prepared) return;
+      return {
+        ...prepared,
+        start() {
+          const connection = prepared.start();
+          return {
+            ...connection,
+            transport: {
+              ...connection.transport,
+              async request(frame, authorized) {
+                calls.push(frame);
+                if (frame.method !== "model/list")
+                  return connection.transport.request(frame, authorized);
+                expect(authorized?.()).toBe(true);
+                const model = {
+                  id: "catalog-id",
+                  model: "sol",
+                  displayName: "Sol",
+                  hidden: false,
+                  isDefault: false,
+                };
+                if (!frame.params.cursor)
+                  return {
+                    id: frame.id,
+                    result: {
+                      data: [model, { ...model, model: "hidden", hidden: true }],
+                      nextCursor: "page-2",
+                    },
+                  };
+                if (waitOnSecondPage) {
+                  waiting.resolve();
+                  await connection.transport.closed;
+                  throw new Error("Catalog transport closed");
+                }
+                return {
+                  id: frame.id,
+                  result: {
+                    data: [
+                      { ...model, id: "another-catalog-id", model: "astra", displayName: "Astra" },
+                    ],
+                  },
+                };
+              },
+            },
+          };
+        },
+      };
+    },
+  };
+  expect(await readModelCatalog(await openAgent(scripted))).toEqual([
+    { id: "sol", displayName: "Sol", isDefault: false },
+    { id: "astra", displayName: "Astra", isDefault: false },
+  ]);
+  expect(calls.filter(({ method }) => method === "model/list").map(({ params }) => params)).toEqual(
+    [{ includeHidden: false }, { includeHidden: false, cursor: "page-2" }],
+  );
+  expect(calls.map(({ method }) => method)).not.toContain("thread/start");
+  expect(await readdir(directory)).toEqual([]);
+
+  waitOnSecondPage = true;
+  const abort = new AbortController();
+  const port = await openAgent(scripted, undefined, () => !abort.signal.aborted, abort.signal);
+  onTestFinished(() => port.close());
+  const read = expect(readModelCatalog(port)).rejects.toThrow();
+  await waiting.promise;
+  abort.abort();
+  await read;
+  await port.closed;
+  expect(await readdir(directory)).toEqual([]);
 });
 
 test("opt-in local App Server uses the supplied profile and requires ChatGPT login", async () => {
@@ -298,11 +387,24 @@ test("a corrupt frame between RPCs closes the still-running App Server", async (
   expect(stops).toBe(1);
 });
 
-test("adapter checks the real thread before the first synthetic provider payload", async () => {
+test("adapter keeps policy and history when switching models on a real thread", async () => {
   const directory = await scratch();
-  const provider = await fakeProvider({ name: "search_tools", arguments: '{"query":"fixture"}' });
+  let providerCalls = 0;
+  const provider = await fakeProvider((request) => {
+    if (JSON.stringify(request).includes("reject-on-provider")) return 400;
+    if (++providerCalls === 1)
+      return { name: "search_tools", namespace: "functions", arguments: '{"query":"fixture"}' };
+    return { role: "assistant", content: [{ type: "output_text", text: "Fixture answer" }] };
+  });
   const desktop = createSession([], "synthetic");
-  const scope = desktop.scope(desktop.openChat("Fixture"));
+  const firstModel = "gpt-6.2-sol";
+  const nextModel = "gpt-6.3-astra";
+  desktop.updateModels([
+    { id: firstModel, displayName: "Sol", isDefault: true },
+    { id: nextModel, displayName: "Astra", isDefault: false },
+  ]);
+  const chatId = desktop.openChat("Fixture", firstModel);
+  const scope = desktop.contextScope(chatId);
   const search = vi.fn(() => []);
   const routing = {
     name: "Fixture",
@@ -349,9 +451,14 @@ test("adapter checks the real thread before the first synthetic provider payload
             ...connection,
             transport: {
               ...connection.transport,
-              async request(frame) {
+              async request(frame, current) {
                 calls.push(frame);
-                const reply = await connection.transport.request(frame);
+                if (
+                  frame.method === "turn/start" &&
+                  frame.params.input[0]?.text === "reject-before-start"
+                )
+                  return { id: frame.id, error: { code: -32602, message: "Fixture RPC refusal" } };
+                const reply = await connection.transport.request(frame, current);
                 if (frame.method === "thread/start" && "result" in reply)
                   observedThread = reply.result;
                 if ("error" in reply) return reply;
@@ -418,9 +525,11 @@ test("adapter checks the real thread before the first synthetic provider payload
   });
   onTestFinished(() => port.close());
   await expect(port.resume("fixture")).rejects.toMatchObject({ code: "DENIED" });
-  const session = await verifyDiagnostic(port);
+  const session = await verifyDiagnostic(port, firstModel);
+  const agent = createAgentSessions(desktop, async () => session);
   expect(observedThread).toMatchObject({
     cwd: launchSeen?.cwd,
+    model: firstModel,
     approvalPolicy: "never",
     approvalsReviewer: "user",
     sandbox: { type: "readOnly", networkAccess: false },
@@ -433,7 +542,7 @@ test("adapter checks the real thread before the first synthetic provider payload
   expect(
     calls.filter(({ method }) => method === "turn/start" || method === "thread/resume"),
   ).toEqual([]);
-  await session.startTurn("fixture");
+  const firstTurn = await agent.sendMessage(chatId, "retain-this-input");
   expect(calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
   expect(
     calls.filter(({ method }) => method === "config/read").map(({ params }) => params),
@@ -441,12 +550,20 @@ test("adapter checks the real thread before the first synthetic provider payload
     { cwd: launchSeen?.cwd, includeLayers: true },
     { cwd: launchSeen?.cwd, includeLayers: true },
   ]);
+  const diagnosticAttachment = expect.objectContaining({
+    tools: [
+      expect.objectContaining({
+        name: "functions",
+        tools: ["search_tools", "describe_tool", "execute_tool"].map((name) =>
+          expect.objectContaining({ type: "function", name }),
+        ),
+      }),
+    ],
+  });
   await expect
     .poll(() => provider.requests[0])
     .toMatchObject({
-      tools: ["search_tools", "describe_tool", "execute_tool"].map((name) =>
-        expect.objectContaining({ type: "function", name }),
-      ),
+      input: expect.arrayContaining([diagnosticAttachment]),
     });
   await expect
     .poll(() => provider.requests[1])
@@ -454,13 +571,50 @@ test("adapter checks the real thread before the first synthetic provider payload
       input: expect.arrayContaining([
         expect.objectContaining({
           type: "function_call_output",
-          call_id: "fixture_call",
+          call_id: "fixture_call1",
           output: "[]",
         }),
       ]),
     });
   expect(search).toHaveBeenCalledExactlyOnceWith(scope, "fixture");
-  expect(calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+  await expect.poll(() => agent.snapshot(chatId)?.turns[0]?.status).toBe("completed");
+  desktop.setModel(chatId, nextModel);
+  await expect(agent.sendMessage(chatId, "reject-before-start")).rejects.toMatchObject({
+    code: "TURN_FAILED",
+  });
+  expect(agent.snapshot(chatId)?.turns.map(({ id }) => id)).toEqual([firstTurn]);
+  expect(provider.requests).toHaveLength(2);
+
+  const nextTurn = await agent.sendMessage(chatId, "second-input");
+  await expect.poll(() => agent.snapshot(chatId)?.turns[1]?.status).toBe("completed");
+  expect(provider.requests[2]).toMatchObject({
+    model: nextModel,
+    input: expect.arrayContaining([diagnosticAttachment]),
+  });
+  expect(JSON.stringify(provider.requests[2])).toContain("retain-this-input");
+  expect(JSON.stringify(provider.requests[2])).toContain("Fixture answer");
+  expect(provider.requests[0]).toMatchObject({ model: firstModel });
+
+  const failedTurn = await agent.sendMessage(chatId, "reject-on-provider");
+  await expect
+    .poll(() => agent.snapshot(chatId)?.turns.map(({ id, status }) => ({ id, status })))
+    .toEqual([
+      { id: firstTurn, status: "completed" },
+      { id: nextTurn, status: "completed" },
+      { id: failedTurn, status: "failed" },
+    ]);
+  expect(calls.filter(({ method }) => method === "thread/start")).toHaveLength(1);
+  expect(calls.filter(({ method }) => method === "turn/start").map(({ params }) => params)).toEqual(
+    [firstModel, nextModel, nextModel, nextModel].map((model) =>
+      expect.objectContaining({
+        model,
+        threadId: session.threadId,
+        approvalPolicy: "never",
+        environments: [],
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+      }),
+    ),
+  );
 });
 
 test("rejects unavailable launchers before starting App Server", async () => {

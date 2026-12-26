@@ -21,7 +21,7 @@ function peer(threadId = "thread", ephemeral = false) {
     ephemeral,
     closed: stopped.promise,
     close: async () => stopped.resolve(),
-    startTurn: vi.fn(() => start.promise),
+    startTurn: vi.fn<AgentConnection["startTurn"]>(() => start.promise),
     interrupt,
     restore: vi.fn((_authorized: () => boolean) => restoring.promise),
     onEvent(listener) {
@@ -56,6 +56,47 @@ it("detaches failed recovery before awaiting cleanup", async () => {
   await recovery;
   await expect(sessions.sendMessage(chat, "fixture")).rejects.toThrow("Chat unavailable");
   expect(unsupported.port.startTurn).not.toHaveBeenCalled();
+});
+
+it("validates chat models and captures the selected model before opening the connection", async () => {
+  const desktop = createSession([], "fixture");
+  desktop.updateModels([
+    { id: "sol", displayName: "Sol", isDefault: true },
+    { id: "astra", displayName: "Astra", isDefault: false },
+  ]);
+  const chatId = desktop.openChat("A", "sol");
+  const other = desktop.openChat("B", "sol");
+  expect(() => desktop.openChat("Invalid", "outside-catalog")).toThrow("Unknown model");
+  expect(() => desktop.setModel(chatId, "outside-catalog")).toThrow("Unknown model");
+  expect(() => desktop.setModel("foreign:chat:1", "astra")).toThrow("Unknown chat");
+  const connection = peer();
+  const opening = Promise.withResolvers<AgentConnection>();
+  const open = vi.fn(() => opening.promise);
+  const sessions = createAgentSessions(desktop, open);
+  const sending = sessions.sendMessage(chatId, "first");
+  desktop.setModel(chatId, "astra");
+  expect(open).toHaveBeenCalledExactlyOnceWith(
+    desktop.contextScope(chatId),
+    undefined,
+    "sol",
+    expect.any(Function),
+  );
+  opening.resolve(connection.port);
+  connection.start.resolve(active);
+  await sending;
+  expect(connection.port.startTurn).toHaveBeenLastCalledWith("first", expect.any(Function), "sol");
+  desktop.setModel(chatId, "sol");
+  desktop.setModel(chatId, "astra");
+  connection.emit({ kind: "turn", threadId: "thread", turn: { ...active, status: "completed" } });
+  connection.port.startTurn.mockResolvedValueOnce({ ...active, id: "second", status: "completed" });
+  await sessions.sendMessage(chatId, "next");
+  expect(connection.port.startTurn).toHaveBeenLastCalledWith("next", expect.any(Function), "astra");
+  expect(open).toHaveBeenCalledOnce();
+  expect(desktop.snapshot().chats.map(({ id, model }) => [id, model?.id])).toEqual([
+    [chatId, "astra"],
+    [other, "sol"],
+  ]);
+  await desktop.close();
 });
 
 it.each([
@@ -100,7 +141,12 @@ it("keeps the old projection when saved resume is unsupported", async () => {
   });
   await expect(sessions.sendMessage(chat, "fixture")).rejects.toThrow("Chat unavailable");
   expect(unsupported.port.startTurn).not.toHaveBeenCalled();
-  expect(open).toHaveBeenLastCalledWith(desktop.contextScope(chat), "thread");
+  expect(open).toHaveBeenLastCalledWith(
+    desktop.contextScope(chat),
+    "thread",
+    undefined,
+    expect.any(Function),
+  );
 });
 
 it("waits for a pending connection to be released when its chat closes", async () => {
@@ -167,7 +213,7 @@ it("keeps the diagnostic thread and transcript across selection changes", async 
   desktop.setServers(chat, ["stage"]);
   first.port.startTurn.mockResolvedValueOnce({ ...active, id: "second", status: "completed" });
   await expect(agent.sendMessage(chat, "Проверить stage")).resolves.toBe("second");
-  expect(open).toHaveBeenCalledExactlyOnceWith(context, undefined);
+  expect(open).toHaveBeenCalledExactlyOnceWith(context, undefined, undefined, expect.any(Function));
   expect(agent.snapshot(chat)).toMatchObject({
     availability: "connected",
     turns: [{ messages: [message] }, { messages: [] }],

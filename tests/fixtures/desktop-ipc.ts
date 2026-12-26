@@ -39,7 +39,10 @@ export function frame(routingId: number, parent: object | null = null) {
   };
 }
 
-export function setup(agent?: Parameters<typeof registerIpc>[0]["agent"]) {
+export function setup(
+  agent?: Parameters<typeof registerIpc>[0]["agent"],
+  listModels?: Parameters<typeof registerIpc>[0]["listModels"],
+) {
   let destroyed = false;
   const contents = Object.assign(new EventEmitter(), {
     id: 1,
@@ -50,6 +53,8 @@ export function setup(agent?: Parameters<typeof registerIpc>[0]["agent"]) {
   const changes = new EventEmitter();
   const actions = {
     openChat: vi.fn(() => "chat-id"),
+    updateModels: vi.fn(),
+    setModel: vi.fn(),
     setServers: vi.fn(),
     decideContainer: vi.fn(),
     closeChat: vi.fn(() => Promise.resolve()),
@@ -58,6 +63,7 @@ export function setup(agent?: Parameters<typeof registerIpc>[0]["agent"]) {
     webContents: contents as unknown as WebContents,
     actions,
     ...(agent && { agent }),
+    ...(listModels && { listModels }),
     readSession: vi.fn(async () => view),
     onSessionChange(callback: () => void) {
       changes.on("change", callback);

@@ -1,4 +1,5 @@
 import type { Grants } from "../domain/access";
+import type { ModelView } from "../contracts/session";
 import type { ActionGuard } from "./approval";
 
 export type ChatId = string;
@@ -51,6 +52,7 @@ interface SessionSnapshot {
   chats: {
     id: ChatId;
     title: string;
+    model?: ModelView;
     serverIds: string[];
     containerRequests: ContainerRequest[];
   }[];
@@ -65,7 +67,10 @@ type Listener = () => void;
 type Release = () => Promise<void>;
 
 export interface Session {
-  openChat(title: string): ChatId;
+  openChat(title: string, modelId?: string): ChatId;
+  updateModels(models: readonly ModelView[]): void;
+  setModel(id: ChatId, modelId: string): void;
+  modelId(id: ChatId): string | undefined;
   setServers(id: ChatId, ids: readonly string[], revision?: number): void;
   updateTargets(this: void, snapshot: TargetImport): void;
   selectedAliases(this: void, scope: Scope): readonly string[];
@@ -305,6 +310,7 @@ export function createContainerRequests(
 
 interface Chat {
   readonly title: string;
+  model?: ModelView;
   readonly grants: Grants;
   readonly cleanup: Set<Promise<void>>;
   readonly failures: unknown[];
@@ -355,6 +361,7 @@ export function createSession(
   );
   let registryRevision = 0;
   const chats = new Map<ChatId, Chat>();
+  let models = new Map<string, ModelView>();
   const scopes = new WeakMap<Scope, { chat: Chat; state: ScopeState }>();
   const listeners = new Set<Listener>();
   const closingChats = new Map<ChatId, Promise<void>>();
@@ -524,13 +531,36 @@ export function createSession(
     return { states, closing };
   }
 
+  function requireModel(id: string) {
+    const model = models.get(id);
+    if (!model) throw new Error("Unknown model");
+    return model;
+  }
+
   return {
-    openChat(title) {
+    updateModels(catalog) {
+      models = new Map(catalog.map((model) => [model.id, { ...model }]));
+    },
+    setModel(id, modelId) {
+      const chat = chats.get(id);
+      if (!chat) throw new Error("Unknown chat");
+      const model = requireModel(modelId);
+      if (chat.model !== model) {
+        chat.model = model;
+        changed();
+      }
+    },
+    modelId(id) {
+      return chats.get(id)?.model?.id;
+    },
+    openChat(title, modelId) {
       if (closingSession) throw new Error("Session is closed");
+      const model = modelId === undefined ? undefined : requireModel(modelId);
       const id = `${sessionId}:chat:${++nextChatId}`;
       const state = newScope(id, 0);
       const chat: Chat = {
         title,
+        ...(model && { model }),
         grants: { serverIds: new Set(), containerDecisions: new Map() },
         scope: newScope(id, 0),
         context: state,
@@ -650,6 +680,7 @@ export function createSession(
         chats: Array.from(chats, ([id, chat]) => ({
           id,
           title: chat.title,
+          ...(chat.model && { model: chat.model }),
           serverIds: [...chat.grants.serverIds],
           containerRequests: requests.snapshot(chat.grants),
         })),

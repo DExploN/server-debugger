@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { Writable } from "node:stream";
 import { codexContext } from "./process.js";
 import type { LocalCodex, ReserveCodexRuntime } from "./process.js";
-import { CodexError, openAgent, verifyDiagnostic } from "./isolation.js";
+import { CodexError, openAgent, readModelCatalog, verifyDiagnostic } from "./isolation.js";
 import { CodexVersionError } from "./version.js";
 import type { AgentPort, DiagnosticContext } from "./isolation.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
@@ -187,10 +187,10 @@ export function createCodexHost(
     reserve,
     ...(local && { local }),
   });
-  const host = trackCodexPorts((scope) => {
+  const host = trackCodexPorts((scope, current, signal) => {
     const diagnostic: DiagnosticContext | undefined =
       tools && scope ? { profileId: "local-diagnostic", scope, tools } : undefined;
-    if (tools && (!scope || scope.signal.revoked)) {
+    if (tools && !signal && (!scope || scope.signal.revoked)) {
       return Promise.reject(new CodexError("DENIED"));
     }
     return openAgent(
@@ -204,30 +204,42 @@ export function createCodexHost(
         },
       },
       diagnostic,
-      scope && (() => !scope.signal.revoked),
+      () => !signal?.aborted && !scope?.signal.revoked && current?.() !== false,
+      signal,
     );
   });
   return {
     ...host,
-    async openDiagnosticThread(this: void, scope: Scope, savedThread?: string) {
+    async listModels(this: void, signal: AbortSignal) {
+      return readModelCatalog(await host.openAgent(undefined, undefined, signal));
+    },
+    async openDiagnosticThread(
+      this: void,
+      scope: Scope,
+      savedThread?: string,
+      model?: string,
+      current?: () => boolean,
+    ) {
       // The private mount is per process, and resume cannot supply isolatedDynamicTools.
       if (savedThread !== undefined) throw new CodexError("DENIED");
-      const port = await host.openAgent(scope);
-      return verifyDiagnostic(port);
+      const port = await host.openAgent(scope, current);
+      return verifyDiagnostic(port, model);
     },
   };
 }
 
-export function trackCodexPorts(open: (scope?: Scope) => Promise<AgentPort>) {
+export function trackCodexPorts(
+  open: (scope?: Scope, current?: () => boolean, signal?: AbortSignal) => Promise<AgentPort>,
+) {
   const ports = new Set<AgentPort>();
   const opening = new Set<Promise<AgentPort>>();
   let shuttingDown = false;
   let shutdown: Promise<void> | undefined;
   let cleanupFailed = false;
   return {
-    openAgent(scope?: Scope) {
+    openAgent(scope?: Scope, current?: () => boolean, signal?: AbortSignal) {
       if (shuttingDown) return Promise.reject(new Error("Codex host is closed"));
-      const pending = open(scope).then((port) => {
+      const pending = open(scope, current, signal).then((port) => {
         ports.add(port);
         port.closed.then(
           () => ports.delete(port),

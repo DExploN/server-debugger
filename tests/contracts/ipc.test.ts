@@ -91,6 +91,33 @@ test("reject stale document", async () => {
   expect(readSession).toHaveBeenCalledTimes(2);
 });
 
+test("cancels the bound model request and rejects catalog replies from a replaced document", async () => {
+  const pending =
+    Promise.withResolvers<readonly { id: string; displayName: string; isDefault: boolean }[]>();
+  const models = [{ id: "sol", displayName: "Sol", isDefault: true }];
+  const list = vi.fn(async (_signal: AbortSignal) => models as readonly (typeof models)[number][]);
+  list.mockReturnValueOnce(pending.promise);
+  const { actions, bind, invoke, contents } = setup(undefined, list);
+  const first = await bind("first");
+  const requestId = "models";
+  expect(await invoke("listModels", { ...first, requestId: null })).toEqual(denied);
+  expect(
+    await invoke("listModels", { ...first, requestId }, frame(30, contents.mainFrame)),
+  ).toEqual(denied);
+  const request = invoke("listModels", { ...first, requestId });
+  const signal = list.mock.calls[0]?.[0];
+  expect(signal?.aborted).toBe(false);
+  expect(await invoke("cancelModels", { ...first, requestId: "other" })).toEqual(accepted);
+  expect(signal?.aborted).toBe(false);
+  const next = await bind("second");
+  expect(signal?.aborted).toBe(true);
+  expect(await invoke("cancelModels", { ...first, requestId })).toEqual(denied);
+  expect(await invoke("listModels", { ...next, requestId })).toEqual({ ok: true, value: models });
+  pending.resolve([]);
+  expect(await request).toEqual(denied);
+  expect(actions.updateModels).toHaveBeenCalledExactlyOnceWith(models);
+});
+
 test("chat commands require the current binding and validate their IPC arguments", async () => {
   const { actions, bind, contents, invoke, startNavigation, commitNavigation } = setup();
   const oldFrame = contents.mainFrame;
@@ -102,9 +129,22 @@ test("chat commands require the current binding and validate their IPC arguments
   const cases = [
     {
       port: "openChat",
-      valid: { title: "Diagnostics" },
-      invalid: [{ title: 42 }, { title: "" }, { title: "x".repeat(16_384) }],
-      arguments: ["Diagnostics"],
+      valid: { title: "Diagnostics", modelId: "fixture" },
+      invalid: [
+        { title: "Diagnostics" },
+        { title: "Diagnostics", modelId: "" },
+        { title: 42, modelId: "fixture" },
+      ],
+      arguments: ["Diagnostics", "fixture"],
+    },
+    {
+      port: "setModel",
+      valid: { chatId: "chat-id", modelId: "fixture" },
+      invalid: [
+        { chatId: "chat-id", modelId: null },
+        { chatId: "", modelId: "fixture" },
+      ],
+      arguments: ["chat-id", "fixture"],
     },
     {
       port: "setServers",

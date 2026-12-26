@@ -18,6 +18,9 @@ export const sessionChannels = {
   change: "session:change:v1",
   rebind: "session:rebind:v1",
   openChat: "session:openChat:v1",
+  listModels: "session:listModels:v1",
+  cancelModels: "session:cancelModels:v1",
+  setModel: "session:setModel:v1",
   setServers: "session:setServers:v1",
   decideContainer: "session:decideContainer:v1",
   closeChat: "session:closeChat:v1",
@@ -48,6 +51,7 @@ interface ContainerRequestView {
 interface ChatView {
   readonly id: string;
   readonly title: string;
+  readonly model?: ModelView;
   readonly serverIds: readonly string[];
   readonly containerRequests: readonly ContainerRequestView[];
   readonly agent?: AgentSessionView;
@@ -58,6 +62,29 @@ interface ChatView {
 export interface ServerView {
   readonly id: string;
   readonly label: string;
+}
+
+export interface ModelView {
+  readonly id: string;
+  readonly displayName: string;
+  readonly isDefault: boolean;
+}
+
+export const maxModels = 512;
+
+function isModel(value: unknown): value is ModelView {
+  return (
+    hasFields(value, "id", "displayName", "isDefault") &&
+    isSessionIdentifier(value.id) &&
+    isSessionIdentifier(value.displayName) &&
+    typeof value.isDefault === "boolean"
+  );
+}
+
+export function isModelCatalog(value: unknown): value is readonly ModelView[] {
+  return (
+    isArrayOf(value, isModel, maxModels) && new Set(value.map(({ id }) => id)).size === value.length
+  );
 }
 
 export interface ContainerLogView {
@@ -133,7 +160,10 @@ export interface SessionView {
 export interface Ide extends AgentActions, ApprovalActions, FileActions, ArchiveActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
-  openChat(title: string): Promise<string>;
+  listModels(requestId: string): Promise<readonly ModelView[]>;
+  cancelModels(requestId: string): Promise<void>;
+  openChat(title: string, modelId: string): Promise<string>;
+  setModel(chatId: string, modelId: string): Promise<void>;
   setServers(chatId: string, serverIds: readonly string[], revision?: number): Promise<void>;
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
@@ -171,13 +201,16 @@ function isChat(value: unknown): value is ChatView {
     "title",
     "serverIds",
     "containerRequests",
-    ...(["agent", "prompts", "comparisons"] as const).filter((key) => Object.hasOwn(value, key)),
+    ...(["agent", "prompts", "comparisons", "model"] as const).filter((key) =>
+      Object.hasOwn(value, key),
+    ),
   ] as const;
   return (
     hasFields(value, ...keys) &&
     (!("agent" in value) || (isAgentSessionView(value.agent) && value.agent.chatId === value.id)) &&
     (!("prompts" in value) || isArrayOf(value.prompts, isPublishedPrompt, 64)) &&
     (!("comparisons" in value) || isArrayOf(value.comparisons, isCompareProposal, 16)) &&
+    (!("model" in value) || isModel(value.model)) &&
     isSessionIdentifier(value.id) &&
     isSessionIdentifier(value.title) &&
     isServerSelection(value.serverIds) &&

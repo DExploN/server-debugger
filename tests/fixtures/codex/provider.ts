@@ -4,7 +4,9 @@ import { once } from "node:events";
 type Call = { name: string; arguments: string; namespace?: string };
 type Message = { role: "assistant"; content: { type: "output_text"; text: string }[] };
 
-export async function fakeProvider(firstCall?: Call | ((request: unknown) => Call | Message)) {
+export async function fakeProvider(
+  firstCall?: Call | ((request: unknown) => Call | Message | 400),
+) {
   const requests: unknown[] = [];
   let connections = 0;
   const server = createServer((request, response) => {
@@ -26,6 +28,11 @@ export async function fakeProvider(firstCall?: Call | ((request: unknown) => Cal
           : requests.length === 1
             ? firstCall
             : undefined;
+      if (scripted === 400) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "Fixture model rejected" } }));
+        return;
+      }
       const id = typeof firstCall === "function" ? String(requests.length) : "";
       const item =
         scripted &&

@@ -217,6 +217,7 @@ async function startDesktop() {
   try {
     closed = attachSession(win, session, {
       agent,
+      listModels: codex.listModels,
       readContainerLog: containerLogs.read,
       approval: prompts,
       archives: createArchiveActions(win, app.getPath("userData"), (filter) =>

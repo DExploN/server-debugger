@@ -51,7 +51,9 @@ type RequestParams = {
   "config/read": { includeLayers?: boolean; cwd?: string | null };
   "configRequirements/read": Record<string, never>;
   "account/read": { refreshToken?: boolean };
+  "model/list": { cursor?: string | null; includeHidden?: boolean | null };
   "thread/start": ThreadOptions & {
+    model?: string | null;
     approvalsReviewer?: "user";
     ephemeral?: boolean | null;
     isolatedDynamicTools?: boolean;
@@ -63,6 +65,7 @@ type RequestParams = {
   "thread/resume": ThreadOptions & { threadId: string };
   "turn/start": {
     threadId: string;
+    model?: string | null;
     input: readonly TextInput[];
     cwd?: string;
     approvalPolicy?: "never";
@@ -317,6 +320,21 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
           boolean(result.supportsIndependentSpeedModes),
       );
       break;
+    case "model/list":
+      check(
+        optional(result, "nextCursor", nullableString) &&
+          Array.isArray(result.data) &&
+          result.data.every(
+            (model: unknown) =>
+              object(model) &&
+              string(model.id) &&
+              string(model.model) &&
+              string(model.displayName) &&
+              boolean(model.hidden) &&
+              boolean(model.isDefault),
+          ),
+      );
+      break;
     case "thread/start":
     case "thread/resume":
       check(
@@ -496,10 +514,18 @@ export function decodeRequest(frame: unknown): ClientRequest {
     case "account/read":
       check(fields(params, "refreshToken") && optional(params, "refreshToken", boolean));
       break;
+    case "model/list":
+      check(
+        fields(params, "cursor", "includeHidden") &&
+          optional(params, "cursor", nullableString) &&
+          optional(params, "includeHidden", (value) => value === null || boolean(value)),
+      );
+      break;
     case "thread/start":
       check(
         fields(
           params,
+          "model",
           "cwd",
           "approvalPolicy",
           "approvalsReviewer",
@@ -512,6 +538,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
           "environments",
         ) &&
           isThreadOptions(params) &&
+          optional(params, "model", nullableString) &&
           optional(params, "approvalsReviewer", (value) => value === "user") &&
           optional(params, "ephemeral", (value) => value === null || boolean(value)) &&
           optional(params, "isolatedDynamicTools", boolean) &&
@@ -537,6 +564,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
         fields(
           params,
           "threadId",
+          "model",
           "input",
           "cwd",
           "approvalPolicy",
@@ -545,6 +573,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
           "environments",
         ) &&
           string(params.threadId) &&
+          optional(params, "model", nullableString) &&
           Array.isArray(params.input) &&
           params.input.every(isTextInput) &&
           optional(params, "cwd", string) &&

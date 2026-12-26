@@ -1,14 +1,19 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { maxMessageLength } from "../../../contracts/agent";
 import { ide } from "../../platform/ide";
 import { Icon } from "../../ui/Icon";
 import { useChat, useChatStore, type ChatProps } from "./store";
+import { ModelCatalog } from "./Models";
 
 export function Composer({ chatId }: ChatProps) {
   const store = useChatStore();
   const { chat, draft, ready, servers, targetImport, turn } = useChat(chatId);
   const [request, setRequest] = useState<"stop" | "resume">();
   const [error, setError] = useState<string>();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [changingModel, setChangingModel] = useState(false);
+  const pickerId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const unavailable = chat?.agent?.availability === "unavailable";
   const reconnect =
     !unavailable &&
@@ -21,7 +26,24 @@ export function Composer({ chatId }: ChatProps) {
     unavailable ||
     !servers.length ||
     importing ||
-    Boolean(draft.pending || turn || reconnect || request);
+    Boolean(draft.pending || turn || reconnect || request || changingModel);
+
+  function closePicker() {
+    setPickerOpen(false);
+    trigger.current?.focus();
+  }
+
+  async function chooseModel(id: string) {
+    closePicker();
+    setError(undefined);
+    if (id === chat?.model?.id) return;
+    setChangingModel(true);
+    try {
+      await ide.setModel(chatId, id);
+    } finally {
+      setChangingModel(false);
+    }
+  }
 
   function send() {
     if (!draft.text.trim() || blocked) return;
@@ -29,6 +51,7 @@ export function Composer({ chatId }: ChatProps) {
       document.getElementById("chat-servers")?.click();
       return;
     }
+    setError(undefined);
     store.send(chatId).catch(() => setError("Не удалось отправить сообщение."));
   }
 
@@ -115,6 +138,62 @@ export function Composer({ chatId }: ChatProps) {
           }}
         />
         <div className="compose-actions">
+          {chat?.model && (
+            <div
+              className="model-picker"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setPickerOpen(false);
+              }}
+              onKeyDown={(event) => {
+                if (pickerOpen && event.key === "Escape") {
+                  event.stopPropagation();
+                  closePicker();
+                }
+              }}
+            >
+              <button
+                type="button"
+                className="model-trigger"
+                ref={trigger}
+                aria-label={`Модель чата: ${chat.model.displayName}`}
+                aria-expanded={pickerOpen}
+                aria-controls={pickerOpen ? pickerId : undefined}
+                aria-disabled={changingModel}
+                onClick={() => {
+                  if (!changingModel) setPickerOpen(!pickerOpen);
+                }}
+              >
+                {chat.model.displayName}
+                <Icon name="chevron" />
+              </button>
+              {pickerOpen && (
+                <div
+                  id={pickerId}
+                  className="model-menu"
+                  role="group"
+                  aria-label="Модель со следующего хода"
+                >
+                  <p>Модель со следующего хода</p>
+                  <ModelCatalog onRetry={() => trigger.current?.focus()}>
+                    {(models) =>
+                      models.map(({ id, displayName }) => (
+                        <button
+                          type="button"
+                          key={id}
+                          aria-pressed={chat.model?.id === id}
+                          onClick={() => {
+                            chooseModel(id).catch(() => setError("Не удалось изменить модель."));
+                          }}
+                        >
+                          {displayName}
+                        </button>
+                      ))
+                    }
+                  </ModelCatalog>
+                </div>
+              )}
+            </div>
+          )}
           <button
             type="submit"
             className="send"

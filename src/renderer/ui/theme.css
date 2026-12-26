@@ -303,6 +303,52 @@ svg {
   color: var(--blue);
 }
 
+.model-picker {
+  position: relative;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.model-trigger {
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.model-picker + .send {
+  margin-left: 4px;
+}
+
+.model-menu {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: min(240px, 70vw);
+  max-height: min(260px, 55vh);
+  overflow: auto;
+  padding: 8px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px #171d2a22;
+}
+
+.model-menu p {
+  margin: 4px 8px;
+  font-size: 13px;
+}
+
+.model-menu button {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.model-menu button[aria-pressed="true"],
+.model-option:has(input:checked) {
+  color: var(--blue);
+  background: #f1f5ff;
+}
+
 .send {
   width: 34px;
   height: 34px;
@@ -364,6 +410,30 @@ svg {
   overflow: auto;
   scroll-padding-block: 4px;
   padding: 0 24px 22px;
+}
+
+.model-options {
+  max-height: 55vh;
+  overflow: auto;
+  border: 0;
+  margin: 0;
+  padding: 4px;
+}
+
+.model-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.model-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .dialog-body input[type="search"],

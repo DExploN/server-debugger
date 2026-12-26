@@ -4,6 +4,7 @@ import type { AgentConnection } from "../../application/agent/session.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
 import type { Scope } from "../../application/session.js";
 import { isAgentId } from "../../contracts/agent.js";
+import { isSessionIdentifier, maxModels, type ModelView } from "../../contracts/session.js";
 import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
 import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
 import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
@@ -42,6 +43,12 @@ export class CodexError extends Error {
   }
 }
 
+class TurnRefused extends CodexError {
+  constructor() {
+    super("TURN_FAILED");
+  }
+}
+
 export type AgentPort = Readonly<{
   closed: Promise<void>;
   resume(threadId: string): Promise<never>;
@@ -50,14 +57,19 @@ export type AgentPort = Readonly<{
 
 export type VerifiedSession = Readonly<
   Omit<AgentConnection, "startTurn" | "restore"> & {
-    startTurn(text: string, authorized?: () => boolean): ReturnType<AgentConnection["startTurn"]>;
+    startTurn(
+      text: string,
+      authorized?: () => boolean,
+      model?: string,
+    ): ReturnType<AgentConnection["startTurn"]>;
   }
 >;
 
 const states = new WeakMap<
   AgentPort,
   {
-    verify(): Promise<VerifiedSession>;
+    verify(model?: string): Promise<VerifiedSession>;
+    listModels(): Promise<readonly ModelView[]>;
   }
 >();
 
@@ -210,6 +222,7 @@ export async function openAgent(
   context: AgentContext,
   diagnostic?: DiagnosticContext,
   openingCurrent = () => true,
+  signal?: AbortSignal,
 ): Promise<AgentPort> {
   const binding = diagnostic && { ...diagnostic };
   let prepared: PreparedCodex | undefined;
@@ -246,6 +259,9 @@ export async function openAgent(
   const { transport } = connection;
   const completion = Promise.withResolvers<void>();
   completion.promise.catch(() => {});
+  function cancel() {
+    void port.close().catch(() => {});
+  }
   const port: AgentPort = Object.freeze({
     closed: completion.promise,
     async resume() {
@@ -255,6 +271,7 @@ export async function openAgent(
       closed = true;
       tools?.close();
       unsubscribeScope?.();
+      signal?.removeEventListener("abort", cancel);
       if (!closing) {
         closing = Promise.resolve()
           .then(() => connection.close())
@@ -270,6 +287,8 @@ export async function openAgent(
       return closing;
     },
   });
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) cancel();
   transport.closed.then(() => port.close()).catch(() => {});
   unsubscribeScope = binding?.scope.signal.subscribe(() => {
     void port.close().catch(() => {});
@@ -284,9 +303,14 @@ export async function openAgent(
     try {
       const frame = { ...request, id: nextId++ } as ClientRequest;
       const response: RpcReply = await transport.request(frame, current);
-      if (response.id !== frame.id || !("result" in response)) throw new CodexError(errorCode);
+      if (response.id !== frame.id) throw new CodexError(errorCode);
+      if ("error" in response) {
+        if (request.method === "turn/start") throw new TurnRefused();
+        throw new CodexError(errorCode);
+      }
       return record(decodeResult(frame.method, response.result));
-    } catch {
+    } catch (error) {
+      if (error instanceof TurnRefused) throw error;
       throw new CodexError(errorCode);
     }
   }
@@ -347,18 +371,53 @@ export async function openAgent(
 
   let verification: Promise<VerifiedSession> | undefined;
   states.set(port, {
-    verify() {
+    verify(model) {
       if (closed) return Promise.reject(new CodexError("DENIED"));
-      verification ??= verify().catch(async (error: unknown) => {
+      verification ??= verify(model).catch(async (error: unknown) => {
         await port.close().catch(() => {});
         throw error;
       });
       return verification;
     },
+    async listModels() {
+      await checkPolicy(openingCurrent);
+      const models = new Map<string, ModelView>();
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await rpc(
+          { method: "model/list", params: { includeHidden: false, ...(cursor && { cursor }) } },
+          "POLICY_UNVERIFIED",
+          openingCurrent,
+        );
+        if (!Array.isArray(page.data)) throw new CodexError("POLICY_UNVERIFIED");
+        for (const entry of page.data as unknown[]) {
+          const { model, displayName, isDefault, hidden } = record(entry);
+          if (hidden === true) continue;
+          if (!isSessionIdentifier(model) || !isSessionIdentifier(displayName))
+            throw new CodexError("POLICY_UNVERIFIED");
+          if (!models.has(model))
+            models.set(model, { id: model, displayName, isDefault: isDefault === true });
+          if (models.size > maxModels) throw new CodexError("POLICY_UNVERIFIED");
+        }
+        if (page.nextCursor == null) return [...models.values()];
+        if (
+          typeof page.nextCursor !== "string" ||
+          !page.nextCursor ||
+          page.nextCursor.length > 4096 ||
+          seen.has(page.nextCursor) ||
+          seen.size >= 31
+        )
+          throw new CodexError("POLICY_UNVERIFIED");
+        cursor = page.nextCursor;
+        seen.add(cursor);
+      } while (openingCurrent());
+      throw new CodexError("DENIED");
+    },
   });
   return port;
 
-  async function verify(): Promise<VerifiedSession> {
+  async function verify(model?: string): Promise<VerifiedSession> {
     await checkPolicy(openingCurrent);
     const status = await rpc(
       { method: "account/read", params: { refreshToken: false } },
@@ -378,6 +437,7 @@ export async function openAgent(
         method: "thread/start",
         params: {
           cwd,
+          ...(model !== undefined && { model }),
           approvalPolicy: "never",
           ...(local && { approvalsReviewer: "user" }),
           sandbox: "read-only",
@@ -395,6 +455,7 @@ export async function openAgent(
     );
 
     if (!openingCurrent()) throw new CodexError("DENIED");
+    if (model !== undefined) same(result.model, model);
     same(result.cwd, cwd);
     same(result.approvalPolicy, "never");
     same(result.approvalsReviewer, "user");
@@ -419,38 +480,36 @@ export async function openAgent(
           current: () => boolean;
         }
       | undefined;
-    if (tools) {
-      transport.onFrame((_epoch, frame) => {
-        if (
-          !active ||
-          active.completed ||
-          !("method" in frame) ||
-          "id" in frame ||
-          (frame.method !== "turn/started" && frame.method !== "turn/completed")
-        )
+    transport.onFrame((_epoch, frame) => {
+      if (
+        !active ||
+        active.completed ||
+        !("method" in frame) ||
+        "id" in frame ||
+        (frame.method !== "turn/started" && frame.method !== "turn/completed")
+      )
+        return;
+      const params = record(frame.params);
+      if (params.threadId !== threadId) return;
+      const turn = record(params.turn);
+      if (typeof turn.id !== "string" || !turn.id) return;
+      if (frame.method === "turn/started" && !active.id && turn.status === "inProgress") {
+        active.id = turn.id;
+        active.completed = active.earlyCompletions.has(turn.id);
+        if (!active.completed) tools?.start(turn.id, active.confirmation.promise, active.current);
+      }
+      if (frame.method === "turn/completed" && active.id === turn.id) {
+        tools?.end();
+        active.completed = true;
+      }
+      if (frame.method === "turn/completed" && !active.id) {
+        if (active.earlyCompletions.size >= 256) {
+          transport.close();
           return;
-        const params = record(frame.params);
-        if (params.threadId !== threadId) return;
-        const turn = record(params.turn);
-        if (typeof turn.id !== "string" || !turn.id) return;
-        if (frame.method === "turn/started" && !active.id && turn.status === "inProgress") {
-          active.id = turn.id;
-          active.completed = active.earlyCompletions.has(turn.id);
-          if (!active.completed) tools?.start(turn.id, active.confirmation.promise, active.current);
         }
-        if (frame.method === "turn/completed" && active.id === turn.id) {
-          tools?.end();
-          active.completed = true;
-        }
-        if (frame.method === "turn/completed" && !active.id) {
-          if (active.earlyCompletions.size >= 256) {
-            transport.close();
-            return;
-          }
-          active.earlyCompletions.add(turn.id);
-        }
-      });
-    }
+        active.earlyCompletions.add(turn.id);
+      }
+    });
     let starting = false;
     return Object.freeze({
       threadId,
@@ -473,7 +532,7 @@ export async function openAgent(
         if (requestedThread !== threadId || !current()) throw new CodexError("DENIED");
         await rpc({ method: "turn/interrupt", params: { threadId, turnId } }, "DENIED", current);
       },
-      async startTurn(text: string, authorized = () => true) {
+      async startTurn(text: string, authorized = () => true, model?: string) {
         if (
           starting ||
           closed ||
@@ -487,19 +546,18 @@ export async function openAgent(
           await checkPolicy();
           if (!authorized() || binding?.scope.signal.revoked) throw new CodexError("DENIED");
           const aliases = binding?.tools.selectedAliases?.(binding.scope);
-          if (tools) {
-            active = {
-              confirmation: Promise.withResolvers(),
-              completed: false,
-              earlyCompletions: new Set(),
-              current: () => !binding?.scope.signal.revoked,
-            };
-          }
+          active = {
+            confirmation: Promise.withResolvers(),
+            completed: false,
+            earlyCompletions: new Set(),
+            current: () => !binding?.scope.signal.revoked,
+          };
           const reply = await rpc(
             {
               method: "turn/start",
               params: {
                 threadId,
+                ...(model !== undefined && { model }),
                 environments: [],
                 approvalPolicy: "never",
                 ...(local && { approvalsReviewer: "user" }),
@@ -541,7 +599,16 @@ export async function openAgent(
           return { ...projected.turn, partial: projected.partial };
         } catch (error) {
           active?.confirmation.resolve(false);
-          await port.close().catch(() => {});
+          if (
+            error instanceof TurnRefused &&
+            active &&
+            !active.id &&
+            !active.earlyCompletions.size
+          ) {
+            active = undefined;
+          } else {
+            await port.close().catch(() => {});
+          }
           throw error;
         } finally {
           starting = false;
@@ -553,8 +620,18 @@ export async function openAgent(
 
 type OmitId<T> = T extends ClientRequest ? Omit<T, "id"> : never;
 
-export async function verifyDiagnostic(port: AgentPort): Promise<VerifiedSession> {
+export async function verifyDiagnostic(port: AgentPort, model?: string): Promise<VerifiedSession> {
   const state = states.get(port);
   if (!state) throw new CodexError("DENIED");
-  return state.verify();
+  return state.verify(model);
+}
+
+export async function readModelCatalog(port: AgentPort): Promise<readonly ModelView[]> {
+  const state = states.get(port);
+  if (!state) throw new CodexError("DENIED");
+  try {
+    return await state.listModels();
+  } finally {
+    await port.close();
+  }
 }

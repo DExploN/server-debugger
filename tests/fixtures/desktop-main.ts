@@ -20,6 +20,15 @@ const session = createSession(
   importing ? { status: "loading", revision: 0, targets: [] } : targets,
   "local",
 );
+const models = [
+  { id: "fixture", displayName: "Fixture", isDefault: true },
+  { id: "astra", displayName: "Astra", isDefault: false },
+];
+session.updateModels(models);
+let emptyCatalog = false;
+let modelRetry:
+  | { promise: Promise<typeof models>; resolve(value: typeof models): void }
+  | undefined;
 const aliases = importing
   ? observeSshAliases(app.getPath("home"), session.updateTargets)
   : undefined;
@@ -101,6 +110,14 @@ const controls = {
     const current = snapshot();
     release.resolve({ ...current, revision: current.revision + Number(inflateRevision) });
   },
+  holdModelRetry() {
+    emptyCatalog = true;
+    modelRetry = Promise.withResolvers<typeof models>();
+  },
+  releaseModelRetry() {
+    modelRetry?.resolve(models);
+    modelRetry = undefined;
+  },
   emitChange() {
     changes.emit("change");
   },
@@ -180,6 +197,13 @@ app
     );
     const win = openWindow();
     closing = attachSession(win, session, {
+      async listModels() {
+        if (emptyCatalog) {
+          emptyCatalog = false;
+          return [];
+        }
+        return modelRetry?.promise ?? models;
+      },
       approval: approvals.prompts,
       readContainerLog: approvals.containerLogs.read,
       comparisons: approvals.comparison.comparisons,

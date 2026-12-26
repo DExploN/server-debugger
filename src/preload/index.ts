@@ -13,6 +13,7 @@ import type { IpcRendererEvent } from "electron";
 import {
   hasFields,
   isContainerLogView,
+  isModelCatalog,
   isServerSelection,
   isSessionIdentifier,
   isSessionRevision,
@@ -81,6 +82,8 @@ function currentBinding() {
 
 type MutationChannel = (typeof sessionChannels)[
   | "setServers"
+  | "cancelModels"
+  | "setModel"
   | "decideContainer"
   | "decideTemplate"
   | "replyPrompt"
@@ -92,6 +95,7 @@ type BoundChannel =
   | (typeof sessionChannels)[
       | "snapshot"
       | "openChat"
+      | "listModels"
       | "compareFiles"
       | "requestCopy"
       | "sendMessage"
@@ -238,10 +242,26 @@ const ide: Ide = {
     }
     throw new Error("Unable to read the session snapshot");
   },
-  async openChat(title) {
-    if (!isSessionIdentifier(title)) throw new TypeError("Invalid chat title");
+  async listModels(requestId) {
+    if (!isSessionIdentifier(requestId)) throw new TypeError("Invalid catalog request");
     try {
-      const reply = await invokeBound(sessionChannels.openChat, { title });
+      const reply = await invokeBound(sessionChannels.listModels, { requestId });
+      if (hasFields(reply, "ok", "value") && reply.ok === true && isModelCatalog(reply.value))
+        return reply.value;
+    } catch {
+      // Electron errors are private to preload.
+    }
+    throw new Error("Unable to read the model catalog");
+  },
+  async cancelModels(requestId) {
+    if (!isSessionIdentifier(requestId)) throw new TypeError("Invalid catalog request");
+    await mutate(sessionChannels.cancelModels, { requestId });
+  },
+  async openChat(title, modelId) {
+    if (!isSessionIdentifier(title) || !isSessionIdentifier(modelId))
+      throw new TypeError("Invalid chat title or model ID");
+    try {
+      const reply = await invokeBound(sessionChannels.openChat, { title, modelId });
       if (
         hasFields(reply, "ok", "value") &&
         reply.ok === true &&
@@ -253,6 +273,11 @@ const ide: Ide = {
       // Electron errors are private to preload.
     }
     throw new Error("Unable to open the chat");
+  },
+  async setModel(chatId, modelId) {
+    if (!isSessionIdentifier(chatId) || !isSessionIdentifier(modelId))
+      throw new TypeError("Invalid chat or model ID");
+    await mutate(sessionChannels.setModel, { chatId, modelId });
   },
   async setServers(chatId, serverIds, revision) {
     if (

@@ -5,6 +5,7 @@ import {
   Chat,
   ChatStoreContext,
   Composer,
+  NewChat,
   Servers,
   createChatStore,
   useChatStore,
@@ -48,6 +49,7 @@ function Workbench() {
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
   const [opening, setOpening] = useState<{ id?: string }>();
+  const [creating, setCreating] = useState(false);
   const selectionRevision = useRef(0);
   const toggle = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLButtonElement>(null);
@@ -145,23 +147,26 @@ function Workbench() {
     if (drawerOpen) dismissDrawer();
   }
 
-  async function changeChat(action: "open" | "close", chatId?: string) {
+  async function createChat(modelId: string) {
+    const revision = ++selectionRevision.current;
+    setChanging(true);
+    setError(undefined);
+    try {
+      const id = await ide.openChat("Новый чат", modelId);
+      if (revision === selectionRevision.current) setOpening({ id });
+      setCreating(false);
+      if (drawerOpen) dismissDrawer();
+    } finally {
+      setChanging(false);
+    }
+  }
+
+  async function closeChat(chatId: string) {
     if (!ready || changing) return;
     setChanging(true);
     setError(undefined);
     try {
-      if (action === "open") {
-        const revision = ++selectionRevision.current;
-        setOpening({});
-        if (drawerOpen) dismissDrawer();
-        try {
-          const id = await ide.openChat("Новый чат");
-          if (revision === selectionRevision.current) setOpening({ id });
-        } catch (error) {
-          if (revision === selectionRevision.current) setOpening(undefined);
-          throw error;
-        }
-      } else if (chatId) await ide.closeChat(chatId);
+      await ide.closeChat(chatId);
     } finally {
       setChanging(false);
     }
@@ -248,9 +253,7 @@ function Workbench() {
           type="button"
           className="new-chat"
           disabled={!ready || changing}
-          onClick={() => {
-            changeChat("open").catch(() => setError("Не удалось создать чат."));
-          }}
+          onClick={() => setCreating(true)}
         >
           <Icon name="new" />
           Новый чат
@@ -299,7 +302,7 @@ function Workbench() {
               aria-label="Закрыть чат"
               title="Закрыть чат"
               onClick={() => {
-                changeChat("close", active.id).catch(() => setError("Не удалось закрыть чат."));
+                closeChat(active.id).catch(() => setError("Не удалось закрыть чат."));
               }}
             >
               <Icon name="close" />
@@ -335,6 +338,14 @@ function Workbench() {
 
       {consoleOpen && (
         <Console {...(active && { chatId: active.id })} onClose={() => setConsoleOpen(false)} />
+      )}
+      {creating && (
+        <NewChat
+          ready={ready}
+          onCreate={createChat}
+          onClose={() => setCreating(false)}
+          fallbackFocus={sidebarFocusTarget}
+        />
       )}
       {searchOpen && (
         <Dialog

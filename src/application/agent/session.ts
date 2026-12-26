@@ -14,13 +14,22 @@ export interface AgentConnection {
   readonly closed: Promise<void>;
   close(): Promise<void>;
   onEvent(listener: (event: AgentEvent) => void): () => void;
-  startTurn(text: string, authorized: () => boolean): Promise<AgentTurn & { partial?: boolean }>;
+  startTurn(
+    text: string,
+    authorized: () => boolean,
+    model?: string,
+  ): Promise<AgentTurn & { partial?: boolean }>;
   interrupt(threadId: string, turnId: TurnId, authorized: () => boolean): Promise<void>;
   // The host must verify profile, isolation and catalog compatibility before restoring.
   restore?(authorized: () => boolean): Promise<{ turns: readonly AgentTurn[]; partial: boolean }>;
 }
 
-type Open = (scope: Scope, savedThread?: string) => Promise<AgentConnection>;
+type Open = (
+  scope: Scope,
+  savedThread?: string,
+  model?: string,
+  authorized?: () => boolean,
+) => Promise<AgentConnection>;
 type Turn = {
   status: AgentTurn["status"];
   items: Map<string, AgentMessage>;
@@ -168,8 +177,14 @@ export function createAgentSessions(
     return chat;
   }
 
-  async function connect(chat: Chat, scope: Scope, authorized: () => boolean, saved?: string) {
-    const opening = open(scope, saved);
+  async function connect(
+    chat: Chat,
+    scope: Scope,
+    authorized: () => boolean,
+    saved?: string,
+    model?: string,
+  ) {
+    const opening = open(scope, saved, model, authorized);
     const release = desktop.own(scope, async () => {
       const connection = await opening.catch(() => undefined);
       await connection?.close();
@@ -258,14 +273,15 @@ export function createAgentSessions(
       [...chat.turns.values()].some(({ status }) => status === "inProgress")
     )
       throw new Error("Chat unavailable");
+    const model = desktop.modelId(chatId);
     chat.busy = true;
     try {
       chat.buffered = { events: [], textLength: 0 };
       const permitted = () => authorized() && !context.signal.revoked && canSend(chatId);
-      const link = chat.link ?? (await connect(chat, context, permitted));
+      const link = chat.link ?? (await connect(chat, context, permitted, undefined, model));
       const connected = () => !context.signal.revoked && chat.link === link;
       if (!permitted() || !connected()) throw new Error("Chat unavailable");
-      const turn = await link.port.startTurn(text, () => permitted() && connected());
+      const turn = await link.port.startTurn(text, () => permitted() && connected(), model);
       if (!connected() || !chat.buffered || chat.turns.has(turn.id))
         throw new Error("Turn unavailable");
       chat.partial ||= turn.partial === true;

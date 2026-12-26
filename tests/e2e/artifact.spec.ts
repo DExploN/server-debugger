@@ -32,6 +32,45 @@ test("starts and closes the current portable application from an isolated direct
   );
 
   const env = await privateDesktopEnv(profile);
+  const codex = join(dirname(profile), "fixture-codex");
+  await writeFile(
+    codex,
+    `#!/usr/local/bin/node
+const version = "0.180.0";
+if (process.argv[2] === "--version") {
+  console.log("codex-cli " + version);
+  process.exit(0);
+}
+const args = process.argv.slice(3);
+const config = {
+  mcp_servers: {}, plugins: {}, model_providers: {},
+  chatgpt_base_url: "https://chatgpt.com/backend-api/",
+  features: {},
+};
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "-c") {
+    const [key, value] = args[++i].split("=");
+    config[key] = JSON.parse(value);
+  } else if (args[i] === "--disable") config.features[args[++i]] = false;
+}
+const replies = {
+  initialize: {
+    userAgent: "server_debugger/" + version + " fixture", codexHome: process.env.CODEX_HOME,
+    platformOs: "linux", platformFamily: "unix",
+  },
+  "config/read": { config, origins: {}, layers: null },
+  "configRequirements/read": { requirements: null, supportsIndependentSpeedModes: true },
+  "model/list": { data: [
+    { id: "catalog-fixture", model: "fixture", displayName: "Fixture", hidden: false, isDefault: true },
+  ] },
+};
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id !== undefined) console.log(JSON.stringify({ id, result: replies[method] }));
+});
+`,
+    { mode: 0o700 },
+  );
   const ssh = join(env.HOME!, ".ssh");
   await mkdir(ssh, { mode: 0o700 });
   const config = join(ssh, "config");
@@ -76,7 +115,7 @@ test("starts and closes the current portable application from an isolated direct
       executablePath: join(packagePath, "start"),
       args: [],
       chromiumSandbox: false,
-      env: { ...env, SD_PLUGIN_PROJECT: project },
+      env: { ...env, SD_PLUGIN_PROJECT: project, SD_CODEX_LOCAL: codex, CODEX_VERSION: "0.180.0" },
     });
     const child = desktop.process();
     const exit = once(child, "exit");
@@ -104,6 +143,7 @@ test("starts and closes the current portable application from an isolated direct
       await expect(page.getByRole("heading", { name: "Студия разработки" })).toHaveCount(0);
       expect(await page.evaluate(() => "listPlugins" in window.ide)).toBe(false);
       await page.locator("button.new-chat").click();
+      await page.getByRole("button", { name: "Создать чат" }).click();
       const input = page.getByRole("textbox", { name: "Сообщение" });
       await expect(page.locator('label[for="draft"]')).toHaveCount(0);
       await expect(input).toHaveAttribute("placeholder", "Напишите сообщение…");
@@ -141,6 +181,7 @@ test("starts and closes the current portable application from an isolated direct
       );
       if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
       await page.locator("button.new-chat").click();
+      await page.getByRole("button", { name: "Создать чат" }).click();
       await serverButton.click();
       await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
       await page.getByRole("button", { name: "Закрыть", exact: true }).click();
@@ -177,7 +218,7 @@ test("starts and closes the current portable application from an isolated direct
                 resolve();
               });
             });
-            await window.ide.openChat("First update");
+            await window.ide.openChat("First update", "fixture");
             await seen;
             const next = new Promise<void>((resolve) => {
               const unsubscribe = window.ide.onChange(() => {
@@ -185,7 +226,7 @@ test("starts and closes the current portable application from an isolated direct
                 resolve();
               });
             });
-            await window.ide.openChat("Second update");
+            await window.ide.openChat("Second update", "fixture");
             await next;
             return notifications;
           }),
