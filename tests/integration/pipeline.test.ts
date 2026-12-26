@@ -56,7 +56,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   assert.ok(scope);
   const catalog = createCatalog(parseManifest);
   const revisions = new Map<string, string>();
-  for (const id of ["cat", "head", "grep", "tail"]) {
+  for (const id of ["cat", "head", "grep", "sort", "tail"]) {
     const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
     const manifest =
       id === "tail" && testCase === "limited"
@@ -94,8 +94,16 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const privateRead = testCase === "private-match";
   const privateHead = testCase === "private-head";
   const privateGrepTail = testCase === "private-grep-tail";
+  const grepFile = testCase === "grep-file";
+  const sortLines = testCase === "sort-lines";
   assert.ok(
-    privateRead || privateHead || privateGrepTail || testCase === "read" || testCase === "limited",
+    privateRead ||
+      privateHead ||
+      privateGrepTail ||
+      grepFile ||
+      sortLines ||
+      testCase === "read" ||
+      testCase === "limited",
   );
   const results = createResults(session);
   const operatorIds: string[] = [];
@@ -106,6 +114,8 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     catalog,
     facts,
     ...(!privateHead &&
+      !grepFile &&
+      !sortLines &&
       !privateGrepTail && {
         classifyOutput: (plan) =>
           plan.effect === "read" && !privateRead ? ["public"] : ["private"],
@@ -158,14 +168,34 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     turnId: "turn",
     callId: testCase,
   };
-  const args = { target: target.alias, stages };
+  const call = grepFile
+    ? {
+        key,
+        ...stage("grep"),
+        args: { target: target.alias, path: `${fixtures}/pipeline-one`, pattern: "one" },
+      }
+    : {
+        key,
+        toolId: "pipeline",
+        revision: "2",
+        args: {
+          target: target.alias,
+          stages: sortLines
+            ? [
+                { ...stage("cat"), path: `${fixtures}/pipeline-sort` },
+                { ...stage("grep"), pattern: "CRITICAL" },
+                { ...stage("sort"), reverse: true, unique: true },
+                { ...stage("head"), lines: 2 },
+              ]
+            : stages,
+        },
+      };
   const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: invoke });
-  const input = { tool: "execute_tool" as const, toolId: "pipeline", revision: "2", args };
+  const input = { tool: "execute_tool" as const, ...call };
   const owner = diagnostic.actionScope?.(session.contextScope(chat), input);
   assert.equal(owner, scope);
   assert.ok(diagnostic.search(scope, "pipeline").some(({ id }) => id === "pipeline"));
   assert.equal(diagnostic.describe(scope, "pipeline")?.revision, "2");
-  const call = { key, toolId: "pipeline", revision: "2", args };
   const reply = privateRead
     ? await invoke(scope, call)
     : await diagnostic.invokeTool(scope, call, {});
@@ -208,7 +238,14 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     return;
   }
   const output = "output" in reply ? reply.output : undefined;
-  if (privateHead || privateGrepTail) {
+  if (grepFile) {
+    assert.equal(output?.stdout?.value, "one earlier\none\n");
+    assert.equal(output?.code, 0);
+    assert.equal(entries[0]?.stdout, undefined);
+  } else if (sortLines) {
+    assert.equal(output?.stdout?.value, "3 CRITICAL third\n2 CRITICAL second\n");
+    assert.equal(entries[0]?.stdout, undefined);
+  } else if (privateHead || privateGrepTail) {
     assert.equal(
       output?.stdout?.value,
       privateHead

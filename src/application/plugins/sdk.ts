@@ -320,6 +320,7 @@ export function createSdk(ports: SdkPorts) {
           tool.id === catId ||
           tool.id === "grep" ||
           tool.id === "head" ||
+          tool.id === "sort" ||
           tool.id === "tail"
         )
           return denied;

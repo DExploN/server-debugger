@@ -347,6 +347,7 @@ export function parseManifest(raw: unknown): ToolSpec {
         "ls",
         "head",
         "grep",
+        "sort",
         "tail",
         "nginx-compare",
         "nginx-logs",

@@ -10,7 +10,7 @@
 
 **Технологии.** Ubuntu, TypeScript, Electron, React, системные OpenSSH и SFTP, PostgreSQL, MySQL, MariaDB, ClickHouse. Для проекта предложены pnpm, Vite, Vitest, Playwright и Docker Compose в изолированной среде.
 
-**Материалы.** [Спецификации](../../specs/README.md) · [чат и стили](../../../mockups/chat.html) · [журнал и демонстрационные данные](../../../mockups/audit.js) · [вход макета](../../../mockups/index.html)
+**Материалы.** [Спецификации](../../specs/README.md) · [чат и стили](../../../mockups/chat.html) · [демонстрационные данные](../../../mockups/demo.ts) · [вход макета](../../../mockups/index.html)
 
 [Правила проекта](../../../AGENTS.md) · [write-code](../../../.agents/skills/write-code/SKILL.md)
 

@@ -3,6 +3,7 @@ import { utf8Size } from "./disclosure.js";
 export type Stage = { readonly revision: string } & (
   | { readonly toolId: "cat"; readonly path: string }
   | { readonly toolId: "grep"; readonly pattern: string }
+  | { readonly toolId: "sort"; readonly reverse: boolean; readonly unique: boolean }
   | { readonly toolId: "head" | "tail"; readonly lines: number }
 );
 
@@ -18,6 +19,7 @@ const templates = {
   cat: { executable: "/usr/bin/cat", args: ["--", { type: "path", parameter: "path" }] },
   grep: { executable: "/usr/bin/grep", args: ["-aF", "--"] },
   head: { executable: "/usr/bin/head", args: ["-n"] },
+  sort: { executable: "/usr/bin/sort", args: [] },
   tail: { executable: "/usr/bin/tail", args: ["-n"] },
 } as const;
 
@@ -52,11 +54,16 @@ export function sshReadPath(value: unknown): value is string {
   return text(value, 4095) && value.startsWith("/");
 }
 
+export function isGrepPattern(value: unknown): value is string {
+  return text(value, 1024) && !value.includes("\n");
+}
+
 function stage(value: unknown, first: boolean): Stage | undefined {
   const common = ["toolId", "revision"];
   if (!(
     fields(value, ...common, "path") ||
     fields(value, ...common, "pattern") ||
+    fields(value, ...common, "reverse", "unique") ||
     fields(value, ...common, "lines")
   ))
     return;
@@ -65,14 +72,16 @@ function stage(value: unknown, first: boolean): Stage | undefined {
   if (first && toolId === "cat" && "path" in value && sshReadPath(value.path)) {
     return { toolId, revision, path: value.path };
   }
+  if (!first && toolId === "grep" && "pattern" in value && isGrepPattern(value.pattern)) {
+    return { toolId, revision, pattern: value.pattern };
+  }
   if (
     !first &&
-    toolId === "grep" &&
-    "pattern" in value &&
-    text(value.pattern, 1024) &&
-    !value.pattern.includes("\n")
+    toolId === "sort" &&
+    typeof value.reverse === "boolean" &&
+    typeof value.unique === "boolean"
   ) {
-    return { toolId, revision, pattern: value.pattern };
+    return { toolId, revision, reverse: value.reverse, unique: value.unique };
   }
   if (
     !first &&

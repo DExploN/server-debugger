@@ -8,11 +8,15 @@ type Catalog = {
 };
 
 export function pipelineInput(tool: ToolSpec, id: Stage["toolId"]) {
-  const name = id === "cat" ? "path" : id === "grep" ? "pattern" : "lines";
+  const name =
+    id === "cat" ? "path" : id === "grep" ? "pattern" : id === "sort" ? "reverse" : "lines";
   const [template] = tool.templates;
   const shape = pipelineTemplate(id);
   const target = tool.input.target;
   const argument = tool.input[name];
+  const fileInput = id === "grep" && tool.input.path?.type === "string" && tool.input.path.required;
+  const argumentType =
+    id === "cat" || id === "grep" ? "string" : id === "sort" ? "boolean" : "number";
   if (
     tool.id !== id ||
     tool.program ||
@@ -21,11 +25,12 @@ export function pipelineInput(tool: ToolSpec, id: Stage["toolId"]) {
     template.executable !== shape.executable ||
     JSON.stringify(template.args) !== JSON.stringify(shape.args) ||
     tool.result.type !== "text" ||
-    Object.keys(tool.input).length !== 2 ||
+    Object.keys(tool.input).length !== (fileInput || id === "sort" ? 3 : 2) ||
     target?.type !== "string" ||
     !target.required ||
     !argument?.required ||
-    argument.type !== (id === "cat" || id === "grep" ? "string" : "number")
+    argument.type !== argumentType ||
+    (id === "sort" && (tool.input.unique?.type !== "boolean" || !tool.input.unique.required))
   )
     return;
   return { target, argument };
@@ -46,13 +51,21 @@ export function pipelineLimits(
       throw new TypeError("Unavailable pipeline template");
     const { argument, target } = input;
     const value =
-      stage.toolId === "cat" ? stage.path : stage.toolId === "grep" ? stage.pattern : stage.lines;
+      stage.toolId === "cat"
+        ? stage.path
+        : stage.toolId === "grep"
+          ? stage.pattern
+          : stage.toolId === "sort"
+            ? stage.reverse
+            : stage.lines;
     const valid =
       typeof value === "string"
         ? argument.type === "string" &&
           value.length >= argument.minLength &&
           value.length <= argument.maxLength
-        : argument.type === "number" && value >= argument.min && value <= argument.max;
+        : typeof value === "number"
+          ? argument.type === "number" && value >= argument.min && value <= argument.max
+          : argument.type === "boolean";
     if (!valid || alias.length < target.minLength || alias.length > target.maxLength) {
       throw new TypeError("Pipeline argument exceeds template limits");
     }

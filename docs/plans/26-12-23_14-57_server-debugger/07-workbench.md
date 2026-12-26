@@ -1,6 +1,6 @@
 # 7. Рабочее окно по макету
 
-[↑ План реализации](README.md) · [Указатель задач](README.md#tasks) · [Рабочее окно](../../specs/application/chats.md) · [Эталон HTML/CSS](../../../mockups/chat.html) · [Данные и консоль](../../../mockups/audit.js)
+[↑ План реализации](README.md) · [Указатель задач](README.md#tasks) · [Рабочее окно](../../specs/application/chats.md) · [Эталон HTML/CSS](../../../mockups/chat.html) · [Демонстрационные данные](../../../mockups/demo.ts)
 
 Чаты, согласование, сравнение, данные, консоль, каталог и студия. Обязательны [границы и порядок работы](README.md#rules).
 

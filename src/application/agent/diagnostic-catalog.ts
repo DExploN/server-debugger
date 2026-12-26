@@ -8,12 +8,12 @@ import type { Session } from "../session";
 import { pipelineId, pipelineRevision } from "../../domain/pipeline";
 import type { DiagnosticCatalog } from "./tools";
 
-function stageInput(toolId: string, name: string, argument: object) {
+function stageInput(toolId: string, argumentsSchema: Record<string, object>) {
   return {
     type: "object",
-    required: ["toolId", "revision", name],
+    required: ["toolId", "revision", ...Object.keys(argumentsSchema)],
     additionalProperties: false,
-    properties: { toolId: { const: toolId }, revision: { type: "string" }, [name]: argument },
+    properties: { toolId: { const: toolId }, revision: { type: "string" }, ...argumentsSchema },
   };
 }
 
@@ -22,7 +22,7 @@ const pipeline = {
   id: pipelineId,
   name: "Read pipeline",
   description:
-    "Read a file on one selected SSH target with cat followed by head, grep or tail. Use the current revision of each stage.",
+    "Read a file on one selected SSH target with cat followed by head, grep, sort or tail. Use the current revision of each stage.",
   revision: pipelineRevision,
   input: {
     type: "object" as const,
@@ -34,12 +34,13 @@ const pipeline = {
         type: "array",
         minItems: 2,
         maxItems: 8,
-        prefixItems: [stageInput("cat", "path", { type: "string" })],
+        prefixItems: [stageInput("cat", { path: { type: "string" } })],
         items: {
           oneOf: [
-            stageInput("head", "lines", lines),
-            stageInput("grep", "pattern", { type: "string" }),
-            stageInput("tail", "lines", lines),
+            stageInput("head", { lines }),
+            stageInput("grep", { pattern: { type: "string" } }),
+            stageInput("sort", { reverse: { type: "boolean" }, unique: { type: "boolean" } }),
+            stageInput("tail", { lines }),
           ],
         },
       },

@@ -192,8 +192,9 @@ check:
 	selected="$(or $(RUNNER_IMAGE),$$selected)"; \
 	$(check_image); \
 	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" package.json pnpm-lock.yaml playwright.config.ts tests/e2e/artifact.spec.ts tests/e2e/desktop-fixture.ts; mkdir "$$cli_home/workspace/node_modules",stage "$$cli_home/workspace"); \
-	$(if $(CHECK_ARTIFACT),,$(if $(filter 1,$(CHECK_DESKTOP)),stage "$$cli_home/workspace" mockups/index.html mockups/chat.html mockups/audit.js;)) \
-	$(if $(filter 1,$(CHECK_DOCS)),git ls-files -z --cached --others --exclude-standard -- README.md AGENTS.md problems.md ':(glob)docs/**/*.md' ':(glob).agents/**/*.md' .env.example | xargs -0 -r env -u NODE_OPTIONS -u NODE_PATH node scripts/prepare-inputs.mjs "$$cli_home/workspace"; stage "$$cli_home/workspace" Makefile mockups/index.html mockups/chat.html mockups/audit.js; stage "$$cli_home/workspace" --docker;) \
+	$(if $(CHECK_ARTIFACT),,stage "$$cli_home/workspace" mockups/demo.ts;) \
+	$(if $(filter 1,$(CHECK_DESKTOP) $(CHECK_DOCS)),stage "$$cli_home/workspace" mockups/index.html mockups/chat.html;) \
+	$(if $(filter 1,$(CHECK_DOCS)),git ls-files -z --cached --others --exclude-standard -- README.md AGENTS.md problems.md ':(glob)docs/**/*.md' ':(glob).agents/**/*.md' .env.example | xargs -0 -r env -u NODE_OPTIONS -u NODE_PATH node scripts/prepare-inputs.mjs "$$cli_home/workspace"; stage "$$cli_home/workspace" Makefile; stage "$$cli_home/workspace" --docker;) \
 	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" scripts/test-e2e.mjs scripts/verify.mjs scripts/local-settings.mjs scripts/check-selection.mjs scripts/build-outputs.mjs;) \
 	$(if $(filter plugin-qemu,$(CHECK_IMAGE)),$(if $(filter 1,$(CHECK_DOCS)),,stage "$$cli_home/workspace" docker/plugin-qemu/plugin-qemu.sh docker/codex/codex-qemu-init.sh;)) \
 	$(docker_cli) $(offline_run) --user $$runner_uid:$$runner_gid $(if $(filter 1,$(CHECK_DESKTOP)),--init) $(store_mount) --env CHECK_COMMAND \
@@ -219,8 +220,9 @@ build:
 	exec 9<"$$builds"; flock -x 9; \
 	output=$$(mktemp -d "$$builds/server-debugger-build.XXXXXX"); \
 	trap 'rm -rf -- "$$output"' EXIT; \
-	$(MAKE) check CHECK_IMAGE=desktop CHECK_OUTPUT="$$output" CHECK_COMMAND='pnpm build && pnpm package:dir'; \
+	$(MAKE) check CHECK_IMAGE=desktop CHECK_OUTPUT="$$output" CHECK_COMMAND='pnpm build && pnpm exec vite build --configLoader native --mode mockup && pnpm package:dir'; \
 	test -x "$$output/package/server-debugger"; test -x "$$output/package/start"; \
+	test -s "$$output/mockup/chat.js"; \
 	rm -rf -- "$$output/dist"; \
 	printf '%s\n' '#!/bin/sh' 'set -eu' \
 		'here=$$(CDPATH= cd -- "$$(dirname -- "$$0")" && pwd -P)' \
@@ -233,6 +235,9 @@ build:
 		'export SD_PLUGIN_PROJECT="$${SD_PLUGIN_PROJECT-$${project#*=}}"' \
 		'export SD_PROFILE="$$here/profile"' 'exec "$$package/start" "$$@"' > "$$output/start"; \
 	chmod 755 "$$output/start"; \
+	test ! -L "$$local_dir/mockup"; mkdir -p -- "$$local_dir/mockup"; \
+	mv -Tf -- "$$output/mockup/chat.js" "$$local_dir/mockup/chat.js"; \
+	rmdir -- "$$output/mockup"; \
 	trap - EXIT; \
 	if ! mv -Tf -- "$$output/start" "$$local_dir/start"; then rm -rf -- "$$output"; exit 1; fi; \
 	for previous in "$$builds"/server-debugger-build.*; do \

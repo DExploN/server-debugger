@@ -129,6 +129,14 @@ function createSshAdapter(
           commands: command.stages.map((stage) => {
             if (stage.toolId === "cat") return catCommand(stage.path);
             const { executable, args } = pipelineTemplate(stage.toolId);
+            if (stage.toolId === "sort") {
+              return [
+                "exec",
+                executable,
+                ...(stage.reverse ? ["-r"] : []),
+                ...(stage.unique ? ["-u"] : []),
+              ].join(" ");
+            }
             const value = stage.toolId === "grep" ? quoteWord(stage.pattern) : String(stage.lines);
             return ["exec", executable, ...args, value].join(" ");
           }),

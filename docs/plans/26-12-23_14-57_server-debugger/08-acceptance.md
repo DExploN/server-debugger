@@ -26,7 +26,7 @@
   - Тесты `tests/e2e/design.spec.ts`, `tests/e2e/investigation.spec.ts`
 
   **Интерфейсы**
-  - Вход — [index.html](../../../mockups/index.html), [chat.html](../../../mockups/chat.html), [audit.js](../../../mockups/audit.js), сборка T34–T41 и фикстура с управляемыми входящими событиями T29. UI и preload настоящие.
+  - Вход — [index.html](../../../mockups/index.html), [chat.html](../../../mockups/chat.html), `audit.js` из исходного макета, сборка T34–T41 и фикстура с управляемыми входящими событиями T29. UI и preload настоящие.
   - Выход — `captureState(name: string, viewport: Viewport): Promise<ScreenEvidence>` и два набора проверок Playwright. ScreenEvidence связывает размер, область, доступные имена, фокус, измеренную геометрию и снимок без реквизитов.
 
   - [x] **T42.1** Добавить тест `compare the same visible state`. Один шрифт, масштаб, данные и часы для эталона и сборки. Сначала контрольным сдвигом кнопки на 12px в тестовой копии убедиться, что сравнение ловит расхождение. Убрать сдвиг, проверить реальные состояния.

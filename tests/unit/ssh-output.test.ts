@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import { expect, test, vi } from "vitest";
 import df from "../../plugins/df/plugin.json";
 import du from "../../plugins/du/plugin.json";
+import grep from "../../plugins/grep/plugin.json";
 import printenv from "../../plugins/printenv/plugin.json";
 import ps from "../../plugins/ps/plugin.json";
 import { createCatalog } from "../../src/application/plugins/catalog";
@@ -115,6 +116,13 @@ const validTail = tailPlan("/fixture/logs/access.log");
 const { action, ...tail } = validTail;
 
 test.each([
+  [
+    "grep",
+    grep,
+    { path: "/path with space", pattern: "-x | >" },
+    "exec /usr/bin/grep -aF -- '-x | >' '/path with space'",
+    "auto",
+  ],
   ["printenv", printenv, { name: "LANG" }, "exec /usr/bin/printenv -- 'LANG'", "auto"],
   ["ps", ps, {}, "exec /usr/bin/ps -eo pid,ppid,user,stat,rss,comm", "auto"],
   [
@@ -153,14 +161,14 @@ test.each([
       expect(evaluate(plan, facts)).toBe(verdict);
       const diagnostics = await prepareSshDiagnostics();
       const result = startCommand(target, plan, { spawn, diagnostics });
-      child.stdout.end("sample\n");
+      child.stdout.end(manifest.id === "grep" ? "" : "sample\n");
       child.stderr.end();
-      child.emit("close", 0, null);
+      child.emit("close", manifest.id === "grep" ? 1 : 0, null);
       const outcome = await result;
       expect(outcome.status).toBe("ok");
       if (outcome.status === "ok") {
         expect(outcome.stdout?.sources).toEqual([
-          manifest.id === "printenv" ? "private" : "public",
+          manifest.id === "printenv" || manifest.id === "grep" ? "private" : "public",
         ]);
       }
       return { status: "ok" };
@@ -183,6 +191,12 @@ test.each([
           },
           { diagnostic: true },
         ),
+      ).toMatchObject({ code: "INVALID" });
+      expect(execute).not.toHaveBeenCalled();
+    }
+    if (manifest.id === "grep") {
+      expect(
+        await invoke(scope, { ...call, args: { ...call.args, path: "relative.log" } }),
       ).toMatchObject({ code: "INVALID" });
       expect(execute).not.toHaveBeenCalled();
     }

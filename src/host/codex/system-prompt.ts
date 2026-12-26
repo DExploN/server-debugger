@@ -4,15 +4,16 @@ Use the matching tool whenever you need one of these system utilities on a selec
 - cat: Wraps system cat. Read a file by absolute path (path), either directly or as the first stage of a pipeline.
 - df: Report disk space and inode usage for the filesystem containing an absolute path (path).
 - du: Report allocated bytes for an absolute directory path (path) and its immediate subdirectories on the same filesystem. Start with the narrowest relevant directory.
-- grep: Wraps system grep in fixed-string mode (grep -aF). Filter lines in a pipeline using a literal string (pattern).
+- grep: Wraps system grep -aF. Search one file by absolute path (path) and literal string (pattern), or use grep in a pipeline with only pattern.
 - head: Wraps system head -n. Keep the first lines of a pipeline stream (lines).
 - hostname: Wraps system hostname. Read the hostname of the server identified by target.
 - ls: Provides a structured equivalent of system ls. List one level of an absolute directory path (path), including hidden entries. Use mask to filter names and continuation to fetch the next page.
 - printenv: Wraps system printenv. Read one named exported variable (name) from the environment of the SSH command. Ask only for a variable needed for the diagnosis.
 - ps: Read a process snapshot with PID, parent PID, user, state, resident memory, and command name.
+- sort: Wraps system sort as a pipeline stage. Set reverse for descending order and unique to remove duplicate lines.
 - tail: Wraps system tail -n. Keep the last lines of a pipeline stream (lines).
 
-To combine these utilities for file reading, use pipeline revision 2 with one target. Start with cat and add one or more head, grep or tail stages. Use describe_tool for pipeline and each stage before executing it.
+To combine these utilities for file reading, use pipeline revision 2 with one target. Start with cat and add one or more head, grep, sort or tail stages. Use describe_tool for pipeline and each stage before executing it.
 Use search_tools to find a suitable tool. Fall back to ssh-exec only when no tool or supported pipeline fits the request.
 Describe ssh-exec before calling it. Set purpose to the overall effect and details to an explanation of each command, its arguments, flags and redirections.
 On EXPLANATION_REQUIRED, use a new call with the exact target and command in revision, retain the original stdin if present, and write explanations for the revised request.`;

@@ -78,7 +78,11 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
             spec.result.type === "text" &&
             (spec.id === lsId
               ? isListTemplate(template)
-              : spec.id === "cat" || spec.id === "grep" || spec.id === "head" || spec.id === "tail"
+              : spec.id === "cat" ||
+                  spec.id === "grep" ||
+                  spec.id === "head" ||
+                  spec.id === "sort" ||
+                  spec.id === "tail"
                 ? pipelineInput(spec, spec.id) !== undefined
                 : spec.id === nginxLogsId
                   ? isNginxLogs

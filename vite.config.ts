@@ -42,6 +42,7 @@ export default defineConfig(({ mode }) => {
     mode !== "main" &&
     mode !== "preload" &&
     mode !== "renderer" &&
+    mode !== "mockup" &&
     mode !== "desktop-test" &&
     mode !== "workers"
   ) {
@@ -49,6 +50,8 @@ export default defineConfig(({ mode }) => {
   }
 
   const renderer = mode === "renderer";
+  const mockup = mode === "mockup";
+  const browser = renderer || mockup;
   const worker = mode === "workers";
   const desktopTest = mode === "desktop-test";
   const root = renderer ? resolve(project, "src/renderer") : project;
@@ -56,6 +59,7 @@ export default defineConfig(({ mode }) => {
     main: "src/main/bootstrap.ts",
     preload: "src/preload/index.ts",
     renderer: "index.html",
+    mockup: "mockups/demo.ts",
     workers: "src/workers/plugin.ts",
     "desktop-test": "tests/fixtures/desktop-main.ts",
   };
@@ -63,12 +67,14 @@ export default defineConfig(({ mode }) => {
   return {
     root,
     base: "./",
-    environments: { client: { keepProcessEnv: !renderer } },
+    environments: { client: { keepProcessEnv: !browser } },
     publicDir: false,
-    plugins: desktopTest ? [] : [buildGraph()],
+    plugins: desktopTest || mockup ? [] : [buildGraph()],
     oxc: { jsx: { runtime: "automatic" } },
     build: {
-      outDir: resolve(project, process.env.SD_OUT ?? ".", "dist", desktopTest ? "main" : mode),
+      outDir: mockup
+        ? resolve(project, process.env.SD_OUT ?? ".local", "mockup")
+        : resolve(project, process.env.SD_OUT ?? ".", "dist", desktopTest ? "main" : mode),
       emptyOutDir: !desktopTest,
       // The worker contains the pinned WASM bytes and never ships in the renderer graph.
       ...(worker && { modulePreload: false, chunkSizeWarningLimit: 800 }),
@@ -77,7 +83,7 @@ export default defineConfig(({ mode }) => {
         // The bundled single-file variant has no URL-resolved WASM or worker assets.
         ...(worker && { transform: { define: { "import.meta": "({})" } } }),
         external(id) {
-          if (id === "electron" && !renderer && mode !== "workers") return true;
+          if (id === "electron" && !browser && !worker) return true;
           if (!isBuiltin(id) && id !== "electron" && !id.startsWith("electron/")) return false;
           if ((mode === "main" || mode === "workers" || desktopTest) && isBuiltin(id)) return true;
           throw new Error(`Invalid ${mode} dependency: ${id}`);
@@ -85,8 +91,8 @@ export default defineConfig(({ mode }) => {
         output: renderer
           ? {}
           : {
-              format: "cjs",
-              entryFileNames: desktopTest ? "desktop-main.cjs" : "index.cjs",
+              format: mockup ? "iife" : "cjs",
+              entryFileNames: mockup ? "chat.js" : desktopTest ? "desktop-main.cjs" : "index.cjs",
               codeSplitting: false,
             },
       },

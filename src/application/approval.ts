@@ -186,6 +186,8 @@ function describeCommand(
             return { toolId: stage.toolId, path: stage.path };
           case "grep":
             return { toolId: stage.toolId, pattern: stage.pattern };
+          case "sort":
+            return { toolId: stage.toolId, reverse: stage.reverse, unique: stage.unique };
           case "head":
           case "tail":
             return { toolId: stage.toolId, lines: stage.lines };

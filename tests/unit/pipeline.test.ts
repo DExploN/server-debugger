@@ -51,6 +51,7 @@ test("the entire pipeline must have compatible known stages", () => {
     [cat, { ...grep, target: "closed" }],
     [cat, { ...grep, toolId: "psql" }],
     [cat, { ...grep, operator: "&&" }],
+    [cat, { toolId: "sort", revision: "sort-1", reverse: "-r", unique: true }],
   ]) {
     expect(parsePipeline({ target, stages })).toBeUndefined();
   }

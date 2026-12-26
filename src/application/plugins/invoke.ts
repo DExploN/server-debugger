@@ -128,7 +128,12 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     } as const;
   }
 
-  if (tool.id === "grep" || tool.id === "tail" || tool.id === "head") {
+  if (
+    tool.id === "tail" ||
+    tool.id === "head" ||
+    tool.id === "sort" ||
+    (tool.id === "grep" && !tool.input.path)
+  ) {
     return { status: "denied", code: "UNAVAILABLE" } as const;
   }
   const [template] = tool.templates;

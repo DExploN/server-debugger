@@ -1,4 +1,10 @@
-import { sshReadPath, type PipelineLimits, type Stage } from "./pipeline";
+import {
+  isGrepPattern,
+  pipelineTemplate,
+  sshReadPath,
+  type PipelineLimits,
+  type Stage,
+} from "./pipeline";
 
 export type Effect = "read" | "write" | "unknown";
 
@@ -44,6 +50,7 @@ export function isListTemplate(template: Pick<Template, "executable" | "args">):
 const readUtilities = [
   { id: "hostname", flags: [], operand: undefined },
   { id: "cat", flags: ["--"], operand: { type: "path", parameter: "path" } },
+  { id: "grep", flags: pipelineTemplate("grep").args, operand: undefined },
   { id: "ls", flags: ["--"], operand: { type: "path", parameter: "path" } },
   { id: "printenv", flags: ["--"], operand: { type: "variable", parameter: "name" } },
   { id: "ps", flags: ["-eo", "pid,ppid,user,stat,rss,comm"], operand: undefined },
@@ -87,18 +94,24 @@ export function readUtilityArgs(
   id: string,
   template: Pick<Template, "executable" | "args">,
   parameters: Readonly<Record<string, unknown>>,
-): { flags: readonly string[]; value?: string; path?: string } | undefined {
+): { flags: readonly string[]; operands: readonly string[]; path?: string } | undefined {
   const spec = readUtilitySpec(id);
   if (!spec || !matchesReadUtility(id, template)) return;
   const keys = Reflect.ownKeys(parameters);
   const { operand } = spec;
-  if (!operand) return keys.length === 0 ? { flags: spec.flags } : undefined;
+  if (id === "grep") {
+    const { pattern, path } = parameters;
+    if (keys.length === 2 && isGrepPattern(pattern) && sshReadPath(path))
+      return { flags: spec.flags, operands: [pattern, path], path };
+    return;
+  }
+  if (!operand) return keys.length === 0 ? { flags: spec.flags, operands: [] } : undefined;
   if (keys.length !== 1 || keys[0] !== operand.parameter) return;
   const value = parameters[operand.parameter];
   if (operand.type === "path") {
-    if (sshReadPath(value)) return { flags: spec.flags, value, path: value };
+    if (sshReadPath(value)) return { flags: spec.flags, operands: [value], path: value };
   } else if (typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(value)) {
-    return { flags: spec.flags, value };
+    return { flags: spec.flags, operands: [value] };
   }
 }
 

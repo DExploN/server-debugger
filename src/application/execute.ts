@@ -361,6 +361,7 @@ export function createExecution(ports: ExecutionPorts) {
         ((command?.kind === "template" &&
           (isCatTemplate(command.template) ||
             isListTemplate(command.template) ||
+            command.template.utilityId === "grep" ||
             command.template.utilityId === "printenv")) ||
           command?.kind === "pipeline");
       if (outcome.page && diagnostic) {

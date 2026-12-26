@@ -111,14 +111,9 @@ exit "$failed"
   if (readUtilitySpec(template.utilityId) && template.utilityId !== "ls") {
     const read = readUtilityAction(action);
     if (!read) return undefined;
-    const { flags, value } = read;
+    const { flags, operands } = read;
     return {
-      text: [
-        "exec",
-        template.executable,
-        ...flags,
-        ...(value === undefined ? [] : [quoteWord(value)]),
-      ].join(" "),
+      text: ["exec", template.executable, ...flags, ...operands.map(quoteWord)].join(" "),
       hostname: false,
     };
   }
@@ -290,20 +285,17 @@ export async function startCommand(
       };
       return { status: "withheld", operatorTable };
     }
-    const fallback =
-      plan.action.kind === "ssh" &&
-      (plan.action.command.kind === "text" ||
-        (plan.action.command.kind === "template" &&
-          plan.action.command.template.utilityId === "cat"))
-        ? "private"
-        : source;
+    const action = plan.action.kind === "ssh" ? plan.action.command : undefined;
+    const utilityId = action?.kind === "template" ? action.template.utilityId : undefined;
+    const grep = utilityId === "grep";
+    const fallback = action?.kind === "text" || utilityId === "cat" || grep ? "private" : source;
     function sources(stream: "stdout" | "stderr"): readonly DataClass[] {
       if (source === "private") return ["private"];
       return classifyOutput?.(plan, stream) ?? [fallback];
     }
 
     return {
-      status: result.code === 0 ? "ok" : "error",
+      status: result.code === 0 || (grep && result.code === 1) ? "ok" : "error",
       ...exit,
       stdout: { value: result.stdout, sources: sources("stdout") },
       stderr: { value: result.stderr, sources: sources("stderr") },

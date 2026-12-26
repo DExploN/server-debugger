@@ -41,7 +41,15 @@ export const integrationCases = {
   pipeline: repeated(
     "pipeline",
     ["pipeline v2 streams one read-only SSH call"],
-    ["read", "limited", "private-match", "private-head", "private-grep-tail"],
+    [
+      "read",
+      "limited",
+      "private-match",
+      "private-head",
+      "private-grep-tail",
+      "grep-file",
+      "sort-lines",
+    ],
   ),
   "plugin-stop": repeated(
     "plugin-stop",
