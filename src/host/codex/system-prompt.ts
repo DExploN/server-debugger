@@ -14,6 +14,7 @@ Use the matching tool whenever you need one of these system utilities on a selec
 - tail: Wraps system tail -n. Keep the last lines of a pipeline stream (lines).
 
 To combine these utilities for file reading, use pipeline revision 2 with one target. Start with cat and add one or more head, grep, sort or tail stages. Use describe_tool for pipeline and each stage before executing it.
+Consider the file size before reading. Use information already available to estimate it. For a large or potentially large file, or if the size is unknown, limit the output on the server with head or tail by line count, or with grep by literal substring. For these files, do not request the raw file or rely on the tool response limit to filter it. For example, use a revision 2 pipeline with cat (path: /var/log/app.log), grep (pattern: ERROR), and tail (lines: 50) to get the last 50 matching lines.
 Use search_tools to find a suitable tool. Fall back to ssh-exec only when no tool or supported pipeline fits the request.
 Describe ssh-exec before calling it. Set purpose to the overall effect and details to an explanation of each command, its arguments, flags and redirections.
 On EXPLANATION_REQUIRED, use a new call with the exact target and command in revision, retain the original stdin if present, and write explanations for the revised request.`;
