@@ -37,6 +37,11 @@ beforeEach(() => {
   }));
   vi.stubGlobal("ide", {
     snapshot,
+    terminalServers: async () => ({ serverIds: [], nextAfter: 0, latest: 0 }),
+    onTerminalChange(_chat: unknown, callback: (closed: boolean) => void) {
+      queueMicrotask(() => callback(false));
+      return () => {};
+    },
     onChange(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -50,7 +55,7 @@ beforeEach(() => {
   session = {
     sessionId: "local",
     revision: 1,
-    diagnostics: { servers, actions: [] },
+    targetImport: { servers, status: "ready", revision: 0 },
     chats: ["A", "B"].map((id) => ({
       id,
       title: id,

@@ -2,15 +2,15 @@
 
 [↑ Документация](../README.md) · [Правила ведения](../../AGENTS.md)
 
-`server-debugger` задуман как настольное приложение для диагностики нескольких серверов в одном чате. Codex предлагает действия. Приложение проверяет полномочия, запрашивает решение оператора, выполняет допустимые операции и ведёт консольный журнал.
+`server-debugger` задуман как настольное приложение для диагностики нескольких серверов в одном чате. Codex предлагает действия. Приложение проверяет полномочия, запрашивает решение оператора, выполняет допустимые операции и показывает команды и ответы в терминале чата.
 
 ## Рабочее окно и диагностика
 
-[Терминал сервера в чате](application/terminal.md) использует журнал в памяти и мост чтения. Подключение транспорта и рабочего окна описано в [плане разработки](../plans/26-12-26_23-09_chat-terminal.md). [Действующая консоль](application/console.md) доступна в рабочем окне.
+[Терминал сервера в чате](application/terminal.md) читает поток SSH и SFTP из журнала в памяти. Правила записи на диск описаны в [постоянном аудите](application/console.md).
 
 [F01](../plans/26-12-25_16-39_chat-ssh.md#f01) · [F02](../plans/26-12-25_16-39_chat-ssh.md#f02) · [F03](../plans/26-12-25_16-39_chat-ssh.md#f03) · [F04](../plans/26-12-25_16-39_chat-ssh.md#f04) · [F05](../plans/26-12-25_16-39_chat-ssh.md#f05) · [F06](../plans/26-12-25_16-39_chat-ssh.md#f06)
 
-[Рабочее окно](application/chats.md#desktop-check) и [смена серверов в диалоге](application/chats.md#live-selection) · [Допуск плагинов](operations/approval.md#global-read) · [ls и cat](operations/ssh.md#file-reading) · [Ответ агенту](operations/results.md#diagnostic-output) · [Вывод в консоли](application/console.md#session-output)
+[Рабочее окно](application/chats.md#desktop-check) и [смена серверов в диалоге](application/chats.md#live-selection) · [Допуск плагинов](operations/approval.md#global-read) · [ls и cat](operations/ssh.md#file-reading) · [Ответ агенту](operations/results.md#diagnostic-output) · [Вывод в терминале](application/terminal.md#stream)
 
 ## Что есть в репозитории
 Окно, инструменты и тестовый стенд используют SSH и SFTP. [Отказ от встроенной поддержки БД](operations/databases.md#отказ-от-встроенной-поддержки-бд)
@@ -27,7 +27,7 @@
 
 | Раздел | Содержание |
 | --- | --- |
-| [Приложение](application/README.md) | Роли и границы доступа, чаты, интеграция с Codex, консоль и воспроизведение |
+| [Приложение](application/README.md) | Роли и границы доступа, чаты, интеграция с Codex, терминал и постоянный аудит |
 | [Серверные операции](operations/README.md) | Правила допуска, согласование, SSH, файлы, Docker, пайплайны и результаты |
 | [Плагины](plugins/README.md) | Каталог диагностических инструментов, загрузка внешних комплектов и изоляция исполнения |
 | [Локальное тестирование](tests/README.md) | Автотесты в Docker Compose, [ручная проверка из IDE на хосте](tests/environment/sandbox.md), сценарии и критерии приёмки |

@@ -1,10 +1,4 @@
-import { isArchiveLoad, isArchiveName, isAuditEntries } from "../../contracts/audit";
-import {
-  isContainerLogView,
-  isModelCatalog,
-  isSessionIdentifier,
-  isSessionView,
-} from "../../contracts/session";
+import { isModelCatalog, isSessionIdentifier, isSessionView } from "../../contracts/session";
 import { isCopyResult, isDiffView, sameFile } from "../../contracts/files";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
 import type { Ide } from "../../contracts/session";
@@ -29,26 +23,6 @@ export const ide: Ide = {
   },
   onTerminalChange(chat, callback) {
     return window.ide.onTerminalChange(chat, callback);
-  },
-  async readContainerLog(chatId, seq) {
-    const value = await window.ide.readContainerLog(chatId, seq);
-    if (!isContainerLogView(value)) throw new Error("Invalid container log");
-    return value;
-  },
-  async auditEntries() {
-    const value = await window.ide.auditEntries();
-    if (!isAuditEntries(value)) throw new Error("Invalid audit entries");
-    return value;
-  },
-  async loadArchive() {
-    const value = await window.ide.loadArchive();
-    if (!isArchiveLoad(value)) throw new Error("Invalid archive");
-    return value;
-  },
-  async exportLog(source, filter) {
-    const name = await window.ide.exportLog(source, filter);
-    if (!isArchiveName(name)) throw new Error("Invalid archive name");
-    return name;
   },
   async changePair(id, from, to) {
     if ((await window.ide.changePair(id, from, to)) !== undefined)

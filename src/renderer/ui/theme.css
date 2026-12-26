@@ -1,3 +1,5 @@
+@import "../features/terminal/terminal.css";
+
 :root {
   --ink: #242528;
   --muted: #75787f;
@@ -220,16 +222,6 @@ svg {
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.25px;
-}
-
-.journal {
-  flex: none;
-  margin-left: auto;
-  padding: 3px 4px 3px 18px;
-  border-radius: 0;
-  border-left: 1px solid var(--line);
-  color: #535862;
-  font-size: 13px;
 }
 
 #thread {
@@ -525,10 +517,6 @@ svg {
   font-size: 13px;
 }
 
-.servers ~ .journal {
-  margin-left: 0;
-}
-
 .server-option {
   display: flex;
   align-items: center;
@@ -556,18 +544,6 @@ svg {
   background: #eef3ff;
 }
 
-.chat-action {
-  margin: 8px 0;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-}
-
-.chat-action summary {
-  cursor: pointer;
-}
-
-.chat-action pre,
 .dialog-body pre {
   padding: 13px 15px;
   border-radius: 9px;
@@ -626,28 +602,4 @@ svg {
   border: 1px solid #d6d9df;
   border-radius: 9px;
   resize: vertical;
-}
-
-.console-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.console-log {
-  height: 49vh;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  padding: 12px;
-  border-radius: 10px;
-  background: #f7f8fb;
-}
-
-.console-log pre {
-  margin-block: 0.25rem;
-  white-space: pre-wrap;
-}
-
-.console-log article + article {
-  margin-top: 1rem;
 }

@@ -1,10 +1,3 @@
-import {
-  isArchiveLoad,
-  isArchiveName,
-  isAuditEntries,
-  isAuditFilter,
-  isLogSource,
-} from "../contracts/audit";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
@@ -12,7 +5,6 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
   hasFields,
-  isContainerLogView,
   isModelCatalog,
   isServerSelection,
   isSessionIdentifier,
@@ -115,12 +107,8 @@ type BoundChannel =
       | "sendMessage"
       | "resume"
       | "listChats"
-      | "readContainerLog"
       | "readTerminal"
-      | "terminalServers"
-      | "auditEntries"
-      | "loadArchive"
-      | "exportLog"]
+      | "terminalServers"]
   | MutationChannel;
 
 async function invokeBound(
@@ -172,13 +160,6 @@ async function readAgent<T>(
   } catch {
     // Electron errors are private to preload.
   }
-  if (
-    channel === sessionChannels.readContainerLog &&
-    hasFields(reply, "ok", "code") &&
-    reply.ok === false &&
-    reply.code === "DENIED"
-  )
-    throw new Error("DENIED");
   throw new Error("Unable to handle the agent command");
 }
 
@@ -280,21 +261,6 @@ const ide: Ide = {
         if (terminalWatch === watch && generation === ownGeneration) notifyTerminal(watch, true);
       });
     return () => stopTerminalWatch(watch);
-  },
-  async readContainerLog(chatId, seq) {
-    if (!isSessionIdentifier(chatId) || !Number.isSafeInteger(seq) || seq <= 0)
-      throw new TypeError("Invalid log address");
-    return readAgent(sessionChannels.readContainerLog, isContainerLogView, { chatId, seq });
-  },
-  auditEntries() {
-    return readAgent(sessionChannels.auditEntries, isAuditEntries);
-  },
-  loadArchive() {
-    return readAgent(sessionChannels.loadArchive, isArchiveLoad);
-  },
-  exportLog(source, filter) {
-    if (!isLogSource(source) || !isAuditFilter(filter)) throw new Error("INVALID");
-    return readAgent(sessionChannels.exportLog, isArchiveName, { source, filter });
   },
   async changePair(id, from, to) {
     if (!isSessionIdentifier(id) || !isFileRef(from) || !isFileRef(to))

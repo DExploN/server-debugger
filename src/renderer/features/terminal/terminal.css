@@ -1,0 +1,283 @@
+.terminal-layout {
+  flex: 1;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.terminal-chat {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.terminal-chat .thread-header {
+  padding-inline: 12px;
+}
+
+.terminal-chat .thread-width {
+  width: min(760px, calc(100% - 32px));
+  margin-inline: auto;
+}
+
+.terminal-toggle {
+  flex: none;
+}
+
+.terminal-split {
+  position: relative;
+  z-index: 1;
+  touch-action: none;
+  cursor: col-resize;
+  background: #aab1bc;
+}
+
+.terminal-split::before {
+  content: "";
+  position: absolute;
+  inset: 0 -5px;
+}
+
+.terminal-split::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 26px);
+  left: -3px;
+  width: 7px;
+  height: 52px;
+  border-radius: 6px;
+  background: #99a4b4;
+  box-shadow: 0 0 0 2px white;
+}
+
+.terminal-split:is(:hover, :focus-visible)::after {
+  background: var(--blue);
+}
+
+#terminal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: #d6dce5;
+  background: #171b22;
+}
+
+#terminal[hidden] {
+  display: none;
+}
+
+.terminal-header {
+  display: flex;
+  align-items: center;
+  min-height: 64px;
+  flex: none;
+  padding-inline: 8px;
+  border-bottom: 1px solid #323844;
+  background: #20252e;
+}
+
+.terminal-header nav {
+  display: flex;
+  align-self: stretch;
+  margin-right: auto;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+#terminal button {
+  color: #ced8e6;
+}
+
+#terminal button:hover {
+  color: white;
+  background: #ffffff16;
+}
+
+#terminal :focus-visible {
+  outline: 2px solid #83adff;
+  outline-offset: -2px;
+}
+
+.terminal-header nav button {
+  flex: none;
+  border-radius: 0;
+}
+
+.terminal-header button[aria-pressed="true"] {
+  color: white;
+  box-shadow: inset 0 -2px #83adff;
+}
+
+.terminal-busy,
+.terminal-stamp .running {
+  color: #ffd387;
+}
+
+.terminal-unread {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #528dff;
+}
+
+.terminal-empty {
+  margin: auto;
+  padding: 16px;
+  text-align: center;
+  color: #abb5c4;
+}
+
+.terminal-stream {
+  flex: 1;
+  overflow: auto;
+  padding: 16px;
+  scrollbar-width: thin;
+}
+
+.terminal-operation {
+  position: relative;
+  margin-bottom: 20px;
+  font: 13px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.terminal-command {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.terminal-command code {
+  white-space: pre-wrap;
+  font: inherit;
+}
+
+.terminal-prompt,
+.terminal-stamp .ok {
+  color: #80d6ac;
+}
+
+.terminal-stamp {
+  flex: none;
+  color: #aebace;
+  font-size: 12px;
+}
+
+.terminal-stamp time {
+  cursor: help;
+}
+
+.terminal-stamp [role="tooltip"] {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  top: 20px;
+  padding: 5px 8px;
+  max-width: 100%;
+  border: 1px solid #475266;
+  border-radius: 6px;
+  background: #252d39;
+  box-shadow: 0 2px 8px #0005;
+  pointer-events: none;
+}
+
+.terminal-operation pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.terminal-operation details {
+  color: #adc9ed;
+  margin-block: 4px;
+  padding-left: 10px;
+  border-left: 2px solid #495467;
+}
+
+.terminal-operation summary {
+  cursor: pointer;
+}
+
+.terminal-operation .stderr,
+.terminal-stamp :is(.error, .unknown) {
+  color: #ffab99;
+}
+
+.terminal-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.terminal-loss {
+  margin-bottom: 12px;
+  color: #abb5c4;
+}
+
+.terminal-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  background: #20252e;
+}
+
+.terminal-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px;
+  color: inherit;
+  background: #171b22;
+  border: 1px solid #56647a;
+}
+
+.terminal-search output {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.terminal-search button {
+  padding: 4px;
+}
+
+.terminal-latest {
+  position: absolute;
+  bottom: 12px;
+  align-self: center;
+  border-radius: 18px;
+  background: #32466b;
+}
+
+::highlight(terminal-matches) {
+  color: #171b22;
+  background: #ffd387;
+}
+
+::highlight(terminal-current) {
+  color: #171b22;
+  background: #ff8945;
+  text-decoration: underline;
+}
+
+@container (width < 596px) {
+  .terminal-layout:has(#terminal:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: minmax(0, 1fr) 35%;
+  }
+
+  .terminal-split {
+    display: none;
+  }
+
+  .terminal-header {
+    min-height: 38px;
+  }
+}

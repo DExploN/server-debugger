@@ -6,7 +6,6 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
-import { createArchiveLog } from "../../src/application/archive";
 import { createExecution } from "../../src/application/execute";
 import { createCatalog, sshExecId } from "../../src/application/plugins/catalog";
 import { createToolInvoker } from "../../src/application/plugins/invoke";
@@ -16,12 +15,10 @@ import { createSession, type Scope } from "../../src/application/session";
 import { parseManifest, type ToolCall } from "../../src/contracts/plugin";
 import type { Plan } from "../../src/domain/action";
 import { evaluate, type Facts } from "../../src/domain/policy";
-import { formatArchive, readArchive } from "../../src/host/audit/archive-format";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { createSftp } from "../../src/host/ssh/sftp";
-import { createContainerLogs } from "../../src/main/container-logs";
 import { createOperator } from "./operator";
 
 const targets = [
@@ -76,12 +73,6 @@ export async function initiate(directory: string, sessionId: string) {
       target: action.targetIds.at(-1) ?? "",
     }),
   });
-  const archive = createArchiveLog(
-    (filter) => audit.entries(filter),
-    randomUUID,
-    readArchive,
-    formatArchive,
-  );
   const catalog = createCatalog(parseManifest);
   for (const id of [sshExecId, "nginx-compare"]) {
     assert.equal(catalog.register(await readPluginManifest(process.cwd(), id)).code, "OK");
@@ -138,11 +129,9 @@ export async function initiate(directory: string, sessionId: string) {
     results,
     maxPending: 8,
   };
-  const consoleOutput = createContainerLogs(session);
   const execute = createExecution({
     ...ssh,
     ...execution,
-    publishContainerLog: consoleOutput.publish,
   });
   const openSftp = (root: string) =>
     createSftp({
@@ -259,8 +248,6 @@ export async function initiate(directory: string, sessionId: string) {
     approval,
     operator,
     audit,
-    archive,
-    consoleOutput,
     starts,
     remoteStderr,
     protocol,

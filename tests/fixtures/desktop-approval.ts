@@ -17,7 +17,6 @@ import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { openTemplateGrants } from "../../src/host/storage/template-grants";
-import { createContainerLogs } from "../../src/main/container-logs";
 import { createWorkbenchApproval } from "../../src/main/approval";
 import { createContainerEngine, nginx } from "./container-engine";
 import { desktopComparison } from "./desktop-comparison";
@@ -106,7 +105,6 @@ export async function desktopApproval(session: Session, directory: string, now: 
     facts,
     resolveTarget: (alias) => targets.find((target) => target.alias === alias),
   });
-  const containerLogs = createContainerLogs(session);
   const callIds = new WeakMap<Awaited<ReturnType<typeof journal.prepare>>, string>();
   const containerStarts: {
     callId: string;
@@ -117,7 +115,6 @@ export async function desktopApproval(session: Session, directory: string, now: 
   }[] = [];
   const execute = createExecution({
     session,
-    publishContainerLog: containerLogs.publish,
     approval: prompts.approval,
     audit: {
       ...journal,
@@ -146,13 +143,23 @@ export async function desktopApproval(session: Session, directory: string, now: 
       },
     },
     executor: {
-      start({ action }) {
+      start({ action, scope }) {
         if (
           action.kind === "ssh" &&
           action.command.kind === "template" &&
           action.command.template.utilityId === hostnameId
         ) {
           executedTexts.push(action.command.template.executable);
+          const operation = session.terminal.begin(scope, action.targetIds[0]!, "ssh");
+          operation?.sent({ kind: "ssh", command: action.command.template.executable });
+          operation?.output("stdout", "fixture-host\n");
+          operation?.finish({
+            status: "ok",
+            delivery: "sent",
+            reason: null,
+            exitCode: 0,
+            durationMs: 0,
+          });
           return Promise.resolve({
             status: "ok",
             stdout: { value: "fixture-host\n", sources: ["public"] },
@@ -163,11 +170,29 @@ export async function desktopApproval(session: Session, directory: string, now: 
         const { text } = action.command;
         executedTexts.push(text);
         executedInputs.push(action.command.stdin);
-        if (text === "echo fixture-unreachable") return Promise.resolve({ status: "unknown" });
-        return Promise.resolve({
+        const operation = session.terminal.begin(scope, action.targetIds[0]!, "ssh");
+        operation?.sent({ kind: "ssh", command: text });
+        if (action.command.stdin !== undefined) operation?.stdin(action.command.stdin);
+        if (text === "echo fixture-unreachable") {
+          operation?.finish({
+            status: "unknown",
+            delivery: "sent",
+            reason: "status-lost",
+            exitCode: null,
+            durationMs: 0,
+          });
+          return Promise.resolve({ status: "unknown" });
+        }
+        const value = "fixture private stdout";
+        operation?.output("stdout", value);
+        operation?.finish({
           status: "ok",
-          stdout: { value: "fixture private stdout", sources: ["private"] },
+          delivery: "sent",
+          reason: null,
+          exitCode: 0,
+          durationMs: 0,
         });
+        return Promise.resolve({ status: "ok", stdout: { value, sources: ["private"] } });
       },
     },
     prepareAction(scope, request, final) {
@@ -277,9 +302,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
   }
   return {
     prompts,
-    containerLogs,
     comparison,
-    entries: () => journal.entries({}),
     controls: {
       async replaceHostname(description: string) {
         const manifest = { ...hostnameManifest, description };

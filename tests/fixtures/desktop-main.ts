@@ -5,11 +5,7 @@ import { observeSshAliases } from "../../src/host/ssh/import";
 import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { createSession } from "../../src/application/session";
-import type { AuditEntry } from "../../src/contracts/audit";
-import type { AgentSessionView } from "../../src/contracts/agent";
 import type { SessionView } from "../../src/contracts/session";
-import { chatActions } from "../../src/main/chat-actions";
-import { createArchiveActions } from "../../src/main/archive";
 import { attachSession } from "../../src/main/ipc";
 import { openWindow, prepareDesktop } from "../../src/main/window";
 import { targets } from "./session";
@@ -40,28 +36,18 @@ const release = Promise.withResolvers<SessionView>();
 const liveResources = new Set<string>();
 const releasedResources: string[] = [];
 let closing: Promise<void>;
-let entries: readonly AuditEntry[] | undefined;
-let history: AgentSessionView | undefined;
 let approvals: Awaited<ReturnType<typeof desktopApproval>>;
 let agent: ReturnType<typeof createAgentSessions>;
-let liveAudit = false;
 let useOperator = false;
 let clock = Date.now;
 const now = () => clock();
-let archivePath: string | undefined;
 
 function snapshot(): SessionView {
   const current = session.snapshot();
   return {
     ...current,
-    ...(entries && {
-      diagnostics: {
-        servers: targets.map(({ id, alias }) => ({ id, label: alias })),
-        actions: chatActions(entries, current.chats, approvals.containerLogs.read),
-      },
-    }),
     chats: current.chats.map((chat) => {
-      const view = history?.chatId === chat.id ? history : agent.snapshot(chat.id);
+      const view = agent.snapshot(chat.id);
       return {
         ...chat,
         ...(view && { agent: view }),
@@ -80,21 +66,14 @@ const controls = {
   setClock(ms: number) {
     clock = () => ms;
   },
-  pickArchive(path: string) {
-    archivePath = path;
-  },
-  archiveActivity: () => approvals.controls.report(),
   operator() {
     useOperator = true;
-    liveAudit = true;
     session.invalidate();
   },
   comparison() {
-    liveAudit = true;
     return approvals.comparison.controls;
   },
   approval() {
-    liveAudit = true;
     return approvals.controls;
   },
   waitForFirstRead() {
@@ -123,12 +102,6 @@ const controls = {
   },
   listenerCount() {
     return changes.listenerCount("change");
-  },
-  showDiagnostics(actions: readonly AuditEntry[], agent?: AgentSessionView) {
-    liveAudit = false;
-    history = agent;
-    entries = actions;
-    session.invalidate();
   },
   ownResource(chatId: string, resource: string) {
     const scope = session.scope(chatId);
@@ -205,22 +178,10 @@ app
         return modelRetry?.promise ?? models;
       },
       approval: approvals.prompts,
-      readContainerLog: approvals.containerLogs.read,
       comparisons: approvals.comparison.comparisons,
       agent,
-      archives: createArchiveActions(
-        win,
-        app.getPath("userData"),
-        async () => entries ?? [],
-        async () => {
-          const path = archivePath;
-          archivePath = undefined;
-          return path;
-        },
-      ),
       readSession: async () => {
         firstRead.resolve();
-        if (liveAudit) entries = await approvals.entries();
         if (!holdNext) return snapshot();
         holdNext = false;
         entered.resolve();

@@ -1,18 +1,11 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { Shell } from "../src/renderer/workbench/Shell";
-import { chatActions } from "../src/main/chat-actions";
+import { createTerminalJournal } from "../src/application/terminal";
 import { maxAgentTurns, type AgentTurn } from "../src/contracts/agent";
 import type { CommandPrompt, FilePrompt } from "../src/contracts/approval";
-import {
-  archiveLimits,
-  isArchiveView,
-  isAuditEntries,
-  type ArchiveView,
-  type AuditEntry,
-} from "../src/contracts/audit";
 import type { CompareProposal } from "../src/contracts/files";
-import type { ContainerLogView, Ide, ModelView, SessionView } from "../src/contracts/session";
+import type { Ide, ModelView, SessionView } from "../src/contracts/session";
 
 type DemoChat = {
   id: string;
@@ -35,11 +28,13 @@ const configs = new Map([
   ["prod-web", "proxy_read_timeout 30s;"],
   ["stage-web", "proxy_read_timeout 60s;"],
 ]);
-const logs = new Map<number, ContainerLogView>();
-const entries: AuditEntry[] = [];
+const terminal = createTerminalJournal<{ chatId: string }>(
+  sessionId,
+  (chatId) => chats.has(chatId),
+  ({ chatId }, serverId) => chats.get(chatId)?.serverIds.includes(serverId) === true,
+);
 const listeners = new Set<() => void>();
 const copyReplies = new Map<string, (allow: boolean) => void>();
-let archive: ArchiveView | undefined;
 let revision = 0;
 let sequence = 0;
 
@@ -85,32 +80,10 @@ function agent(chat: DemoChat) {
   };
 }
 
-type Operation =
-  | { type: "SSH"; status: "ok" | "error"; code: number }
-  | { type: "SFTP"; action: "read" | "copy"; paths: readonly string[] };
-
-function addEntry(chat: DemoChat, target: string, operation: Operation) {
-  const at = new Date().toISOString();
-  const seq = entries.length + 1;
-  entries.push({
-    version: 1,
-    session: sessionId,
-    seq,
-    at,
-    completedAt: at,
-    chatId: chat.id,
-    chat: chat.title,
-    target,
-    status: "ok",
-    truncated: false,
-    ...operation,
-  });
-  return seq;
-}
-
-function ssh(chat: DemoChat, target: string, command: string) {
+function ssh(chat: DemoChat, target: string, command: string, stdin?: string) {
   const output = new Map([
     ["hostname", target],
+    ["bash -s", target + "\nup 14 days, 3:12"],
     ["whoami", "operator"],
     ["nginx -t", "nginx: configuration file /etc/nginx/nginx.conf test is successful"],
     [
@@ -119,12 +92,18 @@ function ssh(chat: DemoChat, target: string, command: string) {
     ],
   ]).get(command.trim());
   const error = output === undefined ? "Для этой команды нет демонстрационного вывода." : "";
-  const seq = addEntry(chat, target, {
-    type: "SSH",
+  const run = terminal.begin({ chatId: chat.id }, target, "ssh");
+  run?.sent({ kind: "ssh", command });
+  if (stdin !== undefined) run?.stdin(stdin);
+  if (output) run?.output("stdout", output + "\n");
+  if (error) run?.output("stderr", error + "\n");
+  run?.finish({
     status: error ? "error" : "ok",
-    code: error ? 127 : 0,
+    delivery: "sent",
+    reason: null,
+    exitCode: error ? 127 : 0,
+    durationMs: 124,
   });
-  logs.set(seq, { command, stdout: output ?? "", stderr: error, error: "", truncated: false });
 }
 
 function command(chat: DemoChat, target: string, text: string, edited = false): CommandPrompt {
@@ -154,6 +133,24 @@ addTurn(
 ssh(openingChat, "prod-web", "docker compose -p shop logs --since=2m --tail=50 nginx");
 ssh(openingChat, "prod-web", "nginx -t");
 ssh(openingChat, "stage-web", "nginx -t");
+ssh(openingChat, "prod-web", "bash -s", "hostname\nuptime");
+openingChat.prompts.push(command(openingChat, "prod-web", "nginx -t"));
+const ping = terminal.begin({ chatId: openingChat.id }, "prod-web", "ssh");
+ping?.sent({ kind: "ssh", command: "ping -c 20 localhost" });
+const transfer = terminal.begin({ chatId: openingChat.id }, "stage-web", "sftp");
+transfer?.sent({ kind: "sftp", direction: "read", path, peerPath: null });
+let tick = 0;
+const timer = setInterval(() => {
+  tick++;
+  ping?.output("stdout", `64 bytes from localhost: icmp_seq=${tick} ttl=64 time=0.03 ms\n`);
+  transfer?.progress(tick * 5120, 102400);
+  if (tick < 20) return;
+  const outcome = { status: "ok", delivery: "sent", reason: null, exitCode: 0, durationMs: 20000 } as const;
+  ping?.finish(outcome);
+  transfer?.finish(outcome);
+  clearInterval(timer);
+}, 1000);
+ssh(openingChat, "prod-web", "nginx -t");
 
 function findComparison(proposalId: string) {
   for (const chat of chats.values()) {
@@ -164,26 +161,21 @@ function findComparison(proposalId: string) {
   throw new Error("Сравнение недоступно");
 }
 
-function pickArchive() {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = ".jsonl";
-  return new Promise<File | undefined>((resolve) => {
-    input.onchange = () => resolve(input.files?.[0]);
-    input.oncancel = () => resolve(undefined);
-    input.click();
-  });
-}
-
 window.ide = {
-  async terminalServers() {
-    return { serverIds: [], nextAfter: 0, latest: 0 };
+  async terminalServers(chat, after = 0) {
+    const page = terminal.servers(chat, after);
+    if (!page) throw new Error("Журнал недоступен");
+    return page;
   },
-  async readTerminal() {
-    throw new Error("Terminal history is unavailable in the mockup");
+  async readTerminal(request) {
+    const page = terminal.read(request);
+    if (!page) throw new Error("Журнал недоступен");
+    return page;
   },
-  onTerminalChange() {
-    return () => {};
+  onTerminalChange(chat, callback) {
+    const stop = terminal.subscribe(chat, callback);
+    queueMicrotask(() => callback(!stop));
+    return stop ?? (() => {});
   },
   async snapshot(): Promise<SessionView> {
     const current = [...chats.values()].map((chat) => ({
@@ -201,10 +193,6 @@ window.ide = {
       revision,
       chats: current,
       targetImport: { revision: 0, status: "ready", servers },
-      diagnostics: {
-        servers,
-        actions: chatActions(entries, current, (_chatId, seq) => logs.get(seq)),
-      },
     };
   },
   onChange(listener) {
@@ -235,6 +223,7 @@ window.ide = {
       if (prompt.kind === "file-copy") copyReplies.get(prompt.id)?.(false);
     }
     chats.delete(chatId);
+    terminal.closeChat(chatId);
     notify();
   },
   async listChats() {
@@ -243,6 +232,7 @@ window.ide = {
   async setServers(chatId, serverIds) {
     const chat = chats.get(chatId)!;
     chat.serverIds = [...serverIds];
+    terminal.retireInvalid(chatId);
     for (const prompt of chat.prompts) {
       if (prompt.kind === "file-copy") copyReplies.get(prompt.id)?.(false);
     }
@@ -311,7 +301,9 @@ window.ide = {
         ? { kind: "equal" as const, from, to }
         : { kind: "different" as const, id: id(), from, to, lines: [`− ${right}`, `+ ${left}`] };
     for (const file of [from, to]) {
-      addEntry(chat, file.serverId, { type: "SFTP", action: "read", paths: [file.path] });
+      const transfer = terminal.begin({ chatId: chat.id }, file.serverId, "sftp");
+      transfer?.sent({ kind: "sftp", direction: "read", path: file.path, peerPath: null });
+      transfer?.finish({ status: "ok", delivery: "sent", reason: null, exitCode: null, durationMs: 142 });
     }
     chat.comparisons[index] = { ...proposal, result };
     notify();
@@ -341,56 +333,14 @@ window.ide = {
       chat.prompts = chat.prompts.filter(({ id }) => id !== promptId);
       if (allowed) {
         configs.set(to.serverId, configs.get(from.serverId)!);
-        addEntry(chat, to.serverId, { type: "SFTP", action: "copy", paths: [from.path, to.path] });
+        const transfer = terminal.begin({ chatId: chat.id }, to.serverId, "sftp");
+        transfer?.sent({ kind: "sftp", direction: "write", path: to.path, peerPath: from.path });
+        transfer?.finish({ status: "ok", delivery: "sent", reason: null, exitCode: null, durationMs: 142 });
       }
       notify();
       return allowed ? "ok" : "denied";
     }
     return "STALE";
-  },
-  async readContainerLog(chatId, seq) {
-    const log = logs.get(seq);
-    if (!log || entries[seq - 1]?.chatId !== chatId) throw new Error("Вывод недоступен");
-    return log;
-  },
-  async auditEntries() {
-    return [...entries];
-  },
-  async loadArchive() {
-    const file = await pickArchive();
-    if (!file) return null;
-    if (file.size > archiveLimits.maxBytes) throw new Error("Архив слишком велик");
-    const rows: unknown = new TextDecoder("utf-8", { fatal: true })
-      .decode(await file.arrayBuffer())
-      .trimEnd()
-      .split("\n", archiveLimits.maxLines + 1)
-      .map((line) => JSON.parse(line));
-    if (!isAuditEntries(rows) || !rows[0] || rows.length > archiveLimits.maxLines) {
-      throw new Error("Ожидается журнал формата версии 1");
-    }
-    const view = { id: id(), session: rows[0].session, entries: rows, approximateOrder: false };
-    if (!isArchiveView(view) || rows.some((row) => row.type === "SQL")) {
-      throw new Error("Недопустимый журнал");
-    }
-    archive = view;
-    return view;
-  },
-  async exportLog(source, filter) {
-    const rows = source.kind === "live" ? entries : (archive?.entries ?? []);
-    const data = rows.filter(
-      (row) =>
-        (!filter.chatId || row.chatId === filter.chatId) &&
-        (!filter.serverId || row.target === filter.serverId),
-    );
-    const url = URL.createObjectURL(
-      new Blob([data.map((row) => JSON.stringify(row)).join("\n") + "\n"]),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `server-debugger-mockup-chat-${filter.chatId ?? "all"}-server-${filter.serverId ?? "all"}.jsonl`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-    return link.download;
   },
   async resume(chatId) {
     return agent(chats.get(chatId)!);

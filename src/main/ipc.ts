@@ -1,5 +1,3 @@
-import { isAuditFilter, isLogSource } from "../contracts/audit";
-import type { createArchiveActions } from "./archive";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
 import type { createComparisons } from "./comparisons";
@@ -27,7 +25,7 @@ import {
   sessionChannels,
   sessionVersion,
 } from "../contracts/session";
-import type { ContainerLogView, ModelView, SessionView } from "../contracts/session";
+import type { ModelView, SessionView } from "../contracts/session";
 import { isTerminalChat, isTerminalRead } from "../contracts/terminal";
 
 interface Services {
@@ -36,8 +34,6 @@ interface Services {
   onSessionChange(this: void, callback: () => void): () => void;
   listModels?(this: void, signal: AbortSignal): Promise<readonly ModelView[]>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
-  readContainerLog?(this: void, chatId: string, seq: number): ContainerLogView | undefined;
-  archives?: ReturnType<typeof createArchiveActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
   terminal?: Pick<Session["terminal"], "servers" | "read" | "subscribe">;
@@ -82,8 +78,6 @@ export function registerIpc({
   listModels,
   actions,
   agent,
-  archives,
-  readContainerLog,
   approval,
   comparisons,
   terminal,
@@ -134,7 +128,6 @@ export function registerIpc({
     binding = undefined;
     catalogRequest?.controller.abort();
     if (previous?.confirmed) {
-      archives?.release(previous);
       comparisons?.bind(false);
       approval?.bind(false);
       actions.cancelContainerRequests?.();
@@ -440,22 +433,6 @@ export function registerIpc({
       if (!isSessionIdentifier(value.chatId)) return denied;
       return complete(actions.closeChat(value.chatId));
     }, "chatId"),
-    [sessionChannels.readContainerLog]: serviceAction(
-      readContainerLog,
-      (read, { chatId, seq }) => {
-        if (
-          !isSessionIdentifier(chatId) ||
-          typeof seq !== "number" ||
-          !Number.isSafeInteger(seq) ||
-          seq <= 0
-        )
-          return denied;
-        const value = read(chatId, seq);
-        return value ? { ok: true, value } : denied;
-      },
-      "chatId",
-      "seq",
-    ),
     [sessionChannels.terminalServers]: withBinding(
       (_frame, _grant, { chat, after }) => {
         if (!isTerminalChat(chat) || !isSessionRevision(after)) return denied;
@@ -511,26 +488,6 @@ export function registerIpc({
       if (terminalSubscription?.id === id) unsubscribeTerminal();
       return accepted;
     }, "id"),
-    [sessionChannels.auditEntries]: serviceAction(archives, async (service) => ({
-      ok: true,
-      value: await service.entries(),
-    })),
-    [sessionChannels.loadArchive]: serviceAction(
-      archives,
-      async (service, _value, current, grant) => ({
-        ok: true,
-        value: await service.load(grant, current),
-      }),
-    ),
-    [sessionChannels.exportLog]: serviceAction(
-      archives,
-      async (service, { source, filter }, current, grant) =>
-        isLogSource(source) && isAuditFilter(filter)
-          ? { ok: true, value: await service.exportLog(grant, source, filter, current) }
-          : denied,
-      "source",
-      "filter",
-    ),
     [sessionChannels.sendMessage]: serviceAction(
       agent,
       async (service, { chatId, text }, current) => {
@@ -694,14 +651,7 @@ export function attachSession(
   overrides?: Partial<
     Pick<
       Services,
-      | "readSession"
-      | "onSessionChange"
-      | "agent"
-      | "listModels"
-      | "readContainerLog"
-      | "archives"
-      | "approval"
-      | "comparisons"
+      "readSession" | "onSessionChange" | "agent" | "listModels" | "approval" | "comparisons"
     >
   >,
 ): Promise<void> {
@@ -713,8 +663,6 @@ export function attachSession(
     terminal: session.terminal,
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.listModels && { listModels: overrides.listModels }),
-    ...(overrides?.readContainerLog && { readContainerLog: overrides.readContainerLog }),
-    ...(overrides?.archives && { archives: overrides.archives }),
     ...(overrides?.approval && { approval: overrides.approval }),
     ...(overrides?.comparisons && { comparisons: overrides.comparisons }),
   });

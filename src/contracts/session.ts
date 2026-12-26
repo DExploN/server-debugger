@@ -5,7 +5,6 @@ export { hasFields, isSessionIdentifier, isSessionRevision } from "./shape";
 import { isAgentSessionView } from "./agent";
 import type { AgentActions, AgentSessionView } from "./agent";
 import { isCompareProposal, type CompareProposal, type FileActions } from "./files";
-import type { ArchiveActions } from "./audit";
 import type { TerminalActions } from "./terminal";
 
 export const sessionVersion = 1;
@@ -25,15 +24,11 @@ export const sessionChannels = {
   setServers: "session:setServers:v1",
   decideContainer: "session:decideContainer:v1",
   closeChat: "session:closeChat:v1",
-  readContainerLog: "session:readContainerLog:v1",
   terminalServers: "session:terminalServers:v1",
   readTerminal: "session:readTerminal:v1",
   subscribeTerminal: "session:subscribeTerminal:v1",
   unsubscribeTerminal: "session:unsubscribeTerminal:v1",
   terminalChange: "session:terminalChange:v1",
-  auditEntries: "session:auditEntries:v1",
-  loadArchive: "session:loadArchive:v1",
-  exportLog: "session:exportLog:v1",
   sendMessage: "session:sendMessage:v1",
   interrupt: "session:interrupt:v1",
   resume: "session:resume:v1",
@@ -93,78 +88,20 @@ export function isModelCatalog(value: unknown): value is readonly ModelView[] {
   );
 }
 
-export interface ContainerLogView {
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly truncated: boolean;
-  readonly command?: string;
-  readonly error?: string;
-  readonly format?: "utf8" | "base64" | "json";
-}
-
-export function isContainerLogView(value: unknown): value is ContainerLogView {
-  if (
-    hasFields(value, "stdout", "stderr", "truncated", "command", "error") ||
-    hasFields(value, "stdout", "stderr", "truncated", "command", "error", "format")
-  ) {
-    const format = "format" in value ? value.format : undefined;
-    const limit = format === "base64" ? Math.ceil((128 * 1024) / 3) * 4 : 128 * 1024;
-    return (
-      typeof value.stdout === "string" &&
-      typeof value.stderr === "string" &&
-      typeof value.error === "string" &&
-      (format === undefined || format === "utf8" || format === "base64" || format === "json") &&
-      value.stdout.length + value.stderr.length + value.error.length <= limit &&
-      typeof value.command === "string" &&
-      value.command.length <= 65_536 &&
-      typeof value.truncated === "boolean"
-    );
-  }
-  return (
-    hasFields(value, "stdout", "stderr", "truncated") &&
-    typeof value.stdout === "string" &&
-    value.stdout.length <= 4096 &&
-    typeof value.stderr === "string" &&
-    value.stderr.length <= 4096 &&
-    typeof value.truncated === "boolean"
-  );
-}
-
-export interface ChatAction {
-  readonly seq: number;
-  readonly chatId: string;
-  readonly serverId: string;
-  readonly kind: "SSH" | "SFTP" | "SQL";
-  readonly status: "ok" | "error" | "partial" | "unknown" | "withheld";
-  readonly at: string;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly error: string;
-  readonly truncated: boolean;
-  readonly containerLog?: true;
-}
-
 interface TargetImportView {
   readonly revision: number;
   readonly status: "loading" | "ready" | "unavailable";
   readonly servers: readonly ServerView[];
 }
 
-interface DiagnosticsView {
-  readonly servers: readonly ServerView[];
-  readonly actions: readonly ChatAction[];
-}
-
 export interface SessionView {
   readonly sessionId: string;
   readonly revision: number;
   readonly chats: readonly ChatView[];
-  readonly diagnostics?: DiagnosticsView;
   readonly targetImport?: TargetImportView;
 }
 
-export interface Ide
-  extends AgentActions, ApprovalActions, FileActions, ArchiveActions, TerminalActions {
+export interface Ide extends AgentActions, ApprovalActions, FileActions, TerminalActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   listModels(requestId: string): Promise<readonly ModelView[]>;
@@ -174,7 +111,6 @@ export interface Ide
   setServers(chatId: string, serverIds: readonly string[], revision?: number): Promise<void>;
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
-  readContainerLog(chatId: string, seq: number): Promise<ContainerLogView>;
 }
 
 export function isServerSelection(value: unknown): value is readonly string[] {
@@ -234,56 +170,9 @@ function isTargetImport(value: unknown): value is TargetImportView {
   );
 }
 
-function isDiagnostics(value: unknown): value is DiagnosticsView {
-  return (
-    hasFields(value, "servers", "actions") &&
-    isArrayOf(value.servers, isServer, 256) &&
-    isArrayOf(
-      value.actions,
-      (action): action is ChatAction =>
-        typeof action === "object" &&
-        action !== null &&
-        hasFields(
-          action,
-          "seq",
-          "chatId",
-          "serverId",
-          "kind",
-          "status",
-          "at",
-          "stdout",
-          "stderr",
-          "error",
-          "truncated",
-          ...("containerLog" in action ? (["containerLog"] as const) : []),
-        ) &&
-        typeof action.seq === "number" &&
-        Number.isSafeInteger(action.seq) &&
-        action.seq > 0 &&
-        isSessionIdentifier(action.chatId) &&
-        isSessionIdentifier(action.serverId) &&
-        (action.kind === "SSH" || action.kind === "SFTP" || action.kind === "SQL") &&
-        (action.status === "ok" ||
-          action.status === "error" ||
-          action.status === "partial" ||
-          action.status === "unknown" ||
-          action.status === "withheld") &&
-        typeof action.at === "string" &&
-        action.at.length <= 32 &&
-        Number.isFinite(Date.parse(action.at)) &&
-        typeof action.truncated === "boolean" &&
-        (!("containerLog" in action) || action.containerLog === true) &&
-        [action.stdout, action.stderr, action.error].every(
-          (output) => typeof output === "string" && output.length <= 4096,
-        ),
-      64,
-    )
-  );
-}
-
 export function isSessionView(value: unknown): value is SessionView {
   if (value === null || typeof value !== "object") return false;
-  const keys = ["diagnostics", "targetImport"] as const;
+  const keys = ["targetImport"] as const;
   return (
     hasFields(
       value,
@@ -292,7 +181,6 @@ export function isSessionView(value: unknown): value is SessionView {
       "chats",
       ...keys.filter((key) => Object.hasOwn(value, key)),
     ) &&
-    (!Object.hasOwn(value, "diagnostics") || isDiagnostics(value.diagnostics)) &&
     (!Object.hasOwn(value, "targetImport") || isTargetImport(value.targetImport)) &&
     isSessionIdentifier(value.sessionId) &&
     isSessionRevision(value.revision) &&

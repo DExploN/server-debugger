@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { registerSourceImports } from "./source-imports.ts";
 
@@ -9,12 +8,9 @@ const hook = registerSourceImports();
 const [
   { initiate, journalFiles, logSearch, nginxConfig, probeFile, readSessionFixture, stderrCommand },
   { leakSites },
-  { readArchive },
-] = await Promise.all([
-  import("../fixtures/initiator"),
-  import("../fixtures/leaks"),
-  import("../../src/host/audit/archive-format"),
-]).finally(() => hook.deregister());
+] = await Promise.all([import("../fixtures/initiator"), import("../fixtures/leaks")]).finally(() =>
+  hook.deregister(),
+);
 
 const marker = readSessionFixture();
 const proceed = { kind: "allow" } as const;
@@ -31,7 +27,7 @@ async function open(t: TestContext) {
 
 await test("one chronology and no cross-chat access", { timeout: 58_000 }, async (t) => {
   const core = await open(t);
-  const { approval, audit, archive, operator, starts } = core;
+  const { approval, audit, operator, starts } = core;
   const allow = () => operator.answer(approval.decide, proceed);
   const a = core.chat("A", "server-1", "server-2");
   const b = core.chat("B", "server-2");
@@ -70,27 +66,13 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   assert.equal((await core.ssh(b, "foreign-target", probeFile)).status, "denied");
   assert.deepEqual(starts, beforeDenied);
 
-  const owner = {};
-  const file = await archive.exportLog(owner, { kind: "live" }, {});
-  const beforeReplay = { ...starts };
-  const replay = archive.load(owner, file.bytes);
-  const replayFile = await archive.exportLog(owner, { kind: "archive", id: replay.id }, {});
-  assert.deepEqual(starts, beforeReplay);
-  assert.deepEqual(readArchive(replayFile.bytes).entries, readArchive(file.bytes).entries);
-  const parts = await Promise.all(
-    [
-      [a.chatId, "server-1"],
-      [b.chatId, "server-2"],
-    ].map(async ([chatId, serverId]) => {
-      assert.ok(chatId && serverId);
-      return readArchive(
-        (await archive.exportLog(owner, { kind: "live" }, { chatId, serverId })).bytes,
-      ).entries;
-    }),
-  );
+  const parts = await Promise.all([
+    audit.entries({ chatId: a.chatId, serverId: "server-1" }),
+    audit.entries({ chatId: b.chatId, serverId: "server-2" }),
+  ]);
   assert.deepEqual(
     parts.flat().sort((x, y) => x.seq - y.seq),
-    readArchive(file.bytes).entries,
+    rows,
   );
   const secretStderr = core.invoke(
     a,
@@ -131,10 +113,23 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   assert.deepEqual(await nestedDuplicate, { status: "error" });
   const diagnosticRow = (await audit.entries({})).at(-1);
   assert.ok(diagnosticRow?.type === "SSH");
-  const visible = core.consoleOutput.read(a.chatId, diagnosticRow.seq);
-  assert.equal(visible?.command, approvedText);
-  assert.equal(visible?.stdout, continuationMarker);
-  assert.equal(core.consoleOutput.read(b.chatId, diagnosticRow.seq), undefined);
+  const address = {
+    sessionId: a.sessionId,
+    chatId: a.chatId,
+    serverId: "server-1",
+    after: 0,
+    operationId: null,
+  };
+  const visible = core.session.terminal.read(address)?.entries ?? [];
+  const sent = visible.findLast(({ event }) => event.kind === "sent");
+  assert.ok(sent?.event.kind === "sent" && sent.event.dispatch.kind === "ssh");
+  assert.equal(sent.event.dispatch.command, approvedText);
+  const output = visible.find(
+    ({ operation, event }) =>
+      operation.id === sent.operation.id && event.kind === "output" && event.stream === "stdout",
+  );
+  assert.equal(output?.event.kind === "output" && output.event.text, continuationMarker);
+  assert.equal(core.session.terminal.read({ ...address, chatId: b.chatId }), undefined);
 
   const large = core.agent(a, "ssh-exec", "large", {
     target: "test-prod",
@@ -148,14 +143,7 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   assert.equal(largeReply.output.stdout?.value, "x".repeat(128 * 1024));
 
   const rawJournal = await journalFiles(core.profile);
-  const privateExport = (await archive.exportLog(owner, { kind: "live" }, {})).bytes;
-  const archivePath = join(core.profile, "saved-export.jsonl");
-  await writeFile(archivePath, privateExport, { mode: 0o600 });
-  const finalArchive = archive.load(owner, privateExport);
-  const reexport = (await archive.exportLog(owner, { kind: "archive", id: finalArchive.id }, {}))
-    .bytes;
-  assert.deepEqual(reexport, privateExport);
-  assert.deepEqual(leakSites({ rawJournal, privateExport, reexport }, [continuationMarker]), []);
+  assert.deepEqual(leakSites({ rawJournal }, [continuationMarker]), []);
   const context = core.session.contextScope(a.chatId);
   const onlyB = core.session.actionScope(context, ["test-stage"]);
   const both = core.session.actionScope(context, ["test-prod", "test-stage"]);
@@ -174,7 +162,7 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   assert.equal(core.session.current(both), false);
   assert.equal(core.session.current(onlyB), true);
   await core.session.closeChat(a.chatId);
-  assert.equal(core.consoleOutput.read(a.chatId, diagnosticRow.seq), undefined);
+  assert.equal(core.session.terminal.read(address), undefined);
   await core.session.close();
   const reopened = await initiate(core.profile, diagnosticRow.session);
   try {
@@ -184,7 +172,7 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
     );
     assert.equal(restored?.status, "error");
     assert.equal(restored?.type === "SSH" && restored.code, 7);
-    assert.equal(reopened.consoleOutput.read(a.chatId, diagnosticRow.seq), undefined);
+    assert.equal(reopened.session.terminal.read(address), undefined);
     assert.deepEqual(leakSites({ rows }, [continuationMarker]), []);
   } finally {
     await reopened.session.close();
@@ -192,18 +180,7 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
   const restarted = await initiate(core.profile, randomUUID());
   try {
     assert.deepEqual(await restarted.audit.entries({}), []);
-    const saved = restarted.archive.load(owner, await readFile(archivePath));
-    const exported = await restarted.archive.exportLog(
-      owner,
-      { kind: "archive", id: saved.id },
-      {},
-    );
-    assert.deepEqual(exported.bytes, privateExport);
-    assert.ok(
-      readArchive(exported.bytes).entries.some(
-        (row) => "version" in row && row.seq === diagnosticRow.seq && row.status === "error",
-      ),
-    );
+    assert.equal(restarted.session.terminal.read(address), undefined);
   } finally {
     await restarted.session.close();
   }
@@ -215,8 +192,6 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
         protocol: core.protocol,
         stderr,
         rawJournal,
-        privateExport,
-        reexport,
         report,
         prompts: operator.prompts,
       },

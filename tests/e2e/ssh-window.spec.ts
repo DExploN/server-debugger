@@ -98,7 +98,7 @@ function makeScript() {
   };
 }
 
-test("one packaged chat reads, agrees SSH effects and exports redacted history", async ({
+test("one packaged chat reads, agrees SSH effects and shows the server journal", async ({
   profile,
 }) => {
   test.setTimeout(75_000);
@@ -144,9 +144,6 @@ test("one packaged chat reads, agrees SSH effects and exports redacted history",
     await writeFile(join(dirname(profile), "provider-url"), provider.baseUrl, { mode: 0o600 });
     const desktop = await launch();
     const child = desktop.process();
-    let archivesBefore: string[];
-    let archivePath: string;
-    const archives = join(profile, "archives");
     const journal = join(profile, "logs");
     const markers = [".env", readMarker, ...Object.values(effects), effectPath, purpose, details];
     function privateValuesAreAbsent(text: string) {
@@ -212,19 +209,19 @@ test("one packaged chat reads, agrees SSH effects and exports redacted history",
       await read("Найди файл", "ls", "test-prod", dirname(envPath), ".env");
       await read("Прочитай файл", "cat", "test-prod", envPath, readMarker);
 
-      await page.getByRole("button", { name: "Консоль", exact: true }).click();
-      const consoleDialog = page.getByRole("dialog", { name: "Консоль · журнал операций" });
-      const rows = consoleDialog.getByRole("article");
-      await expect(rows).toHaveCount(2);
-      for (const row of await rows.all())
-        await row.getByRole("button", { name: "Показать вывод" }).click();
-      for (const marker of [".env", readMarker])
-        await expect(
-          consoleDialog
-            .locator("pre")
-            .filter({ hasText: new RegExp(`^stdout\\s+[\\s\\S]*${marker.replace(".", "\\.")}`) }),
-        ).toBeVisible();
-      await consoleDialog.getByRole("button", { name: "Закрыть", exact: true }).click();
+      const terminal = page.getByRole("region", { name: "Терминал", exact: true });
+      const tab = (server: string) => terminal.getByRole("button", { name: new RegExp(server) });
+      const blocks = terminal.getByRole("article");
+      const commands = terminal.locator(".terminal-dispatch");
+      await expect(tab("test-prod")).toHaveAttribute("aria-pressed", "true");
+      await expect(blocks).toHaveCount(2);
+      const listing = await blocks.nth(0).getByLabel("Стандартный вывод").textContent();
+      const encoded = listing?.split("\n")[1];
+      assert(encoded);
+      expect(JSON.parse(Buffer.from(encoded, "base64").toString("utf8"))).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: ".env" })]),
+      );
+      await expect(blocks.nth(1).getByLabel("Стандартный вывод")).toContainText(readMarker);
 
       await select("test-stage", true);
       expect((await snapshot()).chats.map(({ id, serverIds }) => ({ id, serverIds }))).toEqual([
@@ -248,17 +245,31 @@ test("one packaged chat reads, agrees SSH effects and exports redacted history",
           command,
         );
         await expect(page.getByText(`Сервер: ${target}`, { exact: true })).toBeVisible();
+        return command;
       }
       await proposal("Отклоняем", "test-stage", "deny");
       await page.getByRole("button", { name: "Отмена", exact: true }).click();
       await answer("Решение Отклоняем");
-      await proposal("Подтверждаем", "test-stage", "allow");
+      await expect(tab("test-stage")).toHaveCount(0);
+      const approved = await proposal("Подтверждаем", "test-stage", "allow");
+      await expect(tab("test-stage")).toHaveCount(0);
       await approve.evaluate((button: HTMLButtonElement) => {
         button.click();
         button.click();
       });
       await answer("Решение Подтверждаем");
       await read("Проверь эффект", "cat", "test-stage", effectPath, effects.allow);
+      await expect(tab("test-prod")).toHaveAttribute("aria-pressed", "true");
+      await expect(blocks).toHaveCount(2);
+      await expect(terminal).not.toContainText(effects.allow);
+      await tab("test-stage").click();
+      await expect(blocks).toHaveCount(2);
+      await expect(commands.first()).toHaveText(approved);
+      expect(await commands.first().textContent()).toBe(approved);
+      await expect(commands.nth(1)).toContainText(effectPath);
+      expect(await blocks.nth(1).getByLabel("Стандартный вывод").textContent()).toBe(
+        effects.allow + "\n",
+      );
 
       await proposal("Отзываем цель", "test-stage", "revoke");
       const pending = (await snapshot()).chats[0]?.prompts?.[0]?.id;
@@ -272,13 +283,10 @@ test("one packaged chat reads, agrees SSH effects and exports redacted history",
       expect(script.failures).toEqual([]);
       expect((await snapshot()).chats[0]?.id).toBe(chat.id);
 
-      await page.getByRole("button", { name: "Консоль", exact: true }).click();
-      await expect(rows).toHaveCount(4);
-      await consoleDialog.getByRole("button", { name: "Скачать JSONL", exact: true }).click();
-      await expect.poll(() => readdir(archives).catch(() => [])).toHaveLength(1);
-      archivesBefore = await readdir(archives);
-      archivePath = join(archives, archivesBefore[0]!);
-      privateValuesAreAbsent(await readFile(archivePath, "utf8"));
+      await expect(tab("test-stage")).toHaveAttribute("aria-pressed", "true");
+      await expect(blocks).toHaveCount(2);
+      for (const marker of [effects.deny, effects.revoke])
+        await expect(terminal).not.toContainText(marker);
 
       const exit = once(child, "exit");
       await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
@@ -292,32 +300,6 @@ test("one packaged chat reads, agrees SSH effects and exports redacted history",
         privateValuesAreAbsent(await readFile(join(journal, path), "utf8"));
     } finally {
       if (child.exitCode === null && !child.signalCode) await desktop.close();
-    }
-
-    const restarted = await launch();
-    try {
-      await restarted.evaluate(({ dialog }, path) => {
-        dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [path] });
-      }, archivePath);
-      const page = await restarted.firstWindow();
-      const snapshot = await page.evaluate(() => window.ide.snapshot());
-      expect(snapshot.chats).toEqual([]);
-      expect(await page.evaluate(() => window.ide.auditEntries())).toEqual([]);
-      await page.getByRole("button", { name: "Консоль", exact: true }).click();
-      await page.getByRole("button", { name: "Загрузить JSONL", exact: true }).click();
-      const archived = page.getByRole("dialog", { name: "Консоль · архив без выполнения" });
-      await expect(archived.getByRole("article").first()).toBeVisible();
-      privateValuesAreAbsent(await archived.innerText());
-      await archived.getByRole("combobox", { name: "Сервер" }).selectOption("test-stage");
-      await archived.getByRole("button", { name: "Скачать JSONL", exact: true }).click();
-      const names = async () =>
-        (await readdir(archives)).filter((file) => !archivesBefore.includes(file));
-      await expect.poll(names).toHaveLength(1);
-      const exported = await readFile(join(archives, (await names())[0]!), "utf8");
-      privateValuesAreAbsent(exported);
-      expect(exported.trim().split("\n")).toHaveLength(2);
-    } finally {
-      await restarted.close();
     }
   } finally {
     await provider.close();

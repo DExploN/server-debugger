@@ -329,7 +329,11 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   await start("text-unknown", "echo fixture-unreachable");
   await button("Выполнить").click();
   await settled("text-unknown").toBe("unknown");
-  await expect(page.getByText("SSH · stage · Исход неизвестен")).toBeVisible();
+  const terminal = page.getByRole("region", { name: "Терминал", exact: true });
+  await terminal.getByRole("button", { name: /stage/ }).click();
+  const operation = terminal.getByRole("article").filter({ hasText: "echo fixture-unreachable" });
+  await operation.locator("time").focus();
+  await expect(operation.getByRole("tooltip")).toContainText("Исход неизвестен");
   await expect(page.getByRole("button", { name: /повтор/i })).toHaveCount(0);
   expect(JSON.stringify((await report()).journal)).not.toMatch(
     /fixture private stdout|fixture-unreachable/,

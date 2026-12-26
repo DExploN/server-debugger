@@ -191,7 +191,7 @@ export function useSession() {
 export function useChat(chatId: string) {
   const { session, drafts, ready } = useSession();
   const chat = session?.chats.find(({ id }) => id === chatId);
-  const servers = session?.targetImport?.servers ?? session?.diagnostics?.servers ?? [];
+  const servers = session?.targetImport?.servers ?? [];
   return {
     chat,
     draft: drafts.get(chatId) ?? emptyDraft,
@@ -203,9 +203,5 @@ export function useChat(chatId: string) {
       chat?.agent?.availability === "connected"
         ? chat.agent.turns.find(({ status }) => status === "inProgress")
         : undefined,
-    actions:
-      session?.diagnostics?.actions.filter(
-        (action) => action.chatId === chatId && chat?.serverIds.includes(action.serverId),
-      ) ?? [],
   };
 }

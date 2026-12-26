@@ -193,18 +193,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("connectDb");
       expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("submitSql");
       if (phase === "same-profile") {
-        await desktop.evaluate(({ dialog }, path) => {
-          dialog.showOpenDialog = () => Promise.resolve({ canceled: false, filePaths: [path] });
-        }, historicalPath);
-        expect(await page.evaluate(() => window.ide.auditEntries())).toEqual([]);
-        const archive = await page.evaluate(() => window.ide.loadArchive());
-        expect(archive?.entries).toEqual([historic]);
-        if (!archive) throw new Error("Missing previous session archive");
-        const name = await page.evaluate(
-          (id) => window.ide.exportLog({ kind: "archive", id }, {}),
-          archive.id,
-        );
-        expect(JSON.parse(await readFile(join(archives, name), "utf8"))).toEqual(historic);
+        expect(JSON.parse(await readFile(historicalPath, "utf8"))).toEqual(historic);
+        expect(await page.evaluate(() => Object.keys(window.ide))).not.toContain("loadArchive");
       }
       const subscribed = await test.step(
         "observe and remove a bridge subscription",

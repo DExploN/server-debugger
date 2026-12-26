@@ -86,22 +86,18 @@ test("preserves access requests in one document and revokes them on reload", asy
   await expect(page.getByRole("button", { name: "Плагины", exact: true })).toHaveCount(0);
   expect(bridge).toEqual({
     methods: [
-      "auditEntries",
       "cancelModels",
       "changePair",
       "closeChat",
       "compareFiles",
       "decideContainer",
       "decideTemplate",
-      "exportLog",
       "interrupt",
       "listChats",
       "listModels",
-      "loadArchive",
       "onChange",
       "onTerminalChange",
       "openChat",
-      "readContainerLog",
       "readTerminal",
       "replyFields",
       "replyPrompt",

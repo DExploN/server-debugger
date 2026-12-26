@@ -6,7 +6,6 @@ import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
 import { createFileTools } from "../application/plugins/invoke";
-import { createArchiveActions } from "./archive";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
 import { createCatalog } from "../application/plugins/catalog";
@@ -20,9 +19,7 @@ import { buildPlugin, type SourceSet } from "../host/plugins/build";
 import { createSshCommands } from "../host/ssh/hostname";
 import { createSftp } from "../host/ssh/sftp";
 import { observeSshAliases } from "../host/ssh/import";
-import { createContainerLogs } from "./container-logs";
 import { openDiagnosticPlugins } from "./plugins";
-import { chatActions } from "./chat-actions";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
 import shippedHostname from "../../plugins/hostname/plugin.json";
@@ -153,7 +150,6 @@ async function startDesktop() {
   const { approval } = prompts;
   const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>
     scope.sessionId === key.sessionId && scope.chatId === key.chatId;
-  const containerLogs = createContainerLogs(session);
   const execution = {
     session,
     audit,
@@ -164,7 +160,6 @@ async function startDesktop() {
   const execute = createExecution({
     ...ssh,
     ...execution,
-    publishContainerLog: containerLogs.publish,
   });
   const files = createFileTools(
     catalog,
@@ -218,14 +213,9 @@ async function startDesktop() {
     closed = attachSession(win, session, {
       agent,
       listModels: codex.listModels,
-      readContainerLog: containerLogs.read,
       approval: prompts,
-      archives: createArchiveActions(win, app.getPath("userData"), (filter) =>
-        audit.entries(filter),
-      ),
       comparisons,
-      readSession: async () => {
-        const entries = await audit.entries({});
+      readSession: () => {
         const snapshot = session.snapshot();
         return {
           ...snapshot,
@@ -236,10 +226,6 @@ async function startDesktop() {
               ...(current && { agent: current }),
             };
           }),
-          diagnostics: {
-            servers: snapshot.targetImport?.servers ?? [],
-            actions: chatActions(entries, snapshot.chats, containerLogs.read),
-          },
         };
       },
     });

@@ -1,4 +1,3 @@
-import { Console } from "../features/console/public";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionView } from "../../contracts/session";
 import {
@@ -11,11 +10,13 @@ import {
   useChatStore,
   useSession,
 } from "../features/chat/public";
+import { Terminal, type TerminalView } from "../features/terminal/public";
 import { ide } from "../platform/ide";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 
 const narrowViewport = "(max-width: 800px)";
+const initialTerminal: TerminalView = { collapsed: false, positions: new Map(), seen: new Map() };
 
 export function Shell() {
   const [store] = useState(() => createChatStore());
@@ -44,7 +45,7 @@ function Workbench() {
   const [narrow, setNarrow] = useState(() => window.matchMedia(narrowViewport).matches);
   const [wideSidebar, setWideSidebar] = useState(true);
   const [drawer, setDrawer] = useState(false);
-  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [terminalViews] = useState(() => new Map<string, TerminalView>());
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
@@ -221,6 +222,80 @@ function Workbench() {
     }
   });
 
+  const address =
+    session && active ? { sessionId: session.sessionId, chatId: active.id } : undefined;
+  const viewId = address && JSON.stringify([address.sessionId, address.chatId]);
+  const terminalView = viewId ? (terminalViews.get(viewId) ?? initialTerminal) : undefined;
+  function rememberTerminal(update: Partial<TerminalView>) {
+    if (viewId) {
+      terminalViews.set(viewId, { ...(terminalViews.get(viewId) ?? initialTerminal), ...update });
+    }
+  }
+
+  useEffect(() => {
+    if (!session) return;
+    const open = new Set(session.chats.map(({ id }) => JSON.stringify([session.sessionId, id])));
+    for (const id of terminalViews.keys()) {
+      if (!open.has(id)) terminalViews.delete(id);
+    }
+  }, [session, terminalViews]);
+
+  function thread(terminalToggle?: React.ReactNode) {
+    return (
+      <>
+        <header className="thread-header">
+          <button
+            type="button"
+            className="icon-button"
+            ref={toggle}
+            aria-label="Список чатов"
+            title="Список чатов"
+            aria-controls="sidebar"
+            aria-expanded={sidebarVisible}
+            onClick={() => (narrow ? setDrawer(true) : setWideSidebar(!wideSidebar))}
+          >
+            <Icon name="panel" />
+          </button>
+          <h1 id="title" className="clip" title={active?.title}>
+            {active?.title ?? (opening ? "Новый чат" : "Server Debugger")}
+          </h1>
+          {active && <Servers key={active.id} chatId={active.id} />}
+          {active && (
+            <button
+              type="button"
+              className="icon-button"
+              disabled={!ready || changing}
+              aria-label="Закрыть чат"
+              title="Закрыть чат"
+              onClick={() => {
+                closeChat(active.id).catch(() => setError("Не удалось закрыть чат."));
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          )}
+          {terminalToggle}
+        </header>
+        <div id="thread">
+          <div id="messages" data-chat-id={active?.id} className="thread-width">
+            {status && <p role="status">{status}</p>}
+            {failed && (
+              <button type="button" onClick={retry}>
+                Повторить чтение
+              </button>
+            )}
+            {opening && !active && !failed && <p role="status">Открывается новый чат…</p>}
+            {error && <p role="alert">{error}</p>}
+            {active && <Chat key={active.id} chatId={active.id} />}
+          </div>
+        </div>
+        <footer className="thread-footer thread-width">
+          <Composer key={active?.id} chatId={active?.id ?? ""} />
+        </footer>
+      </>
+    );
+  }
+
   return (
     <div className="workbench">
       {drawerOpen && (
@@ -277,68 +352,15 @@ function Workbench() {
       </aside>
 
       <main id="diagnostics" inert={drawerOpen}>
-        <header className="thread-header">
-          <button
-            type="button"
-            className="icon-button"
-            ref={toggle}
-            aria-label="Список чатов"
-            title="Список чатов"
-            aria-controls="sidebar"
-            aria-expanded={sidebarVisible}
-            onClick={() => (narrow ? setDrawer(true) : setWideSidebar(!wideSidebar))}
-          >
-            <Icon name="panel" />
-          </button>
-          <h1 id="title" className="clip" title={active?.title}>
-            {active?.title ?? (opening ? "Новый чат" : "Server Debugger")}
-          </h1>
-          {active && <Servers key={active.id} chatId={active.id} />}
-          {active && (
-            <button
-              type="button"
-              className="icon-button"
-              disabled={!ready || changing}
-              aria-label="Закрыть чат"
-              title="Закрыть чат"
-              onClick={() => {
-                closeChat(active.id).catch(() => setError("Не удалось закрыть чат."));
-              }}
-            >
-              <Icon name="close" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="journal"
-            disabled={!ready}
-            onClick={() => setConsoleOpen(true)}
-          >
-            <Icon name="history" />
-            Консоль
-          </button>
-        </header>
-        <div id="thread">
-          <div id="messages" data-chat-id={active?.id} className="thread-width">
-            {status && <p role="status">{status}</p>}
-            {failed && (
-              <button type="button" onClick={retry}>
-                Повторить чтение
-              </button>
-            )}
-            {opening && !active && !failed && <p role="status">Открывается новый чат…</p>}
-            {error && <p role="alert">{error}</p>}
-            {active && <Chat key={active.id} chatId={active.id} />}
-          </div>
-        </div>
-        <footer className="thread-footer thread-width">
-          <Composer key={active?.id} chatId={active?.id ?? ""} />
-        </footer>
+        {address && terminalView ? (
+          <Terminal key={viewId} chat={address} view={terminalView} remember={rememberTerminal}>
+            {thread}
+          </Terminal>
+        ) : (
+          thread()
+        )}
       </main>
 
-      {consoleOpen && (
-        <Console {...(active && { chatId: active.id })} onClose={() => setConsoleOpen(false)} />
-      )}
       {creating && (
         <NewChat
           ready={ready}

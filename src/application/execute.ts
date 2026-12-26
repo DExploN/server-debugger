@@ -1,7 +1,6 @@
 import { hasFields } from "./fields";
 import { isCatTemplate, isListTemplate } from "../domain/action";
 import type { Action, Plan } from "../domain/action";
-import { containerOperation } from "../domain/container";
 import { classify, truncateValue, utf8Size } from "../domain/disclosure";
 import { evaluate } from "../domain/policy";
 import type { Facts } from "../domain/policy";
@@ -38,11 +37,6 @@ function responseText(field: DeliveredOutput["stdout"], allowPrivate: boolean, m
     const { value: clipped, truncated } = truncateValue(value, maxBytes);
     return { text: { value: clipped, sources: ["public"] as const }, truncated };
   }
-}
-
-function operatorText(field: DeliveredOutput["stdout"]) {
-  const allowed = field && classify(field.sources) !== "secret";
-  return truncateValue(allowed ? field.value : "", 4096);
 }
 
 interface Pending {
@@ -431,7 +425,6 @@ export function createExecution(ports: ExecutionPorts) {
       let outcome: Outcome = notSent;
       let reply: ActionReply = denied;
       let journalFailed = false;
-      let seq: number | undefined;
       let local: PreparedAction["local"];
       try {
         if (ownsPlan(plan)) {
@@ -458,7 +451,7 @@ export function createExecution(ports: ExecutionPorts) {
               if (result) {
                 markStarted();
                 try {
-                  seq = audit.sent(intent);
+                  audit.sent(intent);
                 } catch {
                   journalFailed = true;
                 }
@@ -508,46 +501,6 @@ export function createExecution(ports: ExecutionPorts) {
       if (reply.status === "denied") return reply;
       try {
         const delivered = deliver(outcome);
-        if (
-          diagnostic &&
-          seq !== undefined &&
-          outcome.status !== "notSent" &&
-          plan.action.kind === "ssh" &&
-          canDeliver()
-        ) {
-          const command = plan.action.command;
-          ports.publishContainerLog?.(scope, seq, {
-            command:
-              command.kind === "text"
-                ? command.text
-                : command.kind === "pipeline"
-                  ? command.stages.map(({ toolId }) => toolId).join(" | ")
-                  : command.template.executable,
-            stdout: delivered.output?.stdout?.value ?? "",
-            stderr: delivered.output?.stderr?.value ?? "",
-            error: delivered.output?.errorText?.value ?? "",
-            ...(delivered.page && { format: delivered.page.format }),
-            truncated: outcome.truncated === true || delivered.output?.truncated === true,
-          });
-        }
-        if (
-          ports.publishContainerLog &&
-          seq !== undefined &&
-          outcome.status === "ok" &&
-          plan.action.kind === "ssh" &&
-          containerOperation(plan.action, plan.effect)?.kind === "logs" &&
-          canDeliver()
-        ) {
-          const stdout = operatorText(outcome.stdout);
-          const stderr = operatorText(outcome.stderr);
-          if (stdout.value || stderr.value) {
-            ports.publishContainerLog(scope, seq, {
-              stdout: stdout.value,
-              stderr: stderr.value,
-              truncated: outcome.truncated === true || stdout.truncated || stderr.truncated,
-            });
-          }
-        }
         return { ...reply, ...delivered };
       } catch {
         return reply;
