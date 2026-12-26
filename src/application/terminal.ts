@@ -96,6 +96,11 @@ function notify<S>(chat: ChatJournal<S>, closed = false) {
   }
 }
 
+export type BeginTerminal = (
+  kind: TerminalDispatch["kind"],
+  startedAt: number,
+) => ReturnType<ReturnType<typeof createTerminalJournal>["begin"]>;
+
 export function createTerminalJournal<S extends { readonly chatId: string }>(
   sessionId: string,
   isOpen: (chatId: string) => boolean,

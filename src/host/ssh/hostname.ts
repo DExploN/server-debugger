@@ -32,7 +32,10 @@ import { createTargetResolver } from "./target";
 import { createResourcePages } from "./pages";
 
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
-  readonly session: Pick<Session, "current" | "snapshot" | "own" | "containerDecisions">;
+  readonly session: Pick<
+    Session,
+    "current" | "snapshot" | "own" | "containerDecisions" | "terminal"
+  >;
   readonly catalog: Parameters<typeof createToolPreparation>[0];
   readonly facts: Parameters<typeof createToolPreparation>[1]["facts"];
 
@@ -256,7 +259,7 @@ function createSshAdapter(
           ...(resource && { effect: "read", action: { ...action, resources: [resource] } }),
         });
         if (final) {
-          diagnostics = await prepareSshDiagnostics();
+          diagnostics = await prepareSshDiagnostics(target);
           if (target.refresh && !(await target.refresh())) throw new Error("SSH route changed");
         }
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");

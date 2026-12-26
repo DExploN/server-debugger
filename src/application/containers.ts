@@ -12,6 +12,7 @@ import { samePlan, snapshotPlan } from "./approval";
 import { hasFields } from "./fields";
 import type { ActionGuard, ActionKey, ActionRequest, PreparedAction } from "./ports";
 import type { ContainerRouteBinding, Scope, Session, Target } from "./session";
+import type { BeginTerminal } from "./terminal";
 import { hasSelectedTarget } from "./targets";
 
 export interface ContainerRef extends ContainerInstance {
@@ -29,7 +30,11 @@ interface ContainerRoute {
   release(): Promise<void>;
 }
 
-export type ContainerEngine = (scope: Scope, serverId: string) => Promise<ContainerRoute>;
+export type ContainerEngine = (
+  scope: Scope,
+  serverId: string,
+  terminal?: BeginTerminal,
+) => Promise<ContainerRoute>;
 
 export function createContainers({
   session,
@@ -68,7 +73,9 @@ export function createContainers({
   async function openRoute(scope: Scope, serverId: string, guard?: ActionGuard) {
     assertSelected(scope, serverId);
     if (!guardCurrent(guard)) throw new Error("Container operation is obsolete");
-    const route = await engine(scope, serverId);
+    const route = await engine(scope, serverId, (kind, startedAt) =>
+      session.terminal.begin(scope, serverId, kind, startedAt),
+    );
     const binding = guardCurrent(guard)
       ? session.bindContainerRoute(scope, serverId, route.fingerprint)
       : undefined;

@@ -6,6 +6,7 @@ import { isIP } from "node:net";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { Scope, Session, Target } from "../../application/session";
+import type { BeginTerminal } from "../../application/terminal";
 import { hasSelectedTarget, parseTargets } from "../../application/targets";
 import { systemTargetResolver, type SystemSsh, type PinnedTarget, type ReadConfig } from "./system";
 
@@ -359,7 +360,7 @@ async function checkSshBinary(sshPath: string) {
 
 type TargetOptions = {
   sshPath: string;
-  session: Pick<Session, "current" | "snapshot">;
+  session: Pick<Session, "current" | "snapshot" | "terminal">;
   readConfig?: ReadConfig;
 } & ({ profile: SshProfile; system?: never } | { system: SystemSsh; profile?: never });
 
@@ -491,6 +492,8 @@ function createProfileResolver({
         fingerprint.update(JSON.stringify([path, bytes.length]));
         fingerprint.update(bytes);
       }
+      const terminal: BeginTerminal = (kind, startedAt) =>
+        session.terminal.begin(scope, id, kind, startedAt);
       return Object.freeze({
         ...target,
         ...route,
@@ -498,6 +501,7 @@ function createProfileResolver({
         env,
         fingerprint: fingerprint.digest("hex"),
         nodeFingerprint: node.digest("hex"),
+        terminal,
         current: () => !released && current(),
         release,
         get args() {

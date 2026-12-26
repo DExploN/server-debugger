@@ -185,7 +185,7 @@ export async function startCommand(
       ...(command.stdin !== undefined && { stdin: command.stdin }),
     });
     if (signal.revoked) return { status: "notSent", reason: "CANCELLED" };
-    diagnostics ??= await prepareSshDiagnostics();
+    diagnostics ??= await prepareSshDiagnostics(target);
 
     const channel = diagnostics;
     diagnostics = undefined;

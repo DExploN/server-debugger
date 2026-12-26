@@ -5,6 +5,7 @@ import type { FileAccess, FileRef, FileTransfer } from "../../application/files"
 import type { Outcome } from "../../application/audit-types";
 import type { Scope } from "../../application/session";
 import { hasSelectedTarget } from "../../application/targets";
+import type { TerminalDispatch, TerminalOutcome } from "../../contracts/terminal";
 import { permits } from "../../domain/resource";
 import { resolveResource, resourceFingerprint } from "./resource";
 import { createTargetResolver, type PinnedTarget } from "./target";
@@ -15,6 +16,7 @@ const renameExtension = "posix-rename@openssh.com";
 const statusPacket = 101;
 const eof = 1;
 const permissionDenied = 3;
+const createFlags = 2 | 8 | 32; // WRITE | CREAT | EXCL
 
 const u32 = (value: number) => {
   const bytes = Buffer.alloc(4);
@@ -43,18 +45,47 @@ function stringAt(packet: Buffer, at: number) {
   return packet.subarray(start, end);
 }
 
+type SftpDispatch = Extract<TerminalDispatch, { kind: "sftp" }>;
+type Progress = (bytes: number, total: number | null) => void;
+type SftpClient = Awaited<ReturnType<typeof createSftpProtocol>>;
+type RunSftp<T> = (client: SftpClient, progress: Progress, readProgress: Progress) => Promise<T>;
+
 async function withSftp<T>(
   target: PinnedTarget,
   signal: Scope["signal"],
-  run: (client: Awaited<ReturnType<typeof createSftpProtocol>>) => Promise<T>,
+  dispatch: SftpDispatch,
+  run: RunSftp<T>,
+  outcome: (value: T) => Outcome["status"],
   onStart?: (child: ChildProcess) => void,
 ): Promise<T> {
   if (signal.revoked) throw new Error("SFTP scope revoked");
+  const startedAt = Date.now();
+  let began = performance.now();
   const child = spawn(
     target.sshPath,
     ["-s", ...target.args, "-o", "ClearAllForwardings=yes", "--", target.alias, "sftp"],
     { shell: false, env: target.env, stdio: ["pipe", "pipe", "ignore"] },
   );
+  const terminal = child.pid === undefined ? undefined : target.terminal;
+  let operation = terminal?.("sftp", startedAt);
+  let active: SftpDispatch = { ...dispatch, direction: "read" };
+  let connected = false;
+  let pending = false;
+  let sent = false;
+  let readComplete = false;
+  let status: Outcome["status"] = "error";
+  let stopped: "timeout" | "cancelled" | undefined;
+  let failureReason: TerminalOutcome["reason"] = null;
+  function finish(phase: Outcome["status"], reason: TerminalOutcome["reason"]) {
+    const unknown = pending || phase === "unknown" || stopped !== undefined;
+    operation?.finish({
+      status: unknown ? "unknown" : phase === "ok" ? "ok" : "error",
+      delivery: sent ? "sent" : pending ? "unknown" : "not-sent",
+      reason: stopped ?? (unknown ? "status-lost" : reason),
+      exitCode: null,
+      durationMs: Math.floor(performance.now() - began),
+    });
+  }
   if (onStart) child.once("spawn", () => onStart(child));
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   const stop = () => {
@@ -64,21 +95,70 @@ async function withSftp<T>(
   };
   child.on("error", stop);
   child.stdin.on("error", stop);
-  const timer = setTimeout(stop, 30_000);
-  const unsubscribe = signal.subscribe(stop);
+  const timer = setTimeout(() => {
+    stopped ??= "timeout";
+    stop();
+  }, 30_000);
+  const unsubscribe = signal.subscribe(() => {
+    stopped ??= "cancelled";
+    stop();
+  });
   try {
-    return await run(await createSftpProtocol(child.stdin, child.stdout));
+    const client = await createSftpProtocol(
+      child.stdin,
+      child.stdout,
+      (requestPending, creates) => {
+        if (
+          requestPending &&
+          creates &&
+          active.direction === "read" &&
+          dispatch.direction === "write"
+        ) {
+          finish("ok", null);
+          active = dispatch;
+          sent = false;
+          began = performance.now();
+          operation = terminal?.("sftp", Date.now());
+        }
+        pending = requestPending;
+        if (!pending && !sent) {
+          sent = true;
+          operation?.sent(active);
+        }
+      },
+    );
+    connected = true;
+    const value = await run(
+      client,
+      (bytes, total) => operation?.progress(bytes, total),
+      (bytes, total) => {
+        if (active.direction === "read") {
+          readComplete = total !== null;
+          operation?.progress(bytes, total);
+        }
+      },
+    );
+    status = outcome(value);
+    return value;
+  } catch (error) {
+    failureReason = connected ? "io" : "connection";
+    throw error;
   } finally {
     clearTimeout(timer);
     unsubscribe();
     stop();
     await closed;
+    finish(
+      active.direction === "read" && readComplete && status === "notSent" ? "ok" : status,
+      failureReason,
+    );
   }
 }
 
 export async function createSftpProtocol(
   input: NodeJS.WritableStream,
   output: AsyncIterable<Buffer>,
+  onRequest?: (pending: boolean, creates: boolean) => void,
 ) {
   const stream = output[Symbol.asyncIterator]();
   let tail = Buffer.alloc(0);
@@ -123,13 +203,17 @@ export async function createSftpProtocol(
 
   async function request(expected: number, type: number, ...parts: Buffer[]) {
     const id = ++nextId;
+    const creates = type === 3 && parts[1]?.readUInt32BE() === createFlags;
+    onRequest?.(true, creates);
     const reply = await exchange(type, u32(id), ...parts);
     if (reply.readUInt32BE(1) !== id) throw new Error("Invalid SFTP response ID");
     if (reply[0] === statusPacket) {
       const status = reply.readUInt32BE(5);
+      onRequest?.(false, creates);
       if (status !== 0) throw new Rejected(status);
     }
     if (reply[0] !== expected) throw new Error("Unexpected SFTP response");
+    if (reply[0] !== statusPacket) onRequest?.(false, creates);
     return reply;
   }
 
@@ -137,7 +221,12 @@ export async function createSftpProtocol(
   const open = async (path: string, flags: number, ...attributes: Buffer[]) =>
     field(stringAt(await request(102, 3, field(path), u32(flags), ...attributes), 5));
 
-  async function read(path: string, current: () => boolean, sent?: () => void) {
+  async function read(
+    path: string,
+    current: () => boolean,
+    sent?: () => void,
+    progress?: Progress,
+  ) {
     if (!current()) return undefined;
     const handle = await open(path, 1, u32(0));
     const chunks: Buffer[] = [];
@@ -151,10 +240,14 @@ export async function createSftpProtocol(
           const bytes = stringAt(await request(103, 5, handle, offset(length), u32(limit)), 5);
           if (!bytes.length || bytes.length > limit) throw new Error("Invalid SFTP data length");
           length += bytes.length;
+          progress?.(length, null);
           if (length > maxFileBytes) throw new FileLimit();
           chunks.push(bytes);
         } catch (error) {
-          if (error instanceof Rejected && error.status === eof) break;
+          if (error instanceof Rejected && error.status === eof) {
+            progress?.(length, length);
+            break;
+          }
           throw error;
         }
       }
@@ -172,20 +265,17 @@ export async function createSftpProtocol(
       await status(4, handle);
     },
     async create(path: string) {
-      // WRITE | CREAT | EXCL, with a private permissions attribute.
-      return open(path, 2 | 8 | 32, u32(4), u32(0o600));
+      return open(path, createFlags, u32(4), u32(0o600));
     },
     close: (handle: Buffer) => status(4, handle),
-    async write(handle: Buffer, bytes: Uint8Array, admit: () => boolean) {
+    async write(handle: Buffer, bytes: Uint8Array, admit: () => boolean, progress?: Progress) {
       try {
+        progress?.(0, bytes.length);
         for (let at = 0; at < bytes.length; at += chunkSize) {
           if (!admit()) return false;
-          await status(
-            6,
-            handle,
-            offset(at),
-            field(Buffer.from(bytes.subarray(at, at + chunkSize))),
-          );
+          const end = Math.min(at + chunkSize, bytes.length);
+          await status(6, handle, offset(at), field(Buffer.from(bytes.subarray(at, end))));
+          progress?.(end, bytes.length);
         }
         return true;
       } finally {
@@ -214,6 +304,7 @@ export async function replaceSftpFile(
   destination: string,
   operation: { bytes: Uint8Array; current(): boolean },
   recheck: () => Promise<boolean>,
+  progress?: Progress,
 ): Promise<Outcome> {
   let created = false;
   let sentBytes = false;
@@ -231,11 +322,16 @@ export async function replaceSftpFile(
       await client.close(handle);
       result = { status: "notSent" };
     } else {
-      const complete = await client.write(handle, operation.bytes, () => {
-        if (!operation.current()) return false;
-        sentBytes = true;
-        return true;
-      });
+      const complete = await client.write(
+        handle,
+        operation.bytes,
+        () => {
+          if (!operation.current()) return false;
+          sentBytes = true;
+          return true;
+        },
+        progress,
+      );
       if (!complete || !operation.current()) {
         result = sentBytes ? { status: "partial" } : { status: "notSent" };
       } else {
@@ -375,18 +471,34 @@ export function createSftp(
         );
         async function connect<T>(
           target: PinnedTarget,
-          run: (client: Awaited<ReturnType<typeof createSftpProtocol>>) => Promise<T>,
+          dispatch: SftpDispatch,
+          run: RunSftp<T>,
+          outcome: (value: T) => Outcome["status"],
         ): Promise<T | undefined> {
           await refreshRoutes();
           if (!current()) return undefined;
-          return withSftp(target, scope.signal, run, options.onSftpStart);
+          return withSftp(target, scope.signal, dispatch, run, outcome, options.onSftpStart);
         }
         try {
           if (!current()) return { status: "notSent" };
           if (operation.kind === "read" && !destination && plan.effect === "read") {
             const { target } = entry({ serverId: source.targetId, path: source.path });
+            const peer = refs.find(
+              (ref) => ref.serverId !== source.targetId || ref.path !== source.path,
+            );
             return await transferSftpRead(
-              (sent) => connect(target, (client) => client.read(source.path, current, sent)),
+              (sent) =>
+                connect(
+                  target,
+                  {
+                    kind: "sftp",
+                    direction: "read",
+                    path: source.path,
+                    peerPath: peer?.path ?? null,
+                  },
+                  (client, progress) => client.read(source.path, current, sent, progress),
+                  (bytes) => (bytes === undefined ? "partial" : "ok"),
+                ),
               { current, receive: (bytes) => operation.receive(bytes) },
             );
           }
@@ -402,24 +514,48 @@ export function createSftp(
             path: destination.path,
           });
           const { target: origin } = entry({ serverId: source.targetId, path: source.path });
-          const outcome = await connect(target, async (client): Promise<Outcome> => {
-            if (!client.canRename || !current()) return { status: "notSent" };
-            const temporary = posix.join(root, `.sd-${randomUUID()}`);
-            const recheck = async () => {
-              const from = await connect(origin, (reader) => reader.read(source.path, current));
-              if (!from || !current()) return false;
-              const to = await client.read(destination.path, current);
-              await refreshRoutes();
-              return to !== undefined && current() && operation.matches(from, to);
-            };
-            return replaceSftpFile(
-              client,
-              temporary,
-              destination.path,
-              { bytes: operation.bytes, current },
-              recheck,
-            );
-          });
+          const readDispatch = {
+            kind: "sftp",
+            direction: "read",
+            path: source.path,
+            peerPath: destination.path,
+          } as const;
+          const writeDispatch = {
+            kind: "sftp",
+            direction: "write",
+            path: destination.path,
+            peerPath: source.path,
+          } as const;
+          const outcome = await connect(
+            target,
+            writeDispatch,
+            async (client, progress, readProgress): Promise<Outcome> => {
+              if (!client.canRename || !current()) return { status: "notSent" };
+              const temporary = posix.join(root, `.sd-${randomUUID()}`);
+              const recheck = async () => {
+                const from = await connect(
+                  origin,
+                  readDispatch,
+                  (reader, readProgress) =>
+                    reader.read(source.path, current, undefined, readProgress),
+                  (bytes) => (bytes === undefined ? "partial" : "ok"),
+                );
+                if (!from || !current()) return false;
+                const to = await client.read(destination.path, current, undefined, readProgress);
+                await refreshRoutes();
+                return to !== undefined && current() && operation.matches(from, to);
+              };
+              return replaceSftpFile(
+                client,
+                temporary,
+                destination.path,
+                { bytes: operation.bytes, current },
+                recheck,
+                progress,
+              );
+            },
+            (result) => result.status,
+          );
           return outcome ?? { status: "notSent" };
         } catch (error) {
           return failure(error);

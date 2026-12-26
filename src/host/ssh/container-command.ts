@@ -51,8 +51,9 @@ export function createContainerEngine(
   spawn: SshSpawn,
 ): ContainerEngine {
   if (typeof spawn !== "function") throw new Error("Exact-ID container transport is required");
-  return async (scope, serverId) => {
+  return async (scope, serverId, terminal) => {
     const target = await resolveTarget(scope, serverId);
+    const observation = terminal ? { terminal } : {};
     return {
       fingerprint: target.nodeFingerprint ?? target.fingerprint,
       release: () => target.release(),
@@ -60,18 +61,23 @@ export function createContainerEngine(
         if (!isContainerName(name)) throw new Error("Invalid container name");
         const request = Object.freeze({
           target,
+          ...observation,
           command: `${docker} inspect --format '${fields.join("\t")}' -- ${name}`,
         });
-        const diagnostics = await prepareSshDiagnostics();
+        const diagnostics = await prepareSshDiagnostics(target);
         const result = await openSsh(request, diagnostics, spawn, scope.signal);
         return parseMetadata(result, name);
       },
       async prepare(ref, op) {
         if (ref.serverId !== target.id)
           throw new Error("Container server does not match the route");
-        const request = Object.freeze({ target, command: containerCommand(ref, op) });
+        const request = Object.freeze({
+          target,
+          ...observation,
+          command: containerCommand(ref, op),
+        });
         let diagnostics: Awaited<ReturnType<typeof prepareSshDiagnostics>> | undefined =
-          await prepareSshDiagnostics();
+          await prepareSshDiagnostics(target);
         return {
           async start() {
             const channel = diagnostics;

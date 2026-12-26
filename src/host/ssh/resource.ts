@@ -253,7 +253,7 @@ export async function resolveResource(
       ...(op === "list" ? ["", "directory"] : []),
     ),
   });
-  let diagnostics: ReadOptions["diagnostics"] = await prepareSshDiagnostics();
+  let diagnostics: ReadOptions["diagnostics"] = await prepareSshDiagnostics(target);
   let result: SshResult;
   try {
     if (target.refresh && !(await target.refresh())) return candidate;
@@ -333,7 +333,7 @@ export async function startResourceRead(
         prepared.identity,
       ),
     });
-    diagnostics ??= await prepareSshDiagnostics();
+    diagnostics ??= await prepareSshDiagnostics(target);
     const channel = diagnostics;
     diagnostics = undefined;
     const result = await openSsh(request, channel, spawn, signal);
@@ -355,7 +355,7 @@ export async function startResourcePage(
       target,
       command: command(pageScript, args.path, args.stamp, String(args.offset), args.mask),
     });
-    diagnostics ??= await prepareSshDiagnostics();
+    diagnostics ??= await prepareSshDiagnostics(target);
     const channel = diagnostics;
     diagnostics = undefined;
     return await openSsh(

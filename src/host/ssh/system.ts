@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import type { Scope, Session, Target } from "../../application/session";
+import type { BeginTerminal } from "../../application/terminal";
 import { hasSelectedTarget } from "../../application/targets";
 import type { observeSshAliases } from "./import";
 
 export interface PinnedTarget extends Target {
+  readonly terminal?: BeginTerminal;
+  readonly proxyCommand?: string;
   readonly identityFiles?: readonly string[];
   readonly hostname: string;
   readonly user: string;
@@ -65,7 +68,7 @@ const quote = (value: string) => "'" + value.replaceAll("'", "'\\''").replaceAll
 
 export function systemTargetResolver(
   settings: SystemSsh,
-  session: Pick<Session, "current" | "snapshot">,
+  session: Pick<Session, "current" | "snapshot" | "terminal">,
   sshPath: string,
   readConfig: ReadConfig,
   checkBinary: () => Promise<void>,
@@ -90,6 +93,7 @@ export function systemTargetResolver(
     port: number;
     hostKeyAlias: string;
     knownHostsFile: string;
+    proxyCommand?: string;
     key: string;
   }> {
     if (!safeHost.test(alias) || chain.includes(alias) || chain.length >= 8 || !current())
@@ -131,6 +135,7 @@ export function systemTargetResolver(
         ? configuredJumps.split(",")
         : [];
     let jumpKey: string | undefined;
+    let proxyCommand = proxy;
     const pinned = [
       ...args,
       "-o",
@@ -160,7 +165,8 @@ export function systemTargetResolver(
       ]);
       const endpoint = isIP(hostname) === 6 ? `[${hostname}]` : hostname;
       const forward = [sshPath, ...upstream.args, "-W", `${endpoint}:${port}`, "--", jump[2]!];
-      pinned.push("-o", `ProxyCommand=${forward.map(quote).join(" ")}`, "-o", "ProxyUseFdpass=no");
+      proxyCommand = forward.map(quote).join(" ");
+      pinned.push("-o", `ProxyCommand=${proxyCommand}`, "-o", "ProxyUseFdpass=no");
       jumpKey = upstream.key;
     } else {
       pinned.push("-o", `ProxyCommand=${proxy ?? "none"}`);
@@ -175,6 +181,7 @@ export function systemTargetResolver(
       port,
       hostKeyAlias: keyAlias ?? hostname,
       knownHostsFile: fields.get("userknownhostsfile")?.split(" ")[0] ?? "",
+      ...(proxyCommand && proxyCommand !== "none" && { proxyCommand }),
       key,
     };
   }
@@ -202,6 +209,8 @@ export function systemTargetResolver(
       .digest("hex");
     Object.freeze(args);
     let released = false;
+    const terminal: BeginTerminal = (kind, startedAt) =>
+      session.terminal.begin(scope, id, kind, startedAt);
     return Object.freeze({
       ...target,
       ...resolved,
@@ -209,6 +218,7 @@ export function systemTargetResolver(
       env,
       fingerprint,
       nodeFingerprint,
+      terminal,
       current: () => !released && current(),
       async refresh() {
         await aliases.refresh();
