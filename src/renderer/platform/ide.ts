@@ -8,6 +8,7 @@ import {
 import { isCopyResult, isDiffView, sameFile } from "../../contracts/files";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
 import type { Ide } from "../../contracts/session";
+import { isTerminalPage, isTerminalServers } from "../../contracts/terminal";
 
 declare global {
   interface Window {
@@ -16,6 +17,19 @@ declare global {
 }
 
 export const ide: Ide = {
+  async terminalServers(chat, after) {
+    const value = await window.ide.terminalServers(chat, after);
+    if (!isTerminalServers(value)) throw new Error("Invalid terminal servers");
+    return value;
+  },
+  async readTerminal(request) {
+    const value = await window.ide.readTerminal(request);
+    if (!isTerminalPage(value)) throw new Error("Invalid terminal page");
+    return value;
+  },
+  onTerminalChange(chat, callback) {
+    return window.ide.onTerminalChange(chat, callback);
+  },
   async readContainerLog(chatId, seq) {
     const value = await window.ide.readContainerLog(chatId, seq);
     if (!isContainerLogView(value)) throw new Error("Invalid container log");

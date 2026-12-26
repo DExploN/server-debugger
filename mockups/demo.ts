@@ -176,6 +176,15 @@ function pickArchive() {
 }
 
 window.ide = {
+  async terminalServers() {
+    return { serverIds: [], nextAfter: 0, latest: 0 };
+  },
+  async readTerminal() {
+    throw new Error("Terminal history is unavailable in the mockup");
+  },
+  onTerminalChange() {
+    return () => {};
+  },
   async snapshot(): Promise<SessionView> {
     const current = [...chats.values()].map((chat) => ({
       id: chat.id,

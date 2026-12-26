@@ -22,12 +22,26 @@ import {
   sessionVersion,
 } from "../contracts/session";
 import type { Ide } from "../contracts/session";
+import {
+  isTerminalChat,
+  isTerminalPage,
+  isTerminalRead,
+  isTerminalServers,
+} from "../contracts/terminal";
+import type { TerminalChat } from "../contracts/terminal";
 
 const subscribers = new Set<() => void>();
 let generation = 0;
 let binding: Promise<string> | undefined;
 let pageToken: string | undefined;
 let subscription: Promise<void> | undefined;
+interface TerminalWatch {
+  chat: TerminalChat;
+  id: string;
+  callback: (closed: boolean) => void;
+  token?: string;
+}
+let terminalWatch: TerminalWatch | undefined;
 
 function setSubscribed(subscribe: boolean, token: string) {
   const channel = subscribe ? sessionChannels.subscribe : sessionChannels.unsubscribe;
@@ -102,6 +116,8 @@ type BoundChannel =
       | "resume"
       | "listChats"
       | "readContainerLog"
+      | "readTerminal"
+      | "terminalServers"
       | "auditEntries"
       | "loadArchive"
       | "exportLog"]
@@ -166,23 +182,105 @@ async function readAgent<T>(
   throw new Error("Unable to handle the agent command");
 }
 
+async function watchTerminal(watch: TerminalWatch, token: string) {
+  if (terminalWatch !== watch || pageToken !== token || watch.token === token) return;
+  watch.token = token;
+  try {
+    const reply: unknown = await ipcRenderer.invoke(sessionChannels.subscribeTerminal, {
+      version: sessionVersion,
+      pageToken: token,
+      chat: watch.chat,
+      id: watch.id,
+    });
+    if (hasFields(reply, "ok") && reply.ok === true) return;
+  } catch {
+    // Electron errors are private to preload.
+  }
+  if (terminalWatch === watch && pageToken === token) notifyTerminal(watch, true);
+}
+
+function notifyTerminal(watch: TerminalWatch, closed: boolean) {
+  if (closed) terminalWatch = undefined;
+  try {
+    watch.callback(closed);
+  } catch {
+    console.error("Terminal change callback failed");
+  }
+}
+
+function stopTerminalWatch(watch: TerminalWatch) {
+  if (terminalWatch !== watch) return;
+  terminalWatch = undefined;
+  if (!watch.token || watch.token !== pageToken) return;
+  ipcRenderer
+    .invoke(sessionChannels.unsubscribeTerminal, {
+      version: sessionVersion,
+      pageToken: watch.token,
+      id: watch.id,
+    })
+    .catch(() => {});
+}
+
+ipcRenderer.on(sessionChannels.terminalChange, (_event, message: unknown) => {
+  const watch = terminalWatch;
+  if (
+    watch?.token &&
+    watch.token === pageToken &&
+    hasFields(message, "version", "pageToken", "id", "closed") &&
+    message.version === sessionVersion &&
+    message.pageToken === watch.token &&
+    message.id === watch.id &&
+    typeof message.closed === "boolean"
+  ) {
+    notifyTerminal(watch, message.closed);
+  }
+});
+
 ipcRenderer.on(sessionChannels.rebind, (_event, message: unknown) => {
   if (!hasFields(message, "version") || message.version !== sessionVersion) return;
   const ownGeneration = ++generation;
+  const previousWatch = terminalWatch;
   binding = undefined;
   pageToken = undefined;
   subscription = undefined;
   currentBinding()
-    .then(() => {
+    .then((token) => {
       if (generation !== ownGeneration) return;
       for (const notify of [...subscribers]) {
         if (subscribers.has(notify)) notify();
       }
+      if (terminalWatch) return watchTerminal(terminalWatch, token);
     })
-    .catch(() => {});
+    .catch(() => {
+      if (previousWatch && terminalWatch === previousWatch && generation === ownGeneration)
+        notifyTerminal(previousWatch, true);
+    });
 });
 
 const ide: Ide = {
+  async terminalServers(chat, after = 0) {
+    if (!isTerminalChat(chat) || !isSessionRevision(after))
+      throw new TypeError("Invalid terminal address");
+    return readAgent(sessionChannels.terminalServers, isTerminalServers, { chat, after });
+  },
+  async readTerminal(request) {
+    if (!isTerminalRead(request)) throw new TypeError("Invalid terminal request");
+    return readAgent(sessionChannels.readTerminal, isTerminalPage, { request });
+  },
+  onTerminalChange(chat, callback) {
+    if (!isTerminalChat(chat) || typeof callback !== "function")
+      throw new TypeError("Invalid terminal subscription");
+    if (terminalWatch) stopTerminalWatch(terminalWatch);
+    const watch: TerminalWatch = { chat, callback, id: globalThis.crypto.randomUUID() };
+    terminalWatch = watch;
+    const ownGeneration = generation;
+    currentBinding()
+      .then((token) => watchTerminal(watch, token))
+      .catch(() => {
+        if (terminalWatch === watch && generation === ownGeneration) notifyTerminal(watch, true);
+      });
+    return () => stopTerminalWatch(watch);
+  },
   async readContainerLog(chatId, seq) {
     if (!isSessionIdentifier(chatId) || !Number.isSafeInteger(seq) || seq <= 0)
       throw new TypeError("Invalid log address");

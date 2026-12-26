@@ -14,6 +14,14 @@ export function hasFields<K extends string>(
   );
 }
 
+export function isSessionIdentifier(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 256 && value.trim().length > 0;
+}
+
+export function isSessionRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function isArrayOf<T>(
   value: unknown,
   isItem: (item: unknown) => item is T,

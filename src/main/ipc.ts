@@ -28,6 +28,7 @@ import {
   sessionVersion,
 } from "../contracts/session";
 import type { ContainerLogView, ModelView, SessionView } from "../contracts/session";
+import { isTerminalChat, isTerminalRead } from "../contracts/terminal";
 
 interface Services {
   webContents: WebContents;
@@ -39,6 +40,7 @@ interface Services {
   archives?: ReturnType<typeof createArchiveActions>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
+  terminal?: Pick<Session["terminal"], "servers" | "read" | "subscribe">;
   actions: Pick<
     Session,
     "openChat" | "updateModels" | "setModel" | "setServers" | "decideContainer" | "closeChat"
@@ -54,6 +56,14 @@ interface Binding {
 }
 
 interface Subscription {
+  release?: () => void;
+}
+
+interface TerminalSubscription {
+  id: string;
+  chatId: string;
+  sessionId: string;
+  pending: boolean;
   release?: () => void;
 }
 
@@ -76,12 +86,14 @@ export function registerIpc({
   readContainerLog,
   approval,
   comparisons,
+  terminal,
 }: Services): () => void {
   let disposed = false;
   let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
   let routeRevoked = false;
   let binding: Binding | undefined;
   let subscription: Subscription | undefined;
+  let terminalSubscription: TerminalSubscription | undefined;
   let catalogRequest: { id: string; controller: AbortController } | undefined;
 
   function isCurrentFrame(frame: WebFrameMain | null | undefined): frame is WebFrameMain {
@@ -106,6 +118,17 @@ export function registerIpc({
     previous?.release?.();
   }
 
+  function unsubscribeTerminal() {
+    const previous = terminalSubscription;
+    terminalSubscription = undefined;
+    previous?.release?.();
+  }
+
+  function terminalReadAcknowledged(sessionId: string, chatId: string) {
+    const watch = terminalSubscription;
+    if (watch?.sessionId === sessionId && watch.chatId === chatId) watch.pending = false;
+  }
+
   function revoke() {
     const previous = binding;
     binding = undefined;
@@ -117,6 +140,7 @@ export function registerIpc({
       actions.cancelContainerRequests?.();
     }
     unsubscribe();
+    unsubscribeTerminal();
   }
 
   function onNavigationStart(details: Event<WebContentsDidStartNavigationEventParams>) {
@@ -432,6 +456,61 @@ export function registerIpc({
       "chatId",
       "seq",
     ),
+    [sessionChannels.terminalServers]: withBinding(
+      (_frame, _grant, { chat, after }) => {
+        if (!isTerminalChat(chat) || !isSessionRevision(after)) return denied;
+        const value = terminal?.servers(chat, after);
+        if (!value) return denied;
+        terminalReadAcknowledged(chat.sessionId, chat.chatId);
+        return { ok: true, value } as const;
+      },
+      "chat",
+      "after",
+    ),
+    [sessionChannels.readTerminal]: withBinding((_frame, _grant, { request }) => {
+      if (!isTerminalRead(request)) return denied;
+      const value = terminal?.read(request);
+      if (!value) return denied;
+      terminalReadAcknowledged(request.sessionId, request.chatId);
+      return { ok: true, value } as const;
+    }, "request"),
+    [sessionChannels.subscribeTerminal]: withBinding(
+      (frame, grant, { chat, id }) => {
+        if (!terminal || !isTerminalChat(chat) || !isSessionIdentifier(id)) return denied;
+        const watch: TerminalSubscription = { id, ...chat, pending: false };
+        function publish(closed: boolean) {
+          if (terminalSubscription !== watch || !authorize(grant, frame)) return;
+          if (closed) unsubscribeTerminal();
+          else if (watch.pending) return;
+          watch.pending = true;
+          frame.send(sessionChannels.terminalChange, {
+            version: sessionVersion,
+            pageToken: grant.pageToken,
+            id: watch.id,
+            closed,
+          });
+        }
+        const release = terminal.subscribe(chat, publish);
+        if (!release) return denied;
+        unsubscribeTerminal();
+        watch.release = release;
+        terminalSubscription = watch;
+        try {
+          publish(false);
+        } catch (error) {
+          unsubscribeTerminal();
+          throw error;
+        }
+        return accepted;
+      },
+      "chat",
+      "id",
+    ),
+    [sessionChannels.unsubscribeTerminal]: withBinding((_frame, _grant, { id }) => {
+      if (!isSessionIdentifier(id)) return denied;
+      if (terminalSubscription?.id === id) unsubscribeTerminal();
+      return accepted;
+    }, "id"),
     [sessionChannels.auditEntries]: serviceAction(archives, async (service) => ({
       ok: true,
       value: await service.entries(),
@@ -631,6 +710,7 @@ export function attachSession(
     readSession: overrides?.readSession ?? (() => session.snapshot()),
     onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
     actions: session,
+    terminal: session.terminal,
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.listModels && { listModels: overrides.listModels }),
     ...(overrides?.readContainerLog && { readContainerLog: overrides.readContainerLog }),

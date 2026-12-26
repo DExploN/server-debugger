@@ -1,6 +1,7 @@
 import type { Grants } from "../domain/access";
 import type { ModelView } from "../contracts/session";
 import type { ActionGuard } from "./approval";
+import { createTerminalJournal } from "./terminal";
 
 export type ChatId = string;
 
@@ -67,6 +68,7 @@ type Listener = () => void;
 type Release = () => Promise<void>;
 
 export interface Session {
+  readonly terminal: ReturnType<typeof createTerminalJournal<Scope>>;
   openChat(title: string, modelId?: string): ChatId;
   updateModels(models: readonly ModelView[]): void;
   setModel(id: ChatId, modelId: string): void;
@@ -389,6 +391,17 @@ export function createSession(
   }
 
   const requests = createContainerRequests(sessionId, currentGrants, changed);
+  const terminal = createTerminalJournal<Scope>(
+    sessionId,
+    (id) => chats.has(id),
+    (scope, serverId) => {
+      const grants = currentGrants(scope);
+      return (
+        grants?.serverIds.has(serverId) === true &&
+        (scopes.get(scope)?.state.targets?.has(serverId) ?? true)
+      );
+    },
+  );
 
   function newScope(
     chatId: ChatId,
@@ -528,6 +541,7 @@ export function createSession(
       if (failures.length) throw new AggregateError(failures, "Chat cleanup failed");
     });
     closingChats.set(id, closing);
+    terminal.closeChat(id);
     return { states, closing };
   }
 
@@ -538,6 +552,7 @@ export function createSession(
   }
 
   return {
+    terminal,
     updateModels(catalog) {
       models = new Map(catalog.map((model) => [model.id, { ...model }]));
     },
@@ -604,6 +619,7 @@ export function createSession(
 
       chat.selectionRevision = revision + 1;
       const revoked = replaceSelection(id, chat, serverIds);
+      terminal.retireInvalid(id);
       changed();
       for (const state of revoked) notifyRevoked(state);
     },
@@ -624,6 +640,7 @@ export function createSession(
         } else if (availabilityChanged) {
           revoked.push(replaceActionScope(id, chat), ...retireOperations(chat, new Set()));
         }
+        if (selected.size !== previous.size || availabilityChanged) terminal.retireInvalid(id);
       }
       changed();
       for (const state of revoked) notifyRevoked(state);

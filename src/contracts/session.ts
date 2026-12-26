@@ -1,11 +1,12 @@
 import { isPublishedPrompt } from "./approval";
 import type { ApprovalActions, WorkbenchPrompt } from "./approval";
-import { hasFields, isArrayOf } from "./shape";
-export { hasFields } from "./shape";
+import { hasFields, isArrayOf, isSessionIdentifier, isSessionRevision } from "./shape";
+export { hasFields, isSessionIdentifier, isSessionRevision } from "./shape";
 import { isAgentSessionView } from "./agent";
 import type { AgentActions, AgentSessionView } from "./agent";
 import { isCompareProposal, type CompareProposal, type FileActions } from "./files";
 import type { ArchiveActions } from "./audit";
+import type { TerminalActions } from "./terminal";
 
 export const sessionVersion = 1;
 
@@ -25,6 +26,11 @@ export const sessionChannels = {
   decideContainer: "session:decideContainer:v1",
   closeChat: "session:closeChat:v1",
   readContainerLog: "session:readContainerLog:v1",
+  terminalServers: "session:terminalServers:v1",
+  readTerminal: "session:readTerminal:v1",
+  subscribeTerminal: "session:subscribeTerminal:v1",
+  unsubscribeTerminal: "session:unsubscribeTerminal:v1",
+  terminalChange: "session:terminalChange:v1",
   auditEntries: "session:auditEntries:v1",
   loadArchive: "session:loadArchive:v1",
   exportLog: "session:exportLog:v1",
@@ -157,7 +163,8 @@ export interface SessionView {
   readonly targetImport?: TargetImportView;
 }
 
-export interface Ide extends AgentActions, ApprovalActions, FileActions, ArchiveActions {
+export interface Ide
+  extends AgentActions, ApprovalActions, FileActions, ArchiveActions, TerminalActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   listModels(requestId: string): Promise<readonly ModelView[]>;
@@ -168,14 +175,6 @@ export interface Ide extends AgentActions, ApprovalActions, FileActions, Archive
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
   readContainerLog(chatId: string, seq: number): Promise<ContainerLogView>;
-}
-
-export function isSessionIdentifier(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 256 && value.trim().length > 0;
-}
-
-export function isSessionRevision(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 export function isServerSelection(value: unknown): value is readonly string[] {

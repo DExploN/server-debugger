@@ -99,8 +99,10 @@ test("preserves access requests in one document and revokes them on reload", asy
       "listModels",
       "loadArchive",
       "onChange",
+      "onTerminalChange",
       "openChat",
       "readContainerLog",
+      "readTerminal",
       "replyFields",
       "replyPrompt",
       "requestCopy",
@@ -109,6 +111,7 @@ test("preserves access requests in one document and revokes them on reload", asy
       "setModel",
       "setServers",
       "snapshot",
+      "terminalServers",
     ],
     require: "undefined",
   });
