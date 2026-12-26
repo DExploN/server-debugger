@@ -143,11 +143,12 @@ function command(chat: DemoChat, target: string, text: string, edited = false): 
 
 addTurn(
   openingChat,
-  "На prod-web снова 502 при оформлении заказа. Посмотри, что происходит с /api/orders.",
-  "В журнале nginx виден тайм-аут при обращении к upstream. Предлагаю проверить конфигурацию nginx.",
+  "На prod-web снова 502 при оформлении заказа. Проверь nginx на обоих серверах.",
+  "В журнале nginx виден тайм-аут при обращении к upstream. На обоих серверах nginx прошёл проверку синтаксиса. Предлагаю сравнить тайм-ауты.",
 );
 ssh(openingChat, "prod-web", "docker compose -p shop logs --since=2m --tail=50 nginx");
-openingChat.prompts.push(command(openingChat, "prod-web", "nginx -t"));
+ssh(openingChat, "prod-web", "nginx -t");
+ssh(openingChat, "stage-web", "nginx -t");
 
 function findComparison(proposalId: string) {
   for (const chat of chats.values()) {

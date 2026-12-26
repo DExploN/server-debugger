@@ -104,6 +104,129 @@
         color: #194abb;
         background: #f2f6ff;
       }
+      body > #split, body > #ssh { display: none; }
+      .journal, .chat-action { display: none; }
+      #diagnostics:has(#ssh) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 1px clamp(250px, var(--log-width, 40%), max(250px, 100% - 345px));
+        grid-template-rows: auto minmax(0, 1fr) auto;
+      }
+      .thread-width { width: min(760px, 100% - 44px); margin-inline: auto; }
+      .thread-header { padding-inline: 12px; min-width: 0; }
+      #split {
+        grid-area: 1 / 2 / 4 / 3;
+        position: relative;
+        isolation: isolate;
+        z-index: 1;
+        cursor: col-resize;
+        touch-action: none;
+        background: #aab1bc;
+      }
+      #split::before { content: ""; position: absolute; inset: 0 -5px; }
+      #split::after {
+        content: "";
+        position: absolute;
+        top: 47%;
+        left: -3px;
+        width: 7px;
+        height: 52px;
+        border-radius: 6px;
+        background: #99a4b4;
+        box-shadow: 0 0 0 2px white;
+      }
+      #split:is(:hover,:focus)::after { background: var(--blue); }
+      #ssh {
+        grid-area: 1 / 3 / 4 / 4;
+        container-type: inline-size;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        background: #171b22;
+        color: #d6dce5;
+      }
+      #ssh header {
+        display: flex;
+        align-items: center;
+        flex: none;
+        height: 64px;
+        padding: 0 10px;
+        background: #20252e;
+        border-bottom: 1px solid #323844;
+      }
+      #ssh nav { display: flex; height: 100%; overflow: auto; scrollbar-width: thin; }
+      #ssh button { border-radius: 0; color: #abb5c4; }
+      #ssh button[aria-pressed="true"] { color: white; box-shadow: inset 0 -2px #83adff; }
+      #ssh a {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+        padding: 9px;
+        color: inherit;
+        font-size: 13px;
+        white-space: nowrap;
+        text-decoration: none;
+      }
+      #ssh :is(button,a):hover { background: #ffffff0c; color: white; }
+      #ssh pre {
+        overflow: auto;
+        margin: 0;
+        padding: 22px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font: 14px/1.6 var(--mono);
+      }
+      #ssh b { color: #80d6ac; font-weight: normal; }
+      #ssh em { color: #ffab99; font-style: normal; }
+      #ssh p { margin: auto; padding: 20px; color: #abb5c4; text-align: center; }
+      @container (width < 410px) { #ssh a span { display: none; } }
+      @media (max-width: 600px) {
+        #diagnostics:has(#ssh) { grid-template-columns: 100%; grid-template-rows: auto 1fr auto 35%; }
+        #split { display: none; }
+        #ssh { grid-area: 4 / 1; }
+      }
+      #diagnostics:has(#ssh[hidden]) { display: flex; }
+      #ssh { position: relative; }
+      #ssh nav { margin-right: auto; }
+      #ssh header > button, #ssh a { padding: 8px; margin: 0; }
+      #ssh nav button.busy::before { content: "◌"; color: #ffd387; }
+      .unread::after { content: ""; border-radius: 50%; background: #528dff; width: 7px; height: 7px; }
+      #ssh .stream { padding: 18px; overflow: auto; scrollbar-width: thin; overflow-anchor: none; }
+      #ssh pre { padding: 0; overflow: visible; }
+      #ssh section { margin-bottom: 21px; font: 14px/1.6 var(--mono); overflow-wrap: anywhere; }
+      #ssh .stamp { float: right; position: relative; padding-left: 8px; color: #a1adbf; font-size: 12px; }
+      #ssh time { cursor: help; }
+      #ssh time:is(:hover, :focus-visible) { color: white; text-decoration: underline dotted; }
+      #ssh details { color: #adc9ed; margin: 4px 0; padding-left: 10px; border-left: 2px solid #495467; }
+      #ssh summary { cursor: pointer; }
+      #ssh .stamp [role="tooltip"] {
+        display: none;
+        position: absolute;
+        right: 100%;
+        top: 50%;
+        transform: translateY(-50%);
+        white-space: nowrap;
+        padding: 4px 8px;
+        border: 1px solid #475266;
+        border-radius: 6px;
+        background: #252d39;
+        color: #80d6ac;
+        box-shadow: 0 2px 8px #0005;
+        user-select: none;
+      }
+      #ssh .stamp:is(:hover, :has(:focus-visible)):not(.dismissed) [role="tooltip"] { display: block; }
+      #ssh .stamp [role="tooltip"].running { color: #ffd387; }
+      #ssh .stamp [role="tooltip"].failed, #ssh .failed { color: #ffab99; }
+      #ssh form { display: flex; padding: 6px 12px; background: #20252e; align-items: center; }
+      #ssh input { background: #171b22; border: 1px solid #56647a; padding: 5px; min-width: 0; flex: 1; }
+      #ssh #latest { position: absolute; bottom: 12px; align-self: center; border-radius: 18px; background: #32466b; color: white; }
+      #ssh #latest:hover { background: #435e8f; }
+      #ssh form button { padding: 6px; border-radius: 5px; }
+      #ssh form button:disabled { opacity: 0.4; }
+      #ssh output { margin-inline: 7px; color: #c3cddd; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      ::highlight(current-match) { color: #171b22; background: #ff8945; text-decoration: underline; }
+      ::highlight(matches) { color: #171b22; background: #ffd387; }
+      @container (width < 510px) { #ssh a span { display: none; } #ssh nav button { padding-inline: 6px; } }
     </style>
     <script defer src="../.local/mockup/chat.js"></script>
   </head>
@@ -127,6 +250,33 @@
     <div id="chat-model-picker" popover role="group" aria-labelledby="chat-model-picker-label">
       <p class="model-caption" id="chat-model-picker-label">Модель со следующего хода</p>
     </div>
+    <div id="split" role="separator" aria-label="Ширина чата" aria-orientation="vertical" tabindex="0"></div>
+    <aside id="ssh" aria-label="Журнал SSH">
+      <header>
+        <nav aria-label="Серверы с командами SSH"></nav>
+        <button id="find" aria-label="Поиск по журналу" title="Поиск (Ctrl+F)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg></button>
+        <a title="Скачать лог" aria-label="Скачать лог" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+          </svg>
+          <span>Скачать лог</span>
+        </a>
+        <button id="collapse" aria-label="Свернуть терминал" title="Свернуть терминал">❯</button>
+      </header>
+      <form hidden role="search" aria-label="Поиск в терминале">
+        <input type="search" placeholder="Найти в журнале" aria-label="Найти в журнале"/>
+        <output aria-label="Совпадения"></output>
+        <button type="button" id="prev-match" aria-label="Предыдущее совпадение" title="Предыдущее (Shift+Enter)" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 15 6-6 6 6"/></svg>
+        </button>
+        <button type="button" id="next-match" aria-label="Следующее совпадение" title="Следующее (Enter)" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <button type="button" id="close-search" aria-label="Закрыть поиск" title="Закрыть (Esc)">×</button>
+      </form>
+      <p>Здесь появятся команды и ответы серверов</p>
+      <button id="latest" hidden>↓ К последнему выводу</button>
+    </aside>
     <script>
       document.addEventListener("DOMContentLoaded", () => {
         if (!window.ide) return;
@@ -137,6 +287,303 @@
         const options = dialog.querySelector(".model-options");
         const picker = document.getElementById("chat-model-picker");
         const activeChat = () => document.getElementById("messages")?.dataset.chatId;
+        const panel = document.getElementById("ssh");
+        const split = document.getElementById("split");
+        const tabs = panel.querySelector("nav");
+        const download = panel.querySelector("a");
+        const streams = new Map();
+        const selectedServer = new Map();
+        const latest = document.getElementById("latest");
+        const search = panel.querySelector("form");
+        const query = search.querySelector("input");
+        const reopen = document.createElement("button");
+        reopen.textContent = "Терминал";
+        let current;
+
+        function setWidth(percent) {
+          document.documentElement.style.setProperty("--log-width", percent + "%");
+          split.setAttribute("aria-valuenow", Math.round(100 - percent));
+          localStorage.setItem("terminalWidth", percent);
+        }
+        setWidth(Number(localStorage.getItem("terminalWidth")) || 40);
+        split.ondblclick = () => setWidth(40);
+        function resize(x) {
+          const area = split.parentElement.getBoundingClientRect();
+          const width = Math.max(250, Math.min(area.width - 345, area.right - x));
+          setWidth(100 * width / area.width);
+        }
+        split.onpointerdown = (event) => {
+          event.preventDefault();
+          split.setPointerCapture(event.pointerId);
+        };
+        split.onpointermove = (event) => {
+          if (split.hasPointerCapture(event.pointerId)) resize(event.clientX);
+        };
+        split.onkeydown = (event) => {
+          if (event.key === "ArrowLeft") resize(split.offsetLeft - 24);
+          if (event.key === "ArrowRight") resize(split.offsetLeft + 24);
+        };
+
+        function collapse(hidden) {
+          panel.hidden = split.hidden = hidden;
+          reopen.hidden = !hidden;
+          if (!hidden && current) select(current);
+        }
+        reopen.onclick = () => collapse(false);
+        document.getElementById("collapse").onclick = () => collapse(true);
+
+        const count = search.querySelector("output");
+        const prev = document.getElementById("prev-match");
+        const next = document.getElementById("next-match");
+        const closeSearch = document.getElementById("close-search");
+        let hits = [];
+        let index = 0;
+
+        function showHit(position, reveal = true) {
+          CSS.highlights.delete("current-match");
+          prev.disabled = next.disabled = !hits.length;
+          if (!hits.length) {
+            count.textContent = query.value ? "0 из 0" : "";
+            return;
+          }
+          index = (position + hits.length) % hits.length;
+          count.textContent = (index + 1) + " из " + hits.length;
+          const { range, element } = hits[index];
+          const active = new Highlight(range);
+          active.priority = 1;
+          CSS.highlights.set("current-match", active);
+          if (!reveal) return;
+          const details = element.closest("details");
+          if (details) details.open = true;
+          const rect = range.getBoundingClientRect();
+          const view = current.view;
+          view.scrollTop += rect.top - view.getBoundingClientRect().top - (view.clientHeight - rect.height) / 2;
+        }
+
+        function find(keep = false) {
+          const old = keep && hits[index];
+          hits = [];
+          CSS.highlights.delete("matches");
+          if (current && !search.hidden && query.value) {
+            const term = new RegExp(RegExp.escape(query.value), "giu");
+            const matches = new Highlight();
+            for (const element of current.view.querySelectorAll("time, .command, summary, pre")) {
+              if (element.closest("[hidden]")) continue;
+              const prefix = element.querySelector("b")?.firstChild;
+              const boundary = prefix?.length ?? 0;
+              const text = element.lastChild;
+              for (const match of element.textContent.matchAll(term)) {
+                const range = new Range();
+                const start = match.index;
+                const end = start + match[0].length;
+                if (start < boundary) range.setStart(prefix, start);
+                else range.setStart(text, start - boundary);
+                if (end <= boundary) range.setEnd(prefix, end);
+                else range.setEnd(text, end - boundary);
+                hits.push({ range, element, offset: match.index });
+                matches.add(range);
+              }
+            }
+            CSS.highlights.set("matches", matches);
+          }
+          const saved = old ? hits.findIndex(hit => hit.element === old.element && hit.offset === old.offset) : -1;
+          showHit(Math.max(0, saved), !keep);
+        }
+        prev.onclick = () => showHit(index - 1);
+        next.onclick = () => showHit(index + 1);
+        query.onkeydown = (event) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          showHit(index + (event.shiftKey ? -1 : 1));
+        };
+        document.getElementById("find").onclick = () => {
+          search.hidden = false;
+          query.focus();
+          query.select();
+          find();
+        };
+        query.oninput = () => find();
+        search.onsubmit = (event) => event.preventDefault();
+        closeSearch.onclick = () => {
+          search.hidden = true;
+          find();
+          current?.view.focus();
+        };
+        panel.onkeydown = (event) => {
+          if (event.ctrlKey && event.code === "KeyF") {
+            event.preventDefault();
+            document.getElementById("find").click();
+          }
+        };
+        document.addEventListener("keydown", (event) => {
+          if (event.key !== "Escape") return;
+          if (search.contains(event.target)) {
+            event.preventDefault();
+            closeSearch.click();
+            return;
+          }
+          const stamps = panel.querySelectorAll(".stamp:not(.dismissed):is(:hover, :has(:focus-visible))");
+          if (stamps.length) stamps.forEach(stamp => stamp.classList.add("dismissed"));
+          else if (!search.hidden && panel.contains(event.target)) closeSearch.click();
+        });
+
+        function select(stream) {
+          const same = current === stream;
+          current = stream;
+          selectedServer.set(stream.chat, stream.server);
+          for (const tab of tabs.children) tab.setAttribute("aria-pressed", tab === stream.tab);
+          if (!panel.hidden) stream.tab.classList.remove("unread");
+          reopen.classList.toggle("unread", !!tabs.querySelector(".unread,.busy"));
+          panel.querySelector(".stream")?.remove();
+          panel.append(stream.view);
+          stream.view.scrollTop = stream.follow ? stream.view.scrollHeight : stream.top;
+          latest.hidden = stream.follow || !stream.pending;
+          find(same);
+        }
+
+        function createStream(chat, server) {
+          const tab = document.createElement("button");
+          tab.textContent = server;
+          const view = document.createElement("div");
+          view.className = "stream";
+          view.tabIndex = 0;
+          const stream = { chat, server, tab, view, follow: true, top: 0, blocks: [] };
+          tab.onclick = () => select(stream);
+          view.onscroll = () => {
+            if (!view.clientHeight) return;
+            stream.top = view.scrollTop;
+            stream.follow = view.scrollHeight - view.scrollTop - view.clientHeight < 3;
+            if (stream.follow) stream.pending = false;
+            latest.hidden = stream.follow || !stream.pending;
+          };
+          return stream;
+        }
+        latest.onclick = () => current.view.scrollTop = current.view.scrollHeight;
+
+        let tooltipId = 0;
+        function addBlock(stream, command, date, stdin) {
+          const block = document.createElement("section");
+          block.innerHTML = '<div class="stamp"><time tabindex="0"></time><div role="tooltip"></div></div><span class="command"><b></b></span><details><summary>stdin</summary><pre></pre></details><pre class="out"></pre><pre class="failed" aria-label="stderr"></pre>';
+          const time = date.toTimeString().slice(0, 8);
+          const prompt = command.startsWith("sftp>") ? "" : "operator@" + stream.server + ":~$ ";
+          const stamp = block.querySelector(".stamp");
+          const clock = stamp.querySelector("time");
+          const tip = stamp.querySelector('[role="tooltip"]');
+          tip.id = "status-" + ++tooltipId;
+          clock.textContent = time;
+          clock.setAttribute("aria-describedby", tip.id);
+          stamp.onmouseenter = clock.onfocus = () => stamp.classList.remove("dismissed");
+          block.querySelector("b").textContent = prompt;
+          block.querySelector(".command").append(command);
+          block.querySelector("details").hidden = stdin === undefined;
+          block.querySelector("details pre").textContent = stdin ?? "";
+          stream.view.append(block);
+          const record = { header: "[" + time + "] " + prompt + command, stdin };
+          stream.blocks.push(record);
+          return (out, err, status, state = "") => {
+            Object.assign(record, { out, err, status, state });
+            block.querySelector(".out").textContent = out;
+            block.querySelector("pre.failed").textContent = err;
+            tip.className = state;
+            tip.textContent = (state === "running" ? "⟳ " : state === "failed" ? "✗ " : "✓ ") + status;
+            stream.tab.classList.toggle("busy", stream.blocks.some(item => item.state === "running"));
+            if (stream === current && !search.hidden && query.value) find(true);
+            if (stream !== current || panel.hidden) {
+              stream.tab.classList.add("unread");
+              if (stream.chat === activeChat()) reopen.classList.add("unread");
+            } else if (stream.follow) stream.view.scrollTop = stream.view.scrollHeight;
+            else {
+              stream.pending = true;
+              latest.hidden = false;
+            }
+          };
+        }
+
+        // Синтетические обращения стартового чата. Повтор демонстрации — перезагрузка страницы.
+        function demo(stream, date) {
+          if (stream.server === "stage-web") {
+            const transfer = addBlock(stream, "sftp> get /etc/nginx/nginx.conf", date);
+            let step = 0;
+            const tick = () => {
+              const done = ++step === 25;
+              transfer(step * 4 + " / 100 КиБ (" + step * 4 + "%)", "", done ? "Получено · 24 с" : (step - 1) + " с", done ? "" : "running");
+              if (!done) setTimeout(tick, 1000);
+            };
+            tick();
+            return;
+          }
+          addBlock(stream, "bash -s", date, "hostname\nuptime")("prod-web\nup 14 days, 3:12", "", "exit 0 · 124 мс");
+          const ping = addBlock(stream, "ping -c 20 localhost", date);
+          const lines = [];
+          const tick = () => {
+            const n = lines.length + 1;
+            lines.push("64 bytes from localhost: icmp_seq=" + n + " ttl=64 time=0.03 ms");
+            ping(lines.join("\n"), "", n === 20 ? "exit 0 · 19 с" : (n - 1) + " с", n === 20 ? "" : "running");
+            if (n < 20) setTimeout(tick, 1000);
+          };
+          tick();
+          addBlock(stream, "cat /etc/nginx/missing.conf", date)("", "cat: /etc/nginx/missing.conf: No such file or directory", "exit 1 · 86 мс", "failed");
+        }
+
+        let lastSeq = 0;
+        async function showLogs() {
+          const chat = activeChat();
+          const entries = await window.ide.auditEntries();
+          for (const row of entries) {
+            if (row.seq <= lastSeq) continue;
+            const log = row.type === "SSH" ? await window.ide.readContainerLog(row.chatId, row.seq) : null;
+            if (row.seq <= lastSeq) continue;
+            lastSeq = row.seq;
+            if (!streams.has(row.chatId)) streams.set(row.chatId, new Map());
+            const group = streams.get(row.chatId);
+            if (!group.has(row.target)) group.set(row.target, createStream(row.chatId, row.target));
+            const stream = group.get(row.target);
+            const date = new Date(row.at);
+            if (log) {
+              addBlock(stream, log.command, date)(log.stdout, log.stderr, "exit " + row.code + " · 95 мс", row.code ? "failed" : "");
+            } else {
+              addBlock(stream, "sftp> " + row.action + " " + row.paths.join(" → "), date)("100%", "", "Готово · 142 мс");
+            }
+            if (row.seq === 3) for (const item of group.values()) demo(item, date);
+          }
+          if (chat !== activeChat()) return;
+          const group = streams.get(chat);
+          tabs.replaceChildren();
+          panel.querySelector("p").hidden = !!group;
+          download.hidden = !group;
+          if (!group) {
+            current = undefined;
+            panel.querySelector(".stream")?.remove();
+            latest.hidden = search.hidden = true;
+            find();
+            return;
+          }
+          for (const item of group.values()) tabs.append(item.tab);
+          select(group.get(selectedServer.get(chat)) ?? group.values().next().value);
+        }
+
+        download.href = "#";
+        download.onclick = (event) => {
+          event.preventDefault();
+          const date = new Date();
+          const stamp = new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace("T", " ");
+          const lines = ["Server: " + current.server, "Chat: " + document.getElementById("title").textContent, "Exported: " + stamp];
+          for (const item of current.blocks) {
+            lines.push("", item.header);
+            if (item.stdin !== undefined) lines.push("[stdin]", item.stdin, "[/stdin]");
+            if (item.out) lines.push(item.out);
+            if (item.err) lines.push(item.err);
+            lines.push("[" + (item.state === "running" ? "running | " : "") + item.status.replace(" · ", " | ") + "]");
+          }
+          if (!confirm("Команды, stdin и ответы могут содержать пароли и токены. Сохранить журнал без маскирования?")) return;
+          const link = document.createElement("a");
+          link.download = current.server + "_" + stamp.replace(" ", "_").replaceAll(":", "-") + ".txt";
+          link.href = "data:text/plain;charset=utf-8," + encodeURIComponent(lines.join("\n") + "\n");
+          link.click();
+        };
+
+        let displayedChat;
+        window.ide.onChange(showLogs);
         let newChatButton;
         let creationModel;
         let pickerChat;
@@ -207,6 +654,21 @@
 
         function syncComposer() {
           const chatId = activeChat();
+          const area = document.getElementById("diagnostics");
+          if (area && panel.parentElement !== area) {
+            area.append(split, panel);
+            area.querySelector(".thread-header").append(reopen);
+            reopen.hidden = true;
+          }
+          if (displayedChat !== chatId) {
+            displayedChat = chatId;
+            panel.hidden = split.hidden = false;
+            reopen.hidden = true;
+            reopen.classList.remove("unread");
+            query.value = "";
+            search.hidden = true;
+            showLogs();
+          }
           if (picker.matches(":popover-open") && pickerChat !== chatId) picker.hidePopover();
           const send = document.querySelector(".compose-actions .send");
           if (!chatId || !send) {
