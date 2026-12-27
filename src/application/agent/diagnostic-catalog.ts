@@ -6,7 +6,8 @@ import { compareId, sshExecId } from "../plugins/catalog";
 import { createResults } from "../results";
 import type { Session } from "../session";
 import { pipelineId, pipelineRevision } from "../../domain/pipeline";
-import type { DiagnosticCatalog } from "./tools";
+import { createCommandTurn } from "./command-turn";
+import type { Binding, DiagnosticCatalog } from "./tools";
 
 function stageInput(toolId: string, argumentsSchema: Record<string, object>) {
   return {
@@ -60,7 +61,9 @@ export function createDiagnosticCatalog({
   invokeTool: SdkPorts["invokeTool"];
   run?: SdkPorts["run"];
   forms?: SdkPorts["forms"];
-}): DiagnosticCatalog {
+}): DiagnosticCatalog & {
+  prepareCommandTurn(binding: Binding): ReturnType<typeof createCommandTurn>;
+} {
   const { search, describe } = catalog;
   const results = createResults(session);
   const capabilities = [
@@ -70,6 +73,7 @@ export function createDiagnosticCatalog({
   ] as const satisfies readonly SdkCapability[];
   const access = { revision: {}, capabilities };
   return {
+    prepareCommandTurn: (binding) => createCommandTurn(session, catalog, binding),
     actionScope(context, input) {
       const scope = session.actionScope(context);
       if (!scope) return;

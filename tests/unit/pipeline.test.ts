@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { commandCalls, parseCommandInput } from "../../src/application/command-input";
 import { createToolInvoker } from "../../src/application/plugins/invoke";
 import { parseManifest } from "../../src/contracts/plugin";
 import { createCatalog } from "../../src/application/plugins/catalog";
@@ -152,4 +153,77 @@ test("private filtering uses a scoped reference and inherits the source expiry",
     kind: "denied",
     code: "DENIED",
   });
+});
+
+test("command input parses the same utility inside substitutions and pipelines", () => {
+  const ls = { toolId: "ls", revision: "7", args: ["-lat", "/var/log"] };
+  const hostname = { toolId: "hostname", revision: "8", args: [] };
+  const cat = { toolId: "cat", revision: "9", args: ["/var/run/app.pid"] };
+  const head = { toolId: "head", revision: "4", args: ["-n", "1"] };
+  const pipeline = { toolId: "_pipeline", revision: "1", args: [cat, head] };
+  const grep = {
+    toolId: "grep",
+    revision: "3",
+    args: [
+      "-o",
+      "user_id=[0-9]\\+",
+      { _concat: ["/var/log/", { _substitution: hostname }, { _raw: "/*.log" }] },
+    ],
+  };
+  const ps = { toolId: "ps", revision: "2", args: ["-p", { _substitution: pipeline }] };
+  for (const [root, expected] of [
+    [ls, ["ls"]],
+    [grep, ["grep", "hostname"]],
+    [ps, ["ps", "_pipeline", "cat", "head"]],
+  ] as const) {
+    const parsed = parseCommandInput({ ...root, args: { target: "production", args: root.args } });
+    if (!parsed) throw new Error("Expected valid command input");
+    expect([...commandCalls(parsed.command)].map(({ toolId }) => toolId)).toEqual(expected);
+  }
+  expect(
+    parseCommandInput({ ...grep, args: { target: "production", args: grep.args } })?.command,
+  ).toEqual({
+    ...grep,
+    kind: "utility",
+    args: [
+      "-o",
+      "user_id=[0-9]\\+",
+      {
+        _concat: [
+          "/var/log/",
+          { _substitution: { ...hostname, kind: "utility" } },
+          { _raw: "/*.log" },
+        ],
+      },
+    ],
+  });
+});
+
+test("command input rejects invalid nesting and bounded input before catalog lookup", () => {
+  const leaf = { toolId: "cat", revision: "1", args: ["/fixture"] };
+  const nested = (args: readonly unknown[] = []) => ({ _substitution: { ...leaf, args } });
+  let deep = nested();
+  for (let i = 1; i < 8; i++) deep = nested([deep]);
+
+  for (const args of [
+    [{ _substitution: { ...leaf, target: "different" } }],
+    [{ _substitution: { toolId: "cat", args: [] } }],
+    [{ _raw: nested() }],
+    [{ _concat: [{ _concat: ["a"] }] }],
+    [{ _raw: "*", _substitution: leaf }],
+    [["a"]],
+    [deep],
+    Array.from({ length: 32 }, () => nested()),
+    Array.from({ length: 65 }, () => "a"),
+    Array.from({ length: 5 }, () => ({ _concat: Array.from({ length: 64 }, () => "a") })),
+    ["я".repeat(2049)],
+    Array.from({ length: 9 }, () => "x".repeat(4096)),
+    Array.from({ length: 5 }, () => '"'.repeat(4096)),
+  ]) {
+    expect(parseCommandInput({ ...leaf, args: { target: "production", args } })).toBeUndefined();
+  }
+  const pipeline = { toolId: "_pipeline", revision: "1", args: [leaf, leaf] };
+  expect(
+    parseCommandInput({ ...pipeline, args: { target: "production", args: [pipeline, leaf] } }),
+  ).toBeUndefined();
 });

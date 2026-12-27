@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
 import hostnameManifest from "../../plugins/hostname/plugin.json";
+import headManifest from "../../plugins/head/plugin.json";
 import listManifest from "../../plugins/ls/plugin.json";
 import printenvManifest from "../../plugins/printenv/plugin.json";
 import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
@@ -560,3 +561,100 @@ async function checkFilePlan(
     await session.close();
   }
 }
+
+test("internal command preparation binds target, revisions and the host repeat key", async ({
+  onTestFinished,
+}) => {
+  const session = createSession(targets, "command-fixture");
+  onTestFinished(() => session.close());
+  const chatId = session.openChat("Commands");
+  session.setServers(chatId, [prod.id]);
+  const scope = session.contextScope(chatId);
+  const catalog = createCatalog(parseManifest);
+  catalog.register(listManifest);
+  catalog.register(headManifest);
+  const invokeTool = vi.fn();
+  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool });
+  const prepare = diagnostic.prepareCommandTurn({
+    profileId: "profile",
+    scope,
+    threadId: "thread",
+    turnId: "turn",
+  });
+  const guard = { current: () => true, subscribe: () => () => {} };
+  const lsRevision = catalog.describe(scope, "ls")!.revision;
+  const headRevision = catalog.describe(scope, "head")!.revision;
+  const request = {
+    toolId: "_pipeline",
+    revision: "1",
+    args: {
+      target: prod.alias,
+      args: [
+        { toolId: "ls", revision: lsRevision, args: ["-lat", "/var/log"] },
+        { toolId: "head", revision: headRevision, args: ["-n", "20"] },
+      ],
+    },
+  };
+  const prepared = prepare("call", request, guard);
+  expect(prepared).toMatchObject({
+    status: "prepared",
+    key: {
+      profileId: "profile",
+      sessionId: "command-fixture",
+      chatId,
+      dialogId: "thread",
+      turnId: "turn",
+      callId: "call",
+      actionId: "command",
+    },
+    input: {
+      targetId: prod.id,
+      target: prod.alias,
+      command: { kind: "pipeline", toolId: "_pipeline", revision: "1", args: request.args.args },
+    },
+  });
+  if (prepared.status !== "prepared") throw new Error("Expected prepared command");
+  expect(session.authorizedTargets(prepared.scope)).toEqual(new Set([prod.id]));
+  expect(prepare("call", structuredClone(request), guard)).toMatchObject({ status: "prepared" });
+  expect(prepare("new", { ...request, key: "model-key" }, guard)).toEqual({
+    status: "denied",
+    code: "INVALID",
+  });
+  expect(
+    prepare("new", { ...request, args: { ...request.args, target: stage.alias } }, guard),
+  ).toEqual({ status: "denied", code: "DENIED" });
+  expect(
+    prepare(
+      "call",
+      { ...request, args: { ...request.args, args: request.args.args.toReversed() } },
+      guard,
+    ),
+  ).toEqual({ status: "denied", code: "ID_REUSED" });
+  const replacementTarget = { ...request, args: { ...request.args, target: stage.alias } };
+  expect(prepare("call", replacementTarget, guard)).toEqual({
+    status: "denied",
+    code: "ID_REUSED",
+  });
+  const changed = vi.fn();
+  onTestFinished(prepared.guard.subscribe(changed));
+  expect(prepared.guard.current()).toBe(true);
+  expect(changed).not.toHaveBeenCalled();
+  expect(
+    await catalog.refresh(
+      "head",
+      async () => ({ raw: { ...headManifest, description: "Updated head fixture" } }),
+      async () => true,
+    ),
+  ).toBe("published");
+  expect(changed).toHaveBeenCalled();
+  expect(prepared.guard.current()).toBe(false);
+  expect(prepare("call", request, guard)).toEqual({ status: "denied", code: "STALE" });
+  expect(diagnostic.describe(scope, "_pipeline")).toBeUndefined();
+  expect(diagnostic.describe(scope, "pipeline")?.revision).toBe("2");
+  expect(invokeTool).not.toHaveBeenCalled();
+});
+
+test("the manifest leaves the underscore namespace to the command core", () => {
+  const catalog = createCatalog(parseManifest);
+  expect(catalog.register({ ...listManifest, id: "_pipeline" })).toMatchObject({ code: "INVALID" });
+});

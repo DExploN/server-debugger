@@ -26,6 +26,20 @@ export interface Binding {
   readonly turnId: string;
 }
 
+export function diagnosticCallKey(
+  { scope, profileId, threadId, turnId }: Binding,
+  callId: string,
+): ToolCall["key"] {
+  return {
+    profileId,
+    sessionId: scope.sessionId,
+    chatId: scope.chatId,
+    dialogId: threadId,
+    turnId,
+    callId,
+  };
+}
+
 export type DiagnosticInput =
   | { tool: "search_tools"; query: string }
   | { tool: "describe_tool"; toolId: string }
@@ -45,7 +59,7 @@ export async function handleToolCall(
   guard: ActionGuard,
 ) {
   if (!guard.current()) return toolResponse(false, { code: "DENIED" });
-  const { scope, profileId, threadId, turnId } = binding;
+  const { scope } = binding;
   switch (input.tool) {
     case "search_tools":
       return toolResponse(true, catalog.search(scope, input.query).slice(0, 20));
@@ -64,14 +78,7 @@ export async function handleToolCall(
       const reply = await catalog.invokeTool(
         scope,
         {
-          key: {
-            profileId,
-            sessionId: scope.sessionId,
-            chatId: scope.chatId,
-            dialogId: threadId,
-            turnId,
-            callId,
-          },
+          key: diagnosticCallKey(binding, callId),
           toolId: input.toolId,
           revision: input.revision,
           args: input.args,
