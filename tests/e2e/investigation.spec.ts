@@ -44,7 +44,9 @@ test("private log lookup follows the original operation and living chat", async 
       privateContainerLog("stage", attempt),
     );
     await expect(terminal.locator("img")).toHaveCount(0);
-    expect((await report()).toolReplies[`plugin-read-${attempt}`]).toEqual({ status: "ok" });
+    await expect
+      .poll(async () => (await report()).toolReplies[`plugin-read-${attempt}`])
+      .toEqual({ status: "ok" });
   }
 
   await desktop.evaluate(
