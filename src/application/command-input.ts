@@ -134,12 +134,14 @@ export function* commandCalls(
     return;
   }
   for (const word of call.args) {
-    if (typeof word === "string") continue;
-    const parts = "_concat" in word ? word._concat : [word];
-    for (const part of parts) {
+    for (const part of commandParts(word)) {
       if (typeof part !== "string" && "_substitution" in part) {
         yield* commandCalls(part._substitution);
       }
     }
   }
+}
+
+export function commandParts(word: CommandArgument): readonly CommandPart[] {
+  return typeof word !== "string" && "_concat" in word ? word._concat : [word];
 }

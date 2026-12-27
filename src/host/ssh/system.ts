@@ -6,6 +6,7 @@ import { hasSelectedTarget } from "../../application/targets";
 import type { observeSshAliases } from "./import";
 
 export interface PinnedTarget extends Target {
+  readonly scope?: Scope;
   readonly terminal?: BeginTerminal;
   readonly proxyCommand?: string;
   readonly identityFiles?: readonly string[];
@@ -218,6 +219,7 @@ export function systemTargetResolver(
       env,
       fingerprint,
       nodeFingerprint,
+      scope,
       terminal,
       current: () => !released && current(),
       async refresh() {

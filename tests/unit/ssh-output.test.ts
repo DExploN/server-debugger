@@ -1,6 +1,6 @@
 import { ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -14,6 +14,7 @@ import hostname from "../../plugins/hostname/plugin.json";
 import ls from "../../plugins/ls/plugin.json";
 import printenv from "../../plugins/printenv/plugin.json";
 import ps from "../../plugins/ps/plugin.json";
+import sort from "../../plugins/sort/plugin.json";
 import tailUtility from "../../plugins/tail/plugin.json";
 import { createCommandTurn, type PreparedCommand } from "../../src/application/agent/command-turn";
 import { createCatalog } from "../../src/application/plugins/catalog";
@@ -144,21 +145,48 @@ const maskCommand = [
   'exec /usr/bin/ls "${args[@]}"' + "'",
 ].join("\n");
 
-function commandFixture(manifest: unknown) {
+function commandFixture(manifest: unknown, ...children: unknown[]) {
   const session = createSession([target], "ssh-output");
   const chat = session.openChat("Checked commands");
   session.setServers(chat, [target.id]);
   const scope = session.contextScope(chat);
   const catalog = createCatalog(parseManifest);
   const tool = catalog.registerStock(manifest, "fixture");
-  const prepare = createCommandTurn(session, catalog, {
-    profileId: "fixture",
-    scope,
-    threadId: "thread",
-    turnId: "turn",
+  const revisions = new Map(
+    [tool, ...children.map((child) => catalog.registerStock(child, "fixture"))].map(
+      ({ id, revision }) => [id, revision],
+    ),
+  );
+  const prepare = createCommandTurn(
+    session,
+    catalog,
+    { profileId: "fixture", scope, threadId: "thread", turnId: "turn" },
+    {
+      classify: (_scope, source) =>
+        source.kind === "pipeline" &&
+        source.args[0]?.toolId === "cat" &&
+        source.args[0].args[0] === "/var/run/app.pid"
+          ? "public"
+          : source.toolId === "hostname"
+            ? "public"
+            : "private",
+      subscribe: () => () => {},
+    },
+  );
+  const call = (toolId: string, args: readonly unknown[]) => ({
+    toolId,
+    revision: toolId === "_pipeline" ? "1" : revisions.get(toolId),
+    args,
   });
   return {
     session,
+    call,
+    prepareCall: ({ toolId, revision, args }: ReturnType<typeof call>, callId = "call") =>
+      prepare(
+        callId,
+        { toolId, revision, args: { target: target.alias, args } },
+        { current: () => true, subscribe: () => () => {} },
+      ),
     prepare: (args: readonly unknown[]) =>
       prepare(
         "call",
@@ -307,6 +335,91 @@ function assertPrepared(
 ): asserts result is PreparedCommand {
   if (result.status !== "prepared") throw new Error(JSON.stringify(result));
 }
+
+test("maps checked compositions to exact SSH commands", async () => {
+  const expected = (await readFile(new URL("../fixtures/checked-ssh.txt", import.meta.url), "utf8"))
+    .trimEnd()
+    .split("\n===\n");
+  const { session, call, prepareCall } = commandFixture(ls, cat, head, sort, hostname, grep, ps);
+  onTestFinished(() => session.close());
+  const listing = call("ls", ["-lat", "/var/log"]);
+  const host = { _substitution: call("hostname", []) };
+  const requests = [
+    listing,
+    call("_pipeline", [listing, call("head", ["-n", "20"])]),
+    call("_pipeline", [call("cat", ["/var/log/app.log"]), call("sort", ["-u"])]),
+    call("grep", ["-F", host, "/var/log/app.log"]),
+    call("grep", ["-o", "user_id=[0-9]\\+", { _concat: ["/var/log/", host, { _raw: "/*.log" }] }]),
+    call("ps", [
+      "-p",
+      {
+        _substitution: call("_pipeline", [
+          call("cat", ["/var/run/app.pid"]),
+          call("head", ["-n", "1"]),
+        ]),
+      },
+    ]),
+  ];
+  expect(expected).toHaveLength(requests.length);
+  const frames = [
+    "",
+    "pipeline call1 start\npipeline call1 end 0 ls=0 head=0\n",
+    "pipeline call1 start\npipeline call1 end 0 cat=0 sort=0\n",
+    "",
+    "",
+    "pipeline call2 start\npipeline call2 end 0 cat=0 head=0\n",
+  ];
+  for (const [index, request] of requests.entries()) {
+    const prepared = prepareCall(request, String(index));
+    assertPrepared(prepared);
+    const { child, spawn } = transport();
+    spawn.mockImplementation(() => {
+      queueMicrotask(() => {
+        if (index > 0) child.stderr.end(`${frames[index]}checked exit=0\n`);
+        child.emit("close", 0, null);
+      });
+      return child;
+    });
+    expect(await startReadCommand(target, prepared, { spawn })).toMatchObject({ status: "ok" });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[1].at(-1)).toBe(expected[index]);
+  }
+  for (const [index, stderr] of [
+    "checked exit=0\n",
+    "pipeline call1 start\npipeline call1 end 0 ls=0\nchecked exit=0\n",
+    "pipeline call1 start\npipeline call1 end 0 head=0 ls=0\nchecked exit=0\n",
+  ].entries()) {
+    const prepared = prepareCall(requests[1]!, `invalid-frame-${index}`);
+    assertPrepared(prepared);
+    const { child, spawn } = transport();
+    spawn.mockImplementation(() => {
+      queueMicrotask(() => {
+        child.stderr.end(stderr);
+        child.emit("close", 0, null);
+      });
+      return child;
+    });
+    expect(await startReadCommand(target, prepared, { spawn })).toMatchObject({
+      status: "partial",
+    });
+  }
+
+  const forbidden = prepareCall(
+    call("grep", ["-F", { _substitution: call("hostname", ["-z"]) }, "/var/log/app.log"]),
+  );
+  const { child, spawn } = transport();
+  spawn.mockImplementation(() => {
+    queueMicrotask(() => child.emit("close", 0, null));
+    return child;
+  });
+  if (forbidden.status === "prepared") await startReadCommand(target, forbidden, { spawn });
+  expect(forbidden).toMatchObject({
+    status: "denied",
+    code: "INVALID",
+    reason: expect.stringContaining("hostname"),
+  });
+  expect(spawn).not.toHaveBeenCalled();
+});
 
 test.each(["/file with space*", "/bad[9-0]", "/file[", "/first\nsecond"])(
   "rejects invalid raw mask %j during command preparation",

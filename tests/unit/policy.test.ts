@@ -1,9 +1,15 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import cat from "../../plugins/cat/plugin.json";
+import head from "../../plugins/head/plugin.json";
+import ps from "../../plugins/ps/plugin.json";
+import { createCommandTurn } from "../../src/application/agent/command-turn";
+import { createCatalog } from "../../src/application/plugins/catalog";
 import { createSession } from "../../src/application/session";
 import { templateKey } from "../../src/application/templates";
+import { parseManifest } from "../../src/contracts/plugin";
 import type { Action, Plan, Template } from "../../src/domain/action";
 import { checkReadCommand, evaluate, type Facts } from "../../src/domain/policy";
 import { openTemplateGrants } from "../../src/host/storage/template-grants";
@@ -32,6 +38,68 @@ const reads = [
   ["du", "-h -s -x -d -B --apparent-size", ["-xhd", "5", "--apparent-size", "/var"], false],
   ["printenv", "", ["APP_MODE"], false],
 ] as const;
+
+test("revokes the whole checked call with its source grant", ({ onTestFinished }) => {
+  const session = createSession(targets, "composition-policy");
+  onTestFinished(() => session.close());
+  const chat = session.openChat("Processes");
+  session.setServers(chat, [prod.id]);
+  const scope = session.contextScope(chat);
+  const catalog = createCatalog(parseManifest);
+  const [reader, filter, consumer] = [cat, head, ps].map((manifest) =>
+    catalog.registerStock(manifest, "fixture"),
+  );
+  const call = (tool: typeof reader, args: string[]) => ({
+    toolId: tool!.id,
+    revision: tool!.revision,
+    args,
+  });
+  let classification: "public" | "secret" = "public";
+  const sourceGrant = new AbortController();
+  const prepare = createCommandTurn(
+    session,
+    catalog,
+    { profileId: "policy", scope, threadId: "thread", turnId: "turn" },
+    {
+      classify: () => classification,
+      subscribe(notify) {
+        sourceGrant.signal.addEventListener("abort", notify);
+        return () => sourceGrant.signal.removeEventListener("abort", notify);
+      },
+    },
+  );
+  const prepared = prepare(
+    "call",
+    {
+      toolId: consumer!.id,
+      revision: consumer!.revision,
+      args: {
+        target: prod.alias,
+        args: [
+          "-p",
+          {
+            _substitution: {
+              toolId: "_pipeline",
+              revision: "1",
+              args: [call(reader, ["/var/run/app.pid"]), call(filter, ["-n", "1"])],
+            },
+          },
+        ],
+      },
+    },
+    { current: () => true, subscribe: () => () => {} },
+  );
+  if (prepared.status !== "prepared") throw new Error(JSON.stringify(prepared));
+  const cancel = vi.fn();
+  onTestFinished(prepared.guard.subscribe(cancel));
+  expect(prepared.guard.current()).toBe(true);
+  classification = "secret";
+  sourceGrant.abort();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(prepared.guard.current()).toBe(false);
+  expect(prepared.claim()).toBe(false);
+  expect(session.authorizedTargets(prepared.scope)).toEqual(new Set([prod.id]));
+});
 
 test.each(reads)("checked read policy preserves exact %s arguments", (id, options, args, stdin) => {
   const executable = `/usr/bin/${id}`;

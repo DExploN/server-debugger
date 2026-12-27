@@ -501,6 +501,7 @@ function createProfileResolver({
         env,
         fingerprint: fingerprint.digest("hex"),
         nodeFingerprint: node.digest("hex"),
+        scope,
         terminal,
         current: () => !released && current(),
         release,

@@ -49,6 +49,7 @@ export const integrationCases = {
       "private-grep-tail",
       "grep-file",
       "sort-lines",
+      "checked",
     ],
   ),
   "plugin-stop": repeated(

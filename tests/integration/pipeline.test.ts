@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { test } from "node:test";
+import type { Session } from "../../src/application/session";
+import type { TerminalPage, TerminalStream } from "../../src/contracts/terminal";
 import type { Facts } from "../../src/domain/policy";
 import { registerSourceImports } from "./source-imports.ts";
 
@@ -27,6 +29,9 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     { openAudit },
     { createSshCommands },
     { observeSshAliases },
+    { createCommandTurn },
+    { createTargetResolver },
+    { startReadCommand },
   ] = await Promise.all([
     import("../../src/application/session"),
     import("../../src/application/results"),
@@ -40,10 +45,13 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/import"),
+    import("../../src/application/agent/command-turn"),
+    import("../../src/host/ssh/target"),
+    import("../../src/host/ssh/command"),
   ]).finally(() => hook.deregister());
   const directory = await mkdtemp("/tmp/pipeline-test-");
   const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
-  const session = createSession(aliases.snapshot(), "pipeline");
+  const session: Session = createSession(aliases.snapshot(), "pipeline");
   await aliases.refresh();
   t.after(async () => {
     aliases.close();
@@ -56,7 +64,9 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   assert.ok(scope);
   const catalog = createCatalog(parseManifest);
   const revisions = new Map<string, string>();
-  for (const id of ["cat", "head", "grep", "sort", "tail"]) {
+  const tools = ["cat", "head", "grep", "sort", "tail"];
+  if (testCase === "checked") tools.push("ls", "hostname", "ps", "printenv");
+  for (const id of tools) {
     const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
     const manifest =
       id === "tail" && testCase === "limited"
@@ -68,6 +78,178 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     const registered = catalog.register(manifest);
     assert.equal(registered.code, "OK");
     revisions.set(id, registered.tool.revision);
+  }
+  if (testCase === "checked") {
+    const context = session.contextScope(chat);
+    const other = session.openChat("Other chat");
+    session.setServers(other, [target.id], session.snapshot().revision);
+    const pinned = await createTargetResolver({
+      system: { aliases },
+      sshPath: "/usr/bin/ssh",
+      session,
+    })(scope, target.id);
+    t.after(() => pinned.release());
+    const prepare = createCommandTurn(
+      session,
+      catalog,
+      { profileId: "pipeline", scope: context, threadId: "checked", turnId: "turn" },
+      {
+        classify: (_scope, source) => {
+          if (source.toolId === "hostname") return "public";
+          const first = source.kind === "pipeline" ? source.args[0] : source;
+          if (first?.toolId !== "cat" || first.args.length !== 1) return "private";
+          if (first.args[0] === `${fixtures}/secret-pid`) return "secret";
+          return ["literal-directory", "valid-pid", "nul-pid", "oversized-pid", "absent-pid"].some(
+            (name) => first.args[0] === `${fixtures}/${name}`,
+          )
+            ? "public"
+            : "private";
+        },
+        subscribe: () => () => {},
+      },
+    );
+    const guard = { current: () => true, subscribe: () => () => {} };
+    const call = (toolId: string, args: readonly unknown[]) => ({
+      toolId,
+      revision: toolId === "_pipeline" ? "1" : revisions.get(toolId),
+      args,
+    });
+    const input = ({ toolId, revision, args }: ReturnType<typeof call>) => ({
+      toolId,
+      revision,
+      args: { target: target.alias, args },
+    });
+    const read = (name: string) => call("cat", [`${fixtures}/${name}`]);
+    const pid = (name: string, headArgs = ["-n", "1"]) =>
+      call("ps", [
+        "-p",
+        { _substitution: call("_pipeline", [read(name), call("head", headArgs)]) },
+        "-o",
+        "pid",
+        "--no-headers",
+      ]);
+    const pattern = "user_id=[0-9]\\+";
+    const commands = [
+      {
+        name: "listing",
+        request: call("_pipeline", [call("ls", ["-lat", fixtures]), call("head", ["-n", "2"])]),
+        stdout: /^total \d+\n[^\n]+\n$/,
+        stderr: /pipeline call1 end 0 ls=0 head=0\n/,
+      },
+      {
+        name: "hostname-mask",
+        request: call("grep", [
+          "-o",
+          pattern,
+          {
+            _concat: [`${fixtures}/`, { _substitution: call("hostname", []) }, { _raw: "/*.log" }],
+          },
+        ]),
+        stdout: /^user_id=123\n$/,
+      },
+      {
+        name: "no-match",
+        request: call("grep", [
+          "-F",
+          { _substitution: call("hostname", []) },
+          `${fixtures}/literal-directory`,
+        ]),
+        stdout: /^$/,
+        code: 1,
+        stderr: /Starting grep\nchecked exit=1\n/,
+      },
+      {
+        name: "literal-mask",
+        request: call("grep", [
+          "-o",
+          pattern,
+          {
+            _concat: [
+              `${fixtures}/`,
+              { _substitution: read("literal-directory") },
+              { _raw: "/*.log" },
+            ],
+          },
+        ]),
+        stdout: /^user_id=234\n$/,
+      },
+      {
+        name: "pid",
+        request: pid("valid-pid"),
+        stdout: /^\s*1\n$/,
+        stderr: /pipeline call2 end 0 cat=0 head=0\nStarting ps\n/,
+      },
+      {
+        name: "missing",
+        request: pid("absent-pid"),
+        stderr: /pipeline call2 end 1 cat=1\nSubstitution source failed \(1\); consumer skipped/,
+      },
+      {
+        name: "nul",
+        request: pid("nul-pid"),
+        stderr: /Substitution source contains an invalid byte; consumer skipped/,
+      },
+      {
+        name: "oversized",
+        request: pid("oversized-pid", ["-c", "4097"]),
+        stderr: /Substitution source output exceeded its limit; consumer skipped/,
+      },
+    ];
+    for (const { name, request, stdout, stderr, code } of commands) {
+      const prepared = prepare(name, input(request), guard);
+      assert.equal(prepared.status, "prepared", JSON.stringify(prepared));
+      const dispatched: string[] = [];
+      const result = await startReadCommand(pinned, prepared, {
+        spawn(file, args, options) {
+          dispatched.push(args.at(-1)!);
+          return spawn(file, [...args], options);
+        },
+      });
+      assert.equal(dispatched.length, 1);
+      assert.equal(result.status, stdout ? "ok" : "error", JSON.stringify(result));
+      if (code !== undefined) assert.equal(result.code, code);
+      if (stdout) {
+        assert.match(result.stdout?.value ?? "", stdout);
+        assert.deepEqual(result.stdout?.sources, ["private"]);
+      } else {
+        assert.equal(result.stdout, undefined);
+      }
+      const journal = (chatId: string): TerminalPage | undefined =>
+        session.terminal.read({
+          sessionId: scope.sessionId,
+          chatId,
+          serverId: target.id,
+          operationId: null,
+          after: 0,
+        });
+      const entries = journal(chat)?.entries ?? [];
+      const sent = entries.findLast(({ event }) => event.kind === "sent");
+      assert.ok(sent?.event.kind === "sent" && sent.event.dispatch.kind === "ssh");
+      assert.equal(sent.event.dispatch.command, dispatched[0]);
+      assert.equal(journal(other)?.entries.length ?? 0, 0);
+      const stream = (name: TerminalStream): string =>
+        entries
+          .filter(({ operation }) => operation.id === sent.operation.id)
+          .map(({ event }) => (event.kind === "output" && event.stream === name ? event.text : ""))
+          .join("");
+      if (stdout) assert.match(stream("stdout"), stdout);
+      if (stderr) assert.match(stream("stderr"), stderr);
+      if (!stdout) {
+        assert.equal(stream("stdout"), "");
+        assert.doesNotMatch(stream("stderr"), /Starting ps/);
+        if (name === "missing") assert.doesNotMatch(stream("stderr"), /head=/);
+      }
+    }
+    assert.match(
+      JSON.stringify(prepare("private", input(pid("secret-pid")), guard)),
+      /process arguments/,
+    );
+    const environment = call("grep", ["-F", { _substitution: call("printenv", ["SECRET"]) }, log]);
+    assert.match(
+      JSON.stringify(prepare("environment", input(environment), guard)),
+      /Environment values are forbidden/,
+    );
+    return;
   }
   const audit = await openAudit(directory, {
     sessionId: scope.sessionId,

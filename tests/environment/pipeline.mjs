@@ -22,7 +22,28 @@ export async function runPipelineCases(run, test) {
     "private-grep-tail",
     "grep-file",
     "sort-lines",
+    "checked",
   ]) {
+    if (scenario === "checked") {
+      await run.exec(prod, [
+        "sh",
+        "-ec",
+        `
+        umask 077
+        cd "$1"
+        mkdir -p -- "$(hostname)" 'literal*' literal-other
+        printf 'user_id=123\\n' > "$(hostname)/app.log"
+        printf 'user_id=234\\n' > 'literal*/app.log'
+        printf 'user_id=999\\n' > literal-other/app.log
+        printf 'literal*\\n' > literal-directory
+        printf '1\\nignored\\n' > valid-pid
+        printf '0\\0001\\n' > nul-pid
+        /usr/bin/perl -e 'print "1", "\\n" x 4096' > oversized-pid
+      `,
+        "sh",
+        fixtures,
+      ]);
+    }
     await test([`SD_PIPELINE_CASE=${scenario}`]);
     await checkAccessLogs(run, 1);
     assert.equal(await run.readProtected(prod), expectedProtectedBytes);

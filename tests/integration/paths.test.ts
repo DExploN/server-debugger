@@ -254,7 +254,12 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
         guard,
       );
       assert.equal(prepared.status, "prepared");
-      return startReadCommand(target, prepared);
+      const pinned = await resolveTarget(prepared.scope, prepared.input.targetId);
+      try {
+        return await startReadCommand(pinned, prepared);
+      } finally {
+        await pinned.release();
+      }
     }
     const visible = await nativeList("visible", ["-l", listing]);
     assert.equal(visible.status, "ok");

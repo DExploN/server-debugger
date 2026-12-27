@@ -721,7 +721,11 @@ test("checked command catalog rejects widened declarations and validates every c
       command("grep", ["-o", "123"]),
     ]),
   };
-  expect(request("pid", command("ps", ["-p", pid]))).toMatchObject({ status: "prepared" });
+  expect(request("pid", command("ps", ["-p", pid]))).toMatchObject({
+    status: "denied",
+    code: "INVALID",
+    reason: expect.stringContaining("process arguments"),
+  });
   const badPath = {
     _concat: [
       "/var/log/",

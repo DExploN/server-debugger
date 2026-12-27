@@ -3,6 +3,13 @@ import { pipelineTemplate } from "../domain/pipeline";
 import type { PipelineLimits, Stage } from "../domain/pipeline";
 import type { Scope } from "./session";
 
+export function limitPipelineOutput(limits: PipelineLimits, stage: PipelineLimits): PipelineLimits {
+  return {
+    maxBytes: Math.min(limits.maxBytes, stage.maxBytes),
+    streams: limits.streams.filter((stream) => stage.streams.includes(stream)),
+  };
+}
+
 type Catalog = {
   describe(scope: Scope, id: string): (ToolSpec & { readonly revision: string }) | undefined;
 };
@@ -42,8 +49,7 @@ export function pipelineLimits(
   alias: string,
   stages: readonly Stage[],
 ): PipelineLimits {
-  let maxBytes = 4096;
-  let streams: ToolSpec["streams"] = ["stdout", "stderr"];
+  let limits: PipelineLimits = { maxBytes: 4096, streams: ["stdout", "stderr"] };
   for (const stage of stages) {
     const tool = catalog.describe(scope, stage.toolId);
     const input = tool && pipelineInput(tool, stage.toolId);
@@ -69,8 +75,7 @@ export function pipelineLimits(
     if (!valid || alias.length < target.minLength || alias.length > target.maxLength) {
       throw new TypeError("Pipeline argument exceeds template limits");
     }
-    maxBytes = Math.min(maxBytes, tool.result.maxBytes);
-    streams = streams.filter((stream) => tool.streams.includes(stream));
+    limits = limitPipelineOutput(limits, { maxBytes: tool.result.maxBytes, streams: tool.streams });
   }
-  return { maxBytes, streams };
+  return limits;
 }

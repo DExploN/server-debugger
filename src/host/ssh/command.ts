@@ -14,6 +14,7 @@ import type { DataClass } from "../../domain/disclosure";
 import { quoteWord } from "./resource";
 import { openSsh, prepareSshDiagnostics, type SshResult, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
+import { checkedCommand, completePipelines } from "./checked-command";
 
 interface CommandOptions {
   readonly pipeline?: {
@@ -32,65 +33,6 @@ export function catCommand(path: string): string {
   return `exec /usr/bin/cat -- ${quoteWord(path)}`;
 }
 
-function checkedCommand(prepared: PreparedCommand) {
-  const [command] = prepared.commands;
-  if (!command || prepared.input.command.kind !== "utility" || prepared.commands.length !== 1)
-    return;
-
-  const words: { literal: string; mask?: string }[] = [];
-  for (const [index, word] of command.args.entries()) {
-    if (!command.separator && index === command.operandIndex) words.push({ literal: "--" });
-    const parts = typeof word !== "string" && "_concat" in word ? word._concat : [word];
-    let literal = "";
-    let pattern = "";
-    let glob = false;
-    for (const part of parts) {
-      if (typeof part === "string") {
-        literal += part;
-        pattern += quoteWord(part);
-      } else if ("_raw" in part) {
-        literal += part._raw;
-        pattern += part._raw;
-        glob ||= /[*?[]/.test(part._raw);
-      } else {
-        return;
-      }
-    }
-    words.push({ literal, ...(glob && { mask: pattern }) });
-  }
-
-  const quoteArgument = (value: string) => (value === "--" ? value : quoteWord(value));
-  if (!words.some(({ mask }) => mask !== undefined)) {
-    return ["exec", command.executable, ...words.map(({ literal }) => quoteArgument(literal))].join(
-      " ",
-    );
-  }
-
-  // shortcut: Bash collects each mask before counting matches, use streaming traversal if expansion itself needs a strict memory budget.
-  const program = [
-    "shopt -s nullglob globskipdots || exit 65",
-    "args=()",
-    "overflow=0",
-    "append_mask() {",
-    '  if (( $# == 0 )); then printf "%s\\n" "Path mask did not match any files" >&2; exit 64; fi',
-    "  if (( overflow || ${#args[@]} + $# > 256 )); then overflow=1; return; fi",
-    '  args+=("$@")',
-    "}",
-    'limit() { printf "%s\\n" "Expanded command exceeds argument limits" >&2; exit 65; }',
-    ...words.map(({ literal, mask }) =>
-      mask === undefined ? `args+=(${quoteArgument(literal)})` : `append_mask ${mask}`,
-    ),
-    "if (( overflow || ${#args[@]} > 256 )); then limit; fi",
-    "bytes=0",
-    'for arg in "${args[@]}"; do',
-    "  (( bytes += ${#arg} + 1 ))",
-    "  if (( ${#arg} > 4095 || bytes > 65536 )); then limit; fi",
-    "done",
-    `exec ${command.executable} "\${args[@]}"`,
-  ].join("\n");
-  return `exec /usr/bin/env -i LC_ALL=C /usr/bin/bash -c ${quoteWord(program)}`;
-}
-
 function commandFailure(
   result: Exclude<SshResult, { status: "exited" }>,
   reportRefusal: CommandOptions["reportRefusal"],
@@ -107,18 +49,24 @@ function commandFailure(
   return { status: "unknown", reason: result.reason };
 }
 
-/** Internal route for a standalone checked command. The caller owns the pinned target. */
+/** Internal route for checked read commands. The caller owns the pinned target. */
 export async function startReadCommand(
   target: PinnedTarget,
   prepared: PreparedCommand,
   { spawn, reportRefusal }: Pick<CommandOptions, "spawn" | "reportRefusal"> = {},
 ): Promise<Outcome> {
-  const { guard, input, commands } = prepared;
-  const [utility] = commands;
-  if (!utility || input.targetId !== target.id) return { status: "notSent" };
+  const { guard, input, composition } = prepared;
+  if (
+    input.targetId !== target.id ||
+    input.target !== target.alias ||
+    (target.scope !== undefined && target.scope !== prepared.scope)
+  )
+    return { status: "notSent", reason: "PERMISSION" };
   if (!guard.current()) return { status: "notSent", reason: "CANCELLED" };
-  const command = checkedCommand(prepared);
-  if (!command) return { status: "notSent" };
+  const compiled = checkedCommand(prepared);
+  const command = compiled.text;
+  if (utf8Size(command) >= 131_072) return { status: "notSent" };
+  const limits = composition.composed ? composition.limits(input.command) : undefined;
   const signal = {
     get revoked() {
       return !guard.current();
@@ -130,15 +78,36 @@ export async function startReadCommand(
   try {
     if (target.refresh && !(await target.refresh()))
       return { status: "notSent", reason: "PERMISSION" };
+    if (target.current?.() === false) return { status: "notSent", reason: "PERMISSION" };
+    if (!prepared.claim()) return { status: "notSent", reason: "CANCELLED" };
     const channel = diagnostics;
     diagnostics = undefined;
-    result = await openSsh({ target, command }, channel, spawn, signal);
+    result = await openSsh(
+      { target, command },
+      channel,
+      spawn,
+      signal,
+      limits?.maxBytes,
+      limits && 4096,
+    );
   } finally {
     await diagnostics?.close();
   }
   if (result.status !== "exited") return commandFailure(result, reportRefusal);
+  const utility = input.command.kind === "utility" ? input.command : undefined;
+  const ok = result.code === 0 || (utility?.toolId === "grep" && result.code === 1);
+  const frame = limits
+    ? /(^|\n)checked exit=([0-9]{1,3})\n(?![\s\S])/.exec(result.stderr)
+    : undefined;
+  if (
+    limits &&
+    (!frame ||
+      Number(frame[2]) !== result.code ||
+      !completePipelines(compiled, result.stderr, result.code, ok))
+  )
+    return { status: "partial", code: result.code, truncated: true };
   const exit = { code: result.code, ...(result.truncated && { truncated: true as const }) };
-  if (utility.id === "hostname") {
+  if (utility?.toolId === "hostname") {
     const value = result.stdout.replace(/\r?\n$/, "");
     const addresses = utility.args.some((arg) => typeof arg === "string" && /^-I+$/.test(arg));
     const valid = addresses
@@ -149,11 +118,27 @@ export async function startReadCommand(
       : /^[A-Za-z0-9_.-]{1,253}(?![\s\S])/.test(value);
     if (result.code !== 0 || result.truncated || !valid) return { status: "error", ...exit };
   }
+  let remaining = limits?.maxBytes ?? Infinity;
+  let truncated = result.truncated;
+  const streams = {
+    stdout: result.stdout,
+    stderr: frame ? result.stderr.slice(0, frame.index + frame[1]!.length) : result.stderr,
+  };
+  function stream(name: "stdout" | "stderr") {
+    if (limits && (!limits.streams.includes(name) || (!ok && name === "stdout"))) return;
+    const clipped = truncateValue(streams[name], remaining);
+    remaining -= utf8Size(clipped.value);
+    truncated ||= clipped.truncated;
+    return { value: clipped.value, sources: ["private"] as const };
+  }
+  const stdout = stream("stdout");
+  const stderr = stream("stderr");
   return {
-    status: result.code === 0 || (utility.id === "grep" && result.code === 1) ? "ok" : "error",
-    ...exit,
-    stdout: { value: result.stdout, sources: ["private"] },
-    stderr: { value: result.stderr, sources: ["private"] },
+    status: ok ? "ok" : "error",
+    code: result.code,
+    ...(truncated && { truncated: true }),
+    ...(stdout && { stdout }),
+    ...(stderr && { stderr }),
   };
 }
 
