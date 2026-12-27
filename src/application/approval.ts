@@ -76,6 +76,7 @@ export function snapshotPlan({
   callId,
   utilityVersion,
   routeFingerprint,
+  agentSshExec,
   action,
   effect,
   delivery,
@@ -88,6 +89,7 @@ export function snapshotPlan({
     callId,
     utilityVersion,
     ...(routeFingerprint !== undefined && { routeFingerprint }),
+    ...(agentSshExec && { agentSshExec: snapshotData(agentSshExec) }),
     action: snapshotData(action),
     effect,
     delivery,
@@ -159,6 +161,7 @@ export function samePlan(a: Plan, b: Plan): boolean {
     a.callId === b.callId &&
     a.utilityVersion === b.utilityVersion &&
     a.routeFingerprint === b.routeFingerprint &&
+    sameData(a.agentSshExec, b.agentSshExec) &&
     a.effect === b.effect &&
     a.delivery === b.delivery &&
     sameData(a.action, b.action)
@@ -277,9 +280,14 @@ function describeAction(action: Action): ApprovalAction {
   }
 }
 
-function describe(id: string, { scope, action, effect, delivery }: Plan, verdict: Verdict) {
+function describe(
+  id: string,
+  { scope, action, effect, delivery, agentSshExec }: Plan,
+  verdict: Verdict,
+) {
   const text =
     action.kind === "ssh" && action.command.kind === "text" ? action.command.text : undefined;
+  const message = agentSshExec ? agentSshExec.warning : warning;
   return {
     id,
     chatId: scope.chatId,
@@ -288,7 +296,7 @@ function describe(id: string, { scope, action, effect, delivery }: Plan, verdict
     effect,
     delivery,
     ...(text === undefined ? {} : { text }),
-    ...(verdict === "warnOnce" ? { warning } : {}),
+    ...(verdict === "warnOnce" && message !== undefined && { warning: message }),
   } satisfies ApprovalPrompt;
 }
 

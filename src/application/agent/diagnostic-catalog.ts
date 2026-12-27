@@ -2,7 +2,7 @@ import type { SdkCapability } from "../../contracts/sdk";
 import { createSdk, type SdkPorts } from "../plugins/sdk";
 import { matchesToolInput } from "../plugins/sdk-input";
 import type { createCatalog } from "../plugins/catalog";
-import { compareId } from "../plugins/catalog";
+import { compareId, sshExecId } from "../plugins/catalog";
 import { createResults } from "../results";
 import type { Session } from "../session";
 import { pipelineId, pipelineRevision } from "../../domain/pipeline";
@@ -103,7 +103,13 @@ export function createDiagnosticCatalog({
     },
     async invokeTool(scope, call, options) {
       const tool = describe(scope, call.toolId);
-      if (!tool?.program) return invokeTool(scope, call, { ...options, diagnostic: true });
+      if (!tool?.program)
+        return invokeTool(scope, call, {
+          ...(options.guard && { guard: options.guard }),
+          ...(options.pluginRecipient && { pluginRecipient: options.pluginRecipient }),
+          diagnostic: true,
+          ...(tool?.id === sshExecId && !options.pluginRecipient && { agentSshExec: true }),
+        });
       if (tool.revision !== call.revision) return { status: "denied", code: "STALE" };
       if (!matchesToolInput(tool.input, call.args)) return { status: "denied", code: "INVALID" };
       const { guard } = options;

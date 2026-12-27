@@ -253,6 +253,7 @@ export interface Plan {
   readonly callId: string;
   readonly utilityVersion: string;
   readonly routeFingerprint?: string;
+  readonly agentSshExec?: { readonly warning?: string };
   readonly action: Action;
   readonly effect: Effect;
   readonly delivery: "agent" | "private" | "save";

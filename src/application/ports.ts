@@ -26,6 +26,8 @@ export interface ToolInvocationOptions {
   readonly guard?: ActionGuard;
   readonly pluginRecipient?: PluginRecipient;
   readonly diagnostic?: true;
+  /** Set by the diagnostic catalog for direct ssh-exec, outside tool arguments. */
+  readonly agentSshExec?: true;
 }
 
 export interface ActionRequest extends ToolInvocationOptions {

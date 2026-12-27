@@ -15,7 +15,7 @@ import {
   readPageParameters,
 } from "../../domain/action";
 import type { Plan } from "../../domain/action";
-import { evaluate } from "../../domain/policy";
+import { agentSshWarning, evaluate } from "../../domain/policy";
 import { pipelineTemplate } from "../../domain/pipeline";
 import { permits } from "../../domain/resource";
 import type { ResourceBoundary, ResourceProof } from "../../domain/resource";
@@ -148,7 +148,11 @@ function createSshAdapter(
         };
       } else if (command.kind === "text") {
         if (!allowText) throw new Error("Unsupported SSH action");
-        if (textCat.test(command.text) && !literalEcho.test(command.text)) {
+        if (
+          !prepared.plan.agentSshExec &&
+          textCat.test(command.text) &&
+          !literalEcho.test(command.text)
+        ) {
           path = manualCat.exec(command.text)?.[1];
           if (!path || command.stdin !== undefined) throw new Error("Unsupported cat command");
         }
@@ -250,14 +254,6 @@ function createSshAdapter(
           routeFingerprint = JSON.stringify([target.fingerprint, proof.boundary, identity]);
         }
         page?.checkRoute(routeFingerprint);
-        const plan = snapshotPlan({
-          ...prepared.plan,
-          routeFingerprint,
-          ...(command.kind === "text" && {
-            delivery: ports.classifyOutput ? "agent" : "private",
-          }),
-          ...(resource && { effect: "read", action: { ...action, resources: [resource] } }),
-        });
         if (final) {
           diagnostics = await prepareSshDiagnostics(target);
           if (target.refresh && !(await target.refresh())) throw new Error("SSH route changed");
@@ -265,6 +261,18 @@ function createSshAdapter(
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");
         const facts = routeFacts();
         if (resource && !permitted(facts)) throw new Error("SSH file read is not granted");
+        const warning = agentSshWarning(prepared.plan, facts);
+        const plan = snapshotPlan({
+          ...prepared.plan,
+          routeFingerprint,
+          ...(prepared.plan.agentSshExec && {
+            agentSshExec: warning === undefined ? {} : { warning },
+          }),
+          ...(command.kind === "text" && {
+            delivery: ports.classifyOutput ? "agent" : "private",
+          }),
+          ...(resource && { effect: "read", action: { ...action, resources: [resource] } }),
+        });
         if (!final) return { plan, facts, ...transport };
 
         retained = true;

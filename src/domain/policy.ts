@@ -40,7 +40,11 @@ function sameResource(left: Resource, right: Resource): boolean {
   );
 }
 
-function hasKnownTextDenial(text: string, targetIds: readonly string[], facts: Facts): boolean {
+function* knownTextRisks(
+  text: string,
+  targetIds: readonly string[],
+  facts: Facts,
+): Generator<string, void> {
   // Recognize explicit Docker stages, including quoted IDs and ID:path operands.
   for (const stage of text.split(/[|;&\n]+/)) {
     const invocation =
@@ -48,15 +52,16 @@ function hasKnownTextDenial(text: string, targetIds: readonly string[], facts: F
     if (!invocation?.[3]) continue;
     const words = new Set(invocation[3].split(/[\s'"`:()<>=]+/));
     if (words.has("restart") && (invocation[2] === "docker-compose" || words.has("compose")))
-      return true;
+      yield "Docker Compose перезапустит сервисы и может прервать их работу.";
     for (const targetId of targetIds) {
       for (const [id, decision] of facts.grants.containerDecisions.get(targetId) ?? []) {
-        if (decision === false && words.has(id)) return true;
+        if (decision === false && words.has(id))
+          yield `Команда обращается к закрытому для этого чата контейнеру ${id}.`;
       }
     }
   }
   // shortcut: only literal words and pipes are recognized here, extend with a shell parser if needed.
-  if (!/^[\w./+| \t-]+$/.test(text)) return false;
+  if (!/^[\w./+| \t-]+$/.test(text)) return;
   for (const stage of text.split("|")) {
     const [executable, ...args] = stage.trim().split(/[ \t]+/);
     if (!executable) continue;
@@ -69,11 +74,17 @@ function hasKnownTextDenial(text: string, targetIds: readonly string[], facts: F
             facts.resourceAccess({ kind: "file", targetId, path, access: "read" }) === "deny",
         )
       ) {
-        return true;
+        yield `Команда читает закрытый для этого чата файл ${path}.`;
       }
     }
   }
-  return false;
+}
+
+export function agentSshWarning({ action, agentSshExec }: Plan, facts: Facts) {
+  if (agentSshExec && action.kind === "ssh" && action.command.kind === "text") {
+    const risks = new Set(knownTextRisks(action.command.text.trim(), action.targetIds, facts));
+    return risks.size ? [...risks].join(" ") : undefined;
+  }
 }
 
 function assessSsh(
@@ -110,7 +121,7 @@ function assessSsh(
   const command = action.command;
   if (command.kind === "text") {
     const text = command.text.trim();
-    if (!text || hasKnownTextDenial(text, action.targetIds, facts)) {
+    if (!text || !knownTextRisks(text, action.targetIds, facts).next().done) {
       return "deny";
     }
     return stricter(verdict, "warnOnce");
@@ -362,5 +373,24 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
 
 export function evaluate(plan: Plan, facts: Facts): Verdict {
   if (plan.scope.signal.revoked) return "deny";
+  if (plan.agentSshExec) {
+    const { action } = plan;
+    if (
+      plan.effect !== "unknown" ||
+      action.kind !== "ssh" ||
+      action.command.kind !== "text" ||
+      !action.command.proposal ||
+      !action.command.text.trim() ||
+      action.containerId !== undefined ||
+      action.redirect !== undefined ||
+      action.resources.length !== 0 ||
+      action.targetIds.length !== 1 ||
+      action.targetIds.some((id) => !facts.targetIds.has(id) || !facts.grants.serverIds.has(id))
+    )
+      return "deny";
+    const risk = agentSshWarning(plan, facts);
+    if (risk === undefined) return "confirm";
+    return risk === plan.agentSshExec.warning ? "warnOnce" : "deny";
+  }
   return assess(plan.action, plan.effect, facts);
 }

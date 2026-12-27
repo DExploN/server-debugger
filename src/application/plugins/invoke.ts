@@ -322,6 +322,11 @@ export function createToolInvoker(
       utilityVersion: tool.version,
       input,
       ...(options.diagnostic && !pluginRecipient && { diagnostic: true as const }),
+      ...(options.agentSshExec &&
+        tool.id === sshExecId &&
+        !pluginRecipient && {
+          agentSshExec: true as const,
+        }),
       ...(pluginRecipient && { pluginRecipient }),
       ...checkedGuard(guard),
     });
@@ -421,6 +426,10 @@ export function createToolPreparation(
         callId: request.key.callId,
         utilityVersion: tool.version,
         effect: "command" in checked ? "unknown" : "read",
+        ...("command" in checked &&
+          request.diagnostic &&
+          request.agentSshExec &&
+          !request.pluginRecipient && { agentSshExec: {} }),
         delivery: "command" in checked || tool.id === "printenv" ? "private" : "agent",
         action: {
           kind: "ssh",

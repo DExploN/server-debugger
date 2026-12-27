@@ -136,7 +136,7 @@ export function createExecution(ports: ExecutionPorts) {
   }
 
   function permitsMutation(plan: Plan, unresolved: readonly Intent[]): boolean {
-    if (plan.effect === "read") return true;
+    if (plan.effect === "read" || plan.agentSshExec) return true;
     const keys = audit.resourceKeys(plan);
     return !unresolved.some(({ effect, resourceKeys }) => {
       return effect !== "read" && overlaps(keys, resourceKeys);
@@ -154,6 +154,7 @@ export function createExecution(ports: ExecutionPorts) {
     const ownsPlan = (plan: Plan) =>
       plan.utilityVersion === request.utilityVersion &&
       (plan.callId === request.key.callId || plan.callId === callId) &&
+      Boolean(plan.agentSshExec) === (request.agentSshExec === true) &&
       (plan.effect === "write" ||
         plan.effect === "unknown" ||
         (plan.effect === "read" && !requiresMutationExclusion(plan.action))) &&
@@ -401,7 +402,7 @@ export function createExecution(ports: ExecutionPorts) {
 
     async function dispatch(candidate: ActionRequest): Promise<ActionReply> {
       if (!ownsPlan(plan)) return denied;
-      if (plan.effect !== "read") {
+      if (plan.effect !== "read" && !plan.agentSshExec) {
         const unresolved = await audit.unresolved();
         if (!ownsPlan(plan) || !permitsMutation(plan, unresolved)) return denied;
       }
@@ -574,6 +575,7 @@ export function createExecution(ports: ExecutionPorts) {
 
     const recipient = pluginRecipient?.owner;
     const diagnostic = request.diagnostic === true && pluginRecipient === undefined;
+    const agentSshExec = diagnostic && request.agentSshExec === true;
     const id = JSON.stringify(fields);
     let work = pending.get(id);
     if (work) {
@@ -594,6 +596,7 @@ export function createExecution(ports: ExecutionPorts) {
               ...(onSettled && { onSettled }),
               ...(pluginRecipient && { pluginRecipient }),
               ...(diagnostic && { diagnostic: true }),
+              ...(agentSshExec && { agentSshExec: true }),
             },
             { key: id, fingerprint },
             () => {

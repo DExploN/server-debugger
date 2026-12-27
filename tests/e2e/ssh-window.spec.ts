@@ -5,13 +5,15 @@ import { cp, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promis
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
+import { createSession } from "../../src/application/session";
+import { openAudit } from "../../src/host/audit/jsonl";
 import { fakeProvider } from "../fixtures/codex/provider";
 import { windowFixture } from "../fixtures/ssh-window.mjs";
 import { privateDesktopEnv, test } from "./desktop-fixture";
 
 const { envPath, readMarker, effectPath, effects } = windowFixture;
-const purpose = "Добавить строку в синтетический файл";
-const details = "printf выводит одну строку. Перенаправление >> дописывает её в тестовый файл.";
+const purpose = "Проверить согласование на синтетическом стенде";
+const details = "Проверка карточки команды и стандартного ввода";
 
 type AdvertisedTool = { name: string; tools?: { name: string }[] };
 type ToolRequest = {
@@ -126,6 +128,36 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     `codex-cli ${version}`,
   );
   const script = makeScript();
+  const target = { id: "test-stage", alias: "test-stage" };
+  const oldSession = createSession([target], "prior-ssh-window");
+  const oldScope = oldSession.scope(oldSession.openChat("Прежний чат"));
+  const oldAudit = await openAudit(profile, {
+    sessionId: oldScope.sessionId,
+    now: () => 0,
+    maxValueBytes: 256,
+    describe: () => ({ chat: "Прежний чат", target: target.alias }),
+  });
+  const oldIntent = await oldAudit.prepare({
+    scope: oldScope,
+    callId: "prior-call",
+    utilityVersion: "1",
+    delivery: "private",
+    effect: "unknown",
+    action: {
+      kind: "ssh",
+      targetIds: [target.id],
+      resources: [],
+      command: { kind: "text", text: "previous synthetic command" },
+    },
+  });
+  expect(oldIntent.resourceKeys).toBeNull();
+  oldAudit.sent(oldIntent);
+  await oldAudit.finish(oldIntent, { status: "unknown" });
+  const journal = join(profile, "logs");
+  const fixturePartition = join(oldScope.sessionId, oldScope.chatId, `${target.id}.jsonl`);
+  const fixtureLog = await readFile(join(journal, fixturePartition), "utf8");
+  expect(fixtureLog).toContain('"status":"unknown"');
+
   const provider = await fakeProvider(script.respond);
   const packagePath = "/output/package";
   const launch = () =>
@@ -144,7 +176,6 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     await writeFile(join(dirname(profile), "provider-url"), provider.baseUrl, { mode: 0o600 });
     const desktop = await launch();
     const child = desktop.process();
-    const journal = join(profile, "logs");
     const markers = [".env", readMarker, ...Object.values(effects), effectPath, purpose, details];
     function privateValuesAreAbsent(text: string) {
       for (const marker of markers)
@@ -225,13 +256,26 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await answer(`Ответ cat ${readMarker}`);
 
       const approve = page.getByRole("button", { name: "Выполнить", exact: true });
-      async function proposal(prompt: string, target: string, outcome: keyof typeof effects) {
-        const command = `printf '%s\\n' '${effects[outcome]}' >> '${effectPath}'`;
-        script.turn(prompt, "ssh-exec", { target, command, purpose, details }, (result) => {
-          if (outcome === "revoke") assert.equal(result.code, "DENIED");
-          else assert.equal(result.status, outcome === "allow" ? "ok" : "denied");
-          return `Решение ${prompt}`;
-        });
+      const cancel = page.getByRole("button", { name: "Отмена", exact: true });
+      const warning = page.locator("fieldset").filter({ has: approve }).getByRole("alert");
+      const promptIds = new Set<string>();
+      async function proposal(
+        prompt: string,
+        target: string,
+        command: string,
+        outcome: "allow" | "deny" | "revoke",
+        stdin?: string,
+      ) {
+        script.turn(
+          prompt,
+          "ssh-exec",
+          { target, command, purpose, details, ...(stdin !== undefined && { stdin }) },
+          (result) => {
+            if (outcome === "revoke") assert.equal(result.code, "DENIED");
+            else assert.equal(result.status, outcome === "allow" ? "ok" : "denied");
+            return `Решение ${prompt}`;
+          },
+        );
         await send(prompt);
         await expect(approve).toBeVisible();
         await expect(page.getByText(purpose)).toBeVisible();
@@ -240,19 +284,47 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
           command,
         );
         await expect(page.getByText(`Сервер: ${target}`, { exact: true })).toBeVisible();
-        return command;
+        if (stdin !== undefined)
+          expect(await page.getByLabel("Стандартный ввод").textContent()).toBe(stdin);
+        const id = (await snapshot()).chats[0]?.prompts?.[0]?.id;
+        assert(id, "Expected a pending approval");
+        expect(promptIds.has(id)).toBe(false);
+        promptIds.add(id);
+        return id;
       }
-      await proposal("Отклоняем", "test-stage", "deny");
-      await page.getByRole("button", { name: "Отмена", exact: true }).click();
+      await proposal("Список контейнеров", "test-stage", "docker ps -a", "deny");
+      await expect(warning).toHaveCount(0);
+      await cancel.click();
+      await answer("Решение Список контейнеров");
+
+      await proposal(
+        "Перезапуск сервисов",
+        "test-prod",
+        `docker compose restart | cat ${envPath} /home/tester/root-only`,
+        "deny",
+      );
+      await expect(warning).toContainText("Docker Compose перезапустит сервисы");
+      await expect(warning).toContainText(`закрытый для этого чата файл ${envPath}`);
+      await expect(warning).toContainText("закрытый для этого чата файл /home/tester/root-only");
+      await cancel.click();
+      await answer("Решение Перезапуск сервисов");
+
+      const approved = `cat >> '${effectPath}'`;
+      const stdin = effects.allow + "\n";
+      await proposal("Отклоняем", "test-stage", approved, "deny", stdin);
+      await cancel.click();
       await answer("Решение Отклоняем");
       await expect(tab("test-stage")).toHaveCount(0);
-      const approved = await proposal("Подтверждаем", "test-stage", "allow");
+      await proposal("Подтверждаем", "test-stage", approved, "allow", stdin);
       await expect(tab("test-stage")).toHaveCount(0);
       await approve.evaluate((button: HTMLButtonElement) => {
         button.click();
         button.click();
       });
       await answer("Решение Подтверждаем");
+      await proposal("Отклоняем повтор", "test-stage", approved, "deny", stdin);
+      await cancel.click();
+      await answer("Решение Отклоняем повтор");
       await read("Проверь эффект", "cat", "test-stage", effectPath, effects.allow);
       await expect(tab("test-prod")).toHaveAttribute("aria-pressed", "true");
       await expect(blocks).toHaveCount(2);
@@ -266,9 +338,12 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         effects.allow + "\n",
       );
 
-      await proposal("Отзываем цель", "test-stage", "revoke");
-      const pending = (await snapshot()).chats[0]?.prompts?.[0]?.id;
-      assert(pending, "Expected a pending approval");
+      const pending = await proposal(
+        "Отзываем цель",
+        "test-stage",
+        `printf '%s\\n' '${effects.revoke}' >> '${effectPath}'`,
+        "revoke",
+      );
       await select("test-stage", false);
       await expect(
         page.evaluate((id) => window.ide.replyPrompt(id, { kind: "allow" }), pending),
@@ -372,8 +447,11 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       const partitions = (await readdir(journal, { recursive: true })).filter((file) =>
         file.endsWith(".jsonl"),
       );
-      expect(partitions).toHaveLength(2);
-      for (const path of partitions)
+      expect(partitions).toContain(fixturePartition);
+      expect(await readFile(join(journal, fixturePartition), "utf8")).toBe(fixtureLog);
+      const currentPartitions = partitions.filter((path) => path !== fixturePartition);
+      expect(currentPartitions).toHaveLength(2);
+      for (const path of currentPartitions)
         privateValuesAreAbsent(await readFile(join(journal, path), "utf8"));
     } finally {
       if (child.exitCode === null && !child.signalCode) await desktop.close();
