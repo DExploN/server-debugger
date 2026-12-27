@@ -232,7 +232,7 @@ test("a completed call returns its status to an identical new RPC without replay
   expect(peer.replies()).toEqual([
     response(1, true, { status: "ok", output }),
     response(2, true, { status: "ok" }),
-    response(3, false, { code: "DENIED" }),
+    response(3, false, { status: "denied", code: "ID_REUSED" }),
   ]);
 });
 

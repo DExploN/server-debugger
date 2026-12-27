@@ -602,9 +602,10 @@ test("checks external bundles and refreshes the catalog in a live diagnostic tur
   await files.install(version(1));
   const declaration = "fixture.hostname";
   await mkdir(join(files.root, "plugins", declaration));
+  const { allowedArgs: _allowedArgs, ...fixedHostname } = hostname;
   await writeFile(
     join(files.root, "plugins", declaration, "plugin.json"),
-    JSON.stringify({ ...hostname, id: declaration }),
+    JSON.stringify({ ...fixedHostname, id: declaration }),
   );
   await mkdir(join(files.root, "plugins", ".draft-leftover"));
   const report = vi.fn();

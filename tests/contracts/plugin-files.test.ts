@@ -1,7 +1,7 @@
 import { rename, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import hostname from "../../plugins/hostname/plugin.json";
+import stockHostname from "../../plugins/hostname/plugin.json";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
@@ -12,6 +12,8 @@ import { watchPlugins } from "../../src/host/plugins/watch";
 import { sdkFixture } from "../fixtures/sdk";
 import { prod } from "../fixtures/session";
 import { versionDirectory } from "../fixtures/plugins/versions";
+
+const { allowedArgs: _allowedArgs, ...hostname } = stockHostname;
 
 test("reload requires a fresh edition grant and discards unanswered decisions on update or removal", async () => {
   const f = await sdkFixture();
