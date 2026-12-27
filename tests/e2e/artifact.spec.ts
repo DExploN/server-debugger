@@ -61,7 +61,8 @@ const replies = {
   "config/read": { config, origins: {}, layers: null },
   "configRequirements/read": { requirements: null, supportsIndependentSpeedModes: true },
   "model/list": { data: [
-    { id: "catalog-fixture", model: "fixture", displayName: "Fixture", hidden: false, isDefault: true },
+    { id: "catalog-fixture", model: "fixture", displayName: "Fixture", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Fixture effort" }], defaultReasoningEffort: "medium" },
+    { id: "catalog-alternate", model: "alternate", displayName: "Alternate", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "high", description: "Fixture effort" }], defaultReasoningEffort: "high" },
   ] },
 };
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
@@ -110,12 +111,19 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await writeFile(join(profile, "targets.json"), oldTargets, { mode: 0o600 });
       await writeFile(join(profile, "config"), oldConfig, { mode: 0o600 });
     }
+    const preferred = phase === "same-profile" ? "alternate" : "";
     const desktop = await _electron.launch({
       cwd: project,
       executablePath: join(packagePath, "start"),
       args: [],
       chromiumSandbox: false,
-      env: { ...env, SD_PLUGIN_PROJECT: project, SD_CODEX_LOCAL: codex, CODEX_VERSION: "0.180.0" },
+      env: {
+        ...env,
+        SD_PLUGIN_PROJECT: project,
+        SD_CODEX_LOCAL: codex,
+        SD_CODEX_MODEL: preferred,
+        CODEX_VERSION: "0.180.0",
+      },
     });
     const child = desktop.process();
     const exit = once(child, "exit");
@@ -143,7 +151,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await expect(page.getByRole("heading", { name: "Студия разработки" })).toHaveCount(0);
       expect(await page.evaluate(() => "listPlugins" in window.ide)).toBe(false);
       await page.locator("button.new-chat").click();
-      await page.getByRole("button", { name: "Создать чат" }).click();
       const input = page.getByRole("textbox", { name: "Сообщение" });
       await expect(page.locator('label[for="draft"]')).toHaveCount(0);
       await expect(input).toHaveAttribute("placeholder", "Напишите сообщение…");
@@ -151,6 +158,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await expect(input).toHaveValue("Проверка ввода");
       const chatId = (await page.evaluate(() => window.ide.snapshot())).chats[0]?.id;
       expect(chatId).toBeTruthy();
+      expect((await page.evaluate(() => window.ide.snapshot())).chats[0]?.model).toMatchObject(
+        preferred ? { id: "alternate", effort: "high" } : { id: "fixture", effort: "medium" },
+      );
       if (!chatId) throw new Error("No chat was opened");
       await expect(
         page.evaluate((id) => window.ide.sendMessage(id, "Синтетический запрос"), chatId),
@@ -181,7 +191,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       );
       if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
       await page.locator("button.new-chat").click();
-      await page.getByRole("button", { name: "Создать чат" }).click();
+      await expect
+        .poll(async () => {
+          const active = await page.locator("#messages").getAttribute("data-chat-id");
+          return !!active && active !== chatId;
+        })
+        .toBe(true);
+      await expect(input).toBeEnabled();
+      await expect(input).toHaveValue("");
       await serverButton.click();
       await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
       await page.getByRole("button", { name: "Закрыть", exact: true }).click();
@@ -208,7 +225,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
                 resolve();
               });
             });
-            await window.ide.openChat("First update", "fixture");
+            await window.ide.openChat("First update");
             await seen;
             const next = new Promise<void>((resolve) => {
               const unsubscribe = window.ide.onChange(() => {
@@ -216,7 +233,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
                 resolve();
               });
             });
-            await window.ide.openChat("Second update", "fixture");
+            await window.ide.openChat("Second update");
             await next;
             return notifications;
           }),

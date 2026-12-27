@@ -53,7 +53,7 @@ interface ContainerRequestView {
 interface ChatView {
   readonly id: string;
   readonly title: string;
-  readonly model?: ModelView;
+  readonly model?: SelectedModel;
   readonly serverIds: readonly string[];
   readonly containerRequests: readonly ContainerRequestView[];
   readonly agent?: AgentSessionView;
@@ -70,22 +70,33 @@ export interface ModelView {
   readonly id: string;
   readonly displayName: string;
   readonly isDefault: boolean;
+  readonly levels: readonly string[];
+  readonly recommended: string;
+}
+
+export interface SelectedModel extends ModelView {
+  readonly effort: string;
 }
 
 export const maxModels = 512;
 
-function isModel(value: unknown): value is ModelView {
+function isModel(value: unknown, ...extra: "effort"[]): value is ModelView {
   return (
-    hasFields(value, "id", "displayName", "isDefault") &&
+    hasFields(value, "id", "displayName", "isDefault", "levels", "recommended", ...extra) &&
     isSessionIdentifier(value.id) &&
     isSessionIdentifier(value.displayName) &&
-    typeof value.isDefault === "boolean"
+    typeof value.isDefault === "boolean" &&
+    isArrayOf(value.levels, isSessionIdentifier, 32) &&
+    new Set(value.levels).size === value.levels.length &&
+    isSessionIdentifier(value.recommended) &&
+    value.levels.includes(value.recommended)
   );
 }
 
 export function isModelCatalog(value: unknown): value is readonly ModelView[] {
   return (
-    isArrayOf(value, isModel, maxModels) && new Set(value.map(({ id }) => id)).size === value.length
+    isArrayOf(value, (entry): entry is ModelView => isModel(entry), maxModels) &&
+    new Set(value.map(({ id }) => id)).size === value.length
   );
 }
 
@@ -107,8 +118,8 @@ export interface Ide extends AgentActions, ApprovalActions, FileActions, Termina
   onChange(cb: () => void): () => void;
   listModels(requestId: string): Promise<readonly ModelView[]>;
   cancelModels(requestId: string): Promise<void>;
-  openChat(title: string, modelId: string): Promise<string>;
-  setModel(chatId: string, modelId: string): Promise<void>;
+  openChat(title: string): Promise<string>;
+  setModel(chatId: string, modelId: string, effort: string): Promise<void>;
   setServers(chatId: string, serverIds: readonly string[], revision?: number): Promise<void>;
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
@@ -146,7 +157,19 @@ function isChat(value: unknown): value is ChatView {
     (!("agent" in value) || (isAgentSessionView(value.agent) && value.agent.chatId === value.id)) &&
     (!("prompts" in value) || isArrayOf(value.prompts, isPublishedPrompt, 64)) &&
     (!("comparisons" in value) || isArrayOf(value.comparisons, isCompareProposal, 16)) &&
-    (!("model" in value) || isModel(value.model)) &&
+    (!("model" in value) ||
+      (hasFields(
+        value.model,
+        "id",
+        "displayName",
+        "isDefault",
+        "levels",
+        "recommended",
+        "effort",
+      ) &&
+        isSessionIdentifier(value.model.effort) &&
+        isModel(value.model, "effort") &&
+        value.model.levels.includes(value.model.effort))) &&
     isSessionIdentifier(value.id) &&
     isSessionIdentifier(value.title) &&
     isServerSelection(value.serverIds) &&

@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -51,21 +60,40 @@ await test("build settings select an exact UID and GID pair without evaluating d
   }
 });
 
-await test("desktop launcher reads current dotenv settings as literal values", (t) => {
+await test("the generated desktop launcher forwards dotenv and explicit model settings", (t) => {
   const root = fixture(t);
   const file = join(root, ".env");
   const script = fileURLToPath(new URL("../../scripts/local-settings.mjs", import.meta.url));
-  const read = () =>
-    execFileSync(process.execPath, [script, "desktop", root], { encoding: "utf8" });
-  assert.equal(read(), "CODEX_VERSION=auto\nSD_CODEX_LOCAL=\nSD_PLUGIN_PROJECT=\n");
+  const build = "server-debugger-build.test";
+  const packaged = join(root, ".local/builds", build, "package");
+  mkdirSync(join(packaged, "resources"), { recursive: true });
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(script, join(root, "scripts/local-settings.mjs"));
+  symlinkSync(process.execPath, join(packaged, "resources/node"));
+  writeFileSync(
+    join(packaged, "start"),
+    '#!/bin/sh\nexec "$(dirname "$0")/resources/node" -e \'console.log(JSON.stringify(process.env))\'\n',
+    { mode: 0o700 },
+  );
+  const launcher = join(root, ".local/start");
+  writeFileSync(launcher, execFileSync(process.execPath, [script, "launcher", build]), {
+    mode: 0o700,
+  });
+  const env = { PATH: process.env.PATH };
+  const main = (overrides) =>
+    JSON.parse(execFileSync(launcher, { encoding: "utf8", env: { ...env, ...overrides } }));
+  assert.equal(main().SD_CODEX_MODEL, "");
   writeFileSync(
     file,
-    "CODEX_VERSION=0.178.0\nSD_CODEX_LOCAL=/opt/Codex Tools/codex\nSD_PLUGIN_PROJECT=/literal/$(exit 2)\n",
+    "CODEX_VERSION=0.178.0\nSD_CODEX_LOCAL=/opt/Codex Tools/codex\nSD_PLUGIN_PROJECT=/literal/$(exit 2)\nSD_CODEX_MODEL=gpt-6.2-sol\n",
   );
-  assert.equal(
-    read(),
-    "CODEX_VERSION=0.178.0\nSD_CODEX_LOCAL=/opt/Codex Tools/codex\nSD_PLUGIN_PROJECT=/literal/$(exit 2)\n",
-  );
+  const settings = main();
+  assert.equal(settings.CODEX_VERSION, "0.178.0");
+  assert.equal(settings.SD_CODEX_LOCAL, "/opt/Codex Tools/codex");
+  assert.equal(settings.SD_PLUGIN_PROJECT, "/literal/$(exit 2)");
+  assert.equal(settings.SD_CODEX_MODEL, "gpt-6.2-sol");
+  assert.equal(main({ SD_CODEX_MODEL: "gpt-6.3-astra" }).SD_CODEX_MODEL, "gpt-6.3-astra");
+  assert.equal(main({ SD_CODEX_MODEL: "" }).SD_CODEX_MODEL, "");
 });
 
 await test("Codex version selection distinguishes a new image from verified compatibility", async (t) => {

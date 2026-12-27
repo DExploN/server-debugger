@@ -4,7 +4,6 @@ import {
   Chat,
   ChatStoreContext,
   Composer,
-  NewChat,
   Servers,
   createChatStore,
   useChatStore,
@@ -51,6 +50,8 @@ function Workbench() {
   const [selectedId, setSelectedId] = useState<string>();
   const [opening, setOpening] = useState<{ id?: string }>();
   const [creating, setCreating] = useState(false);
+  const [createFailed, setCreateFailed] = useState(false);
+  const createPending = useRef(false);
   const selectionRevision = useRef(0);
   const toggle = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLButtonElement>(null);
@@ -148,17 +149,23 @@ function Workbench() {
     if (drawerOpen) dismissDrawer();
   }
 
-  async function createChat(modelId: string) {
+  async function createChat() {
+    if (!ready || changing || createPending.current) return;
+    createPending.current = true;
+    setCreating(true);
     const revision = ++selectionRevision.current;
-    setChanging(true);
-    setError(undefined);
+    setCreateFailed(false);
     try {
-      const id = await ide.openChat("Новый чат", modelId);
-      if (revision === selectionRevision.current) setOpening({ id });
-      setCreating(false);
-      if (drawerOpen) dismissDrawer();
+      const id = await ide.openChat("Новый чат");
+      if (revision === selectionRevision.current) {
+        setOpening({ id });
+        if (drawerOpen) dismissDrawer();
+      }
+    } catch {
+      setCreateFailed(true);
     } finally {
-      setChanging(false);
+      createPending.current = false;
+      setCreating(false);
     }
   }
 
@@ -240,6 +247,16 @@ function Workbench() {
     }
   }, [session, terminalViews]);
 
+  const createFeedback = creating ? (
+    <p className="create-chat-feedback" role="status">
+      Загружается каталог моделей для нового чата…
+    </p>
+  ) : createFailed ? (
+    <p className="create-chat-feedback" role="alert">
+      Не удалось создать чат. Каталог моделей недоступен или пуст. Повторите попытку.
+    </p>
+  ) : null;
+
   function thread(terminalToggle?: React.ReactNode) {
     return (
       <>
@@ -276,6 +293,7 @@ function Workbench() {
           )}
           {terminalToggle}
         </header>
+        {!sidebarVisible && createFeedback}
         <div id="thread">
           <div id="messages" data-chat-id={active?.id} className="thread-width">
             {status && <p role="status">{status}</p>}
@@ -327,12 +345,15 @@ function Workbench() {
         <button
           type="button"
           className="new-chat"
-          disabled={!ready || changing}
-          onClick={() => setCreating(true)}
+          disabled={!ready || changing || creating || !!opening}
+          onClick={() => {
+            createChat().catch(() => setCreateFailed(true));
+          }}
         >
           <Icon name="new" />
           Новый чат
         </button>
+        {sidebarVisible && createFeedback}
         <button
           type="button"
           className="sidebar-item"
@@ -361,14 +382,6 @@ function Workbench() {
         )}
       </main>
 
-      {creating && (
-        <NewChat
-          ready={ready}
-          onCreate={createChat}
-          onClose={() => setCreating(false)}
-          fallbackFocus={sidebarFocusTarget}
-        />
-      )}
       {searchOpen && (
         <Dialog
           title="Поиск по чатам"

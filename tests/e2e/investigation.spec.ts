@@ -11,8 +11,8 @@ test("private log lookup follows the original operation and living chat", async 
     BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900);
   });
   const [chatId, other] = await page.evaluate(async () => {
-    const chat = await window.ide.openChat("Утилита", "fixture");
-    const other = await window.ide.openChat("Другой чат", "fixture");
+    const chat = await window.ide.openChat("Утилита");
+    const other = await window.ide.openChat("Другой чат");
     for (const id of [chat, other]) await window.ide.setServers(id, ["stage"]);
     return [chat, other];
   });

@@ -91,6 +91,7 @@ export function registerIpc({
   let binding: Binding | undefined;
   let subscription: Subscription | undefined;
   let terminalSubscription: TerminalSubscription | undefined;
+  let openingChat: AbortController | undefined;
   let catalogRequest: { id: string; controller: AbortController } | undefined;
   let exportRequest: AbortController | undefined;
 
@@ -131,6 +132,7 @@ export function registerIpc({
     const previous = binding;
     binding = undefined;
     catalogRequest?.controller.abort();
+    openingChat?.abort();
     exportRequest?.abort();
     if (previous?.confirmed) {
       comparisons?.bind(false);
@@ -364,22 +366,39 @@ export function registerIpc({
       if (catalogRequest?.id === requestId) catalogRequest.controller.abort();
       return accepted;
     }, "requestId"),
-    [sessionChannels.openChat]: withAction(
-      ({ title, modelId }) => {
-        if (!isSessionIdentifier(title) || !isSessionIdentifier(modelId)) return denied;
-        const id = actions.openChat(title, modelId);
-        return isSessionIdentifier(id) ? { ok: true, value: id } : denied;
+    [sessionChannels.openChat]: serviceAction(
+      listModels,
+      async (list, { title }, current) => {
+        if (!isSessionIdentifier(title) || (openingChat && !openingChat.signal.aborted))
+          return denied;
+        const controller = new AbortController();
+        openingChat = controller;
+        try {
+          const models = await list(controller.signal);
+          if (!current() || controller.signal.aborted || !isModelCatalog(models) || !models.length)
+            return denied;
+          actions.updateModels(models);
+          const id = actions.openChat(title);
+          return isSessionIdentifier(id) ? { ok: true, value: id } : denied;
+        } finally {
+          if (openingChat === controller) openingChat = undefined;
+        }
       },
       "title",
-      "modelId",
     ),
     [sessionChannels.setModel]: withAction(
-      ({ chatId, modelId }) => {
-        if (!isSessionIdentifier(chatId) || !isSessionIdentifier(modelId)) return denied;
-        return complete(actions.setModel(chatId, modelId));
+      ({ chatId, modelId, effort }) => {
+        if (
+          !isSessionIdentifier(chatId) ||
+          !isSessionIdentifier(modelId) ||
+          !isSessionIdentifier(effort)
+        )
+          return denied;
+        return complete(actions.setModel(chatId, modelId, effort));
       },
       "chatId",
       "modelId",
+      "effort",
     ),
     [sessionChannels.setServers]: withAction(
       (value) => {

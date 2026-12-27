@@ -112,7 +112,7 @@ test("real App Server verifies the clean configuration and requires login", asyn
   expect(existsSync(seen?.sessionDirectory ?? "")).toBe(false);
 });
 
-test("projects visible model IDs across pages and closes an aborted catalog read", async () => {
+test("projects visible model IDs and ordered efforts across pages and closes an aborted catalog read", async () => {
   const directory = await scratch();
   const context = codexContext({
     directory,
@@ -145,6 +145,11 @@ test("projects visible model IDs across pages and closes an aborted catalog read
                   displayName: "Sol",
                   hidden: false,
                   isDefault: false,
+                  supportedReasoningEfforts: ["high", "low", "medium"].map((reasoningEffort) => ({
+                    reasoningEffort,
+                    description: reasoningEffort,
+                  })),
+                  defaultReasoningEffort: "high",
                 };
                 if (!frame.params.cursor)
                   return {
@@ -175,8 +180,20 @@ test("projects visible model IDs across pages and closes an aborted catalog read
     },
   };
   expect(await readModelCatalog(await openAgent(scripted))).toEqual([
-    { id: "sol", displayName: "Sol", isDefault: false },
-    { id: "astra", displayName: "Astra", isDefault: false },
+    {
+      id: "sol",
+      displayName: "Sol",
+      isDefault: false,
+      levels: ["high", "low", "medium"],
+      recommended: "high",
+    },
+    {
+      id: "astra",
+      displayName: "Astra",
+      isDefault: false,
+      levels: ["high", "low", "medium"],
+      recommended: "high",
+    },
   ]);
   expect(calls.filter(({ method }) => method === "model/list").map(({ params }) => params)).toEqual(
     [{ includeHidden: false }, { includeHidden: false, cursor: "page-2" }],
@@ -400,10 +417,22 @@ test("adapter keeps policy and history when switching models on a real thread", 
   const firstModel = "gpt-6.2-sol";
   const nextModel = "gpt-6.3-astra";
   desktop.updateModels([
-    { id: firstModel, displayName: "Sol", isDefault: true },
-    { id: nextModel, displayName: "Astra", isDefault: false },
+    {
+      id: firstModel,
+      displayName: "Sol",
+      isDefault: true,
+      levels: ["medium", "high"],
+      recommended: "high",
+    },
+    {
+      id: nextModel,
+      displayName: "Astra",
+      isDefault: false,
+      levels: ["medium", "high"],
+      recommended: "medium",
+    },
   ]);
-  const chatId = desktop.openChat("Fixture", firstModel);
+  const chatId = desktop.openChat("Fixture");
   const scope = desktop.contextScope(chatId);
   const search = vi.fn(() => []);
   const routing = {
@@ -578,7 +607,7 @@ test("adapter keeps policy and history when switching models on a real thread", 
     });
   expect(search).toHaveBeenCalledExactlyOnceWith(scope, "fixture");
   await expect.poll(() => agent.snapshot(chatId)?.turns[0]?.status).toBe("completed");
-  desktop.setModel(chatId, nextModel);
+  desktop.setModel(chatId, nextModel, "high");
   await expect(agent.sendMessage(chatId, "reject-before-start")).rejects.toMatchObject({
     code: "TURN_FAILED",
   });
@@ -589,11 +618,15 @@ test("adapter keeps policy and history when switching models on a real thread", 
   await expect.poll(() => agent.snapshot(chatId)?.turns[1]?.status).toBe("completed");
   expect(provider.requests[2]).toMatchObject({
     model: nextModel,
+    reasoning: expect.objectContaining({ effort: "high" }),
     input: expect.arrayContaining([diagnosticAttachment]),
   });
   expect(JSON.stringify(provider.requests[2])).toContain("retain-this-input");
   expect(JSON.stringify(provider.requests[2])).toContain("Fixture answer");
-  expect(provider.requests[0]).toMatchObject({ model: firstModel });
+  expect(provider.requests[0]).toMatchObject({
+    model: firstModel,
+    reasoning: expect.objectContaining({ effort: "medium" }),
+  });
 
   const failedTurn = await agent.sendMessage(chatId, "reject-on-provider");
   await expect
@@ -603,11 +636,15 @@ test("adapter keeps policy and history when switching models on a real thread", 
       { id: nextTurn, status: "completed" },
       { id: failedTurn, status: "failed" },
     ]);
-  expect(calls.filter(({ method }) => method === "thread/start")).toHaveLength(1);
+  expect(calls.filter(({ method }) => method === "thread/start")).toEqual([
+    expect.objectContaining({ params: expect.objectContaining({ model: firstModel }) }),
+  ]);
+  expect(desktop.selectedModel(chatId)).toMatchObject({ id: nextModel, effort: "high" });
   expect(calls.filter(({ method }) => method === "turn/start").map(({ params }) => params)).toEqual(
     [firstModel, nextModel, nextModel, nextModel].map((model) =>
       expect.objectContaining({
         model,
+        effort: model === firstModel ? "medium" : "high",
         threadId: session.threadId,
         approvalPolicy: "never",
         environments: [],

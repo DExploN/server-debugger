@@ -224,16 +224,7 @@ build:
 	test -x "$$output/package/server-debugger"; test -x "$$output/package/start"; \
 	test -s "$$output/mockup/chat.js"; \
 	rm -rf -- "$$output/dist"; \
-	printf '%s\n' '#!/bin/sh' 'set -eu' \
-		'here=$$(CDPATH= cd -- "$$(dirname -- "$$0")" && pwd -P)' \
-		"package=\"\$$here/builds/$${output##*/}/package\"" \
-		'settings=$$(env -u NODE_OPTIONS -u NODE_PATH "$$package/resources/node" "$$here/../scripts/local-settings.mjs" desktop "$$here/..")' \
-		'{ IFS= read -r version; IFS= read -r codex; IFS= read -r project; } <<SETTINGS' \
-		'$$settings' 'SETTINGS' \
-		'export CODEX_VERSION="$${CODEX_VERSION-$${version#*=}}"' \
-		'export SD_CODEX_LOCAL="$${SD_CODEX_LOCAL-$${codex#*=}}"' \
-		'export SD_PLUGIN_PROJECT="$${SD_PLUGIN_PROJECT-$${project#*=}}"' \
-		'export SD_PROFILE="$$here/profile"' 'exec "$$package/start" "$$@"' > "$$output/start"; \
+	env -u NODE_OPTIONS -u NODE_PATH node scripts/local-settings.mjs launcher "$${output##*/}" > "$$output/start"; \
 	chmod 755 "$$output/start"; \
 	test ! -L "$$local_dir/mockup"; mkdir -p -- "$$local_dir/mockup"; \
 	mv -Tf -- "$$output/mockup/chat.js" "$$local_dir/mockup/chat.js"; \

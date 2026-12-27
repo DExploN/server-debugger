@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { Ide, SessionView } from "../../../contracts/session";
+import type { Ide, SelectedModel, SessionView } from "../../../contracts/session";
 import { ide } from "../../platform/ide";
 
 export interface ChatProps {
@@ -12,11 +12,17 @@ interface Draft {
   readonly error?: string;
 }
 
+interface ModelChange {
+  readonly pending?: SelectedModel;
+  readonly failed?: boolean;
+}
+
 interface View {
   readonly session?: SessionView;
   readonly ready: boolean;
   readonly failed: boolean;
   readonly drafts: ReadonlyMap<string, Draft>;
+  readonly modelChanges: ReadonlyMap<string, ModelChange>;
 }
 
 const emptyDraft: Draft = { text: "" };
@@ -24,12 +30,13 @@ const initial: View = {
   ready: false,
   failed: false,
   drafts: new Map(),
+  modelChanges: new Map(),
 };
 
 export function createChatStore(api: Ide = ide) {
   let view = initial;
   let latest: SessionView | undefined;
-  let retry: (() => void) | undefined;
+  let retry: (() => Promise<void>) | undefined;
   let release: (() => void) | undefined;
   const listeners = new Set<() => void>();
 
@@ -40,16 +47,12 @@ export function createChatStore(api: Ide = ide) {
 
   function start() {
     let active = true;
-    let reading = false;
+    let reading: Promise<void> | undefined;
     let dirty = false;
     let retried = false;
 
-    async function refresh() {
-      dirty = true;
-      retried = false;
-      if (view.ready || view.failed) publish({ ...view, ready: false, failed: false });
-      if (reading) return;
-      reading = true;
+    async function read() {
+      await Promise.resolve();
       do {
         dirty = false;
         try {
@@ -62,13 +65,16 @@ export function createChatStore(api: Ide = ide) {
             const previous = latest;
             latest = next;
             const drafts = new Map<string, Draft>();
+            const modelChanges = new Map<string, ModelChange>();
             if (previous?.sessionId === next.sessionId) {
               for (const { id } of next.chats) {
                 const draft = view.drafts.get(id);
                 if (draft) drafts.set(id, draft);
+                const change = view.modelChanges.get(id);
+                if (change) modelChanges.set(id, change);
               }
             }
-            publish({ session: next, drafts, ready: true, failed: false });
+            publish({ session: next, drafts, modelChanges, ready: true, failed: false });
           } else {
             publish({ ...view, session: latest, ready: true, failed: false });
           }
@@ -77,6 +83,7 @@ export function createChatStore(api: Ide = ide) {
           if (retried)
             publish({
               drafts: view.drafts,
+              modelChanges: view.modelChanges,
               ready: false,
               failed: true,
             });
@@ -86,7 +93,15 @@ export function createChatStore(api: Ide = ide) {
           }
         }
       } while (active && dirty);
-      reading = false;
+      reading = undefined;
+    }
+
+    function refresh() {
+      dirty = true;
+      retried = false;
+      if (view.ready || view.failed) publish({ ...view, ready: false, failed: false });
+      reading ??= read();
+      return reading;
     }
 
     function invalidate() {
@@ -94,13 +109,14 @@ export function createChatStore(api: Ide = ide) {
         if (active)
           publish({
             drafts: view.drafts,
+            modelChanges: view.modelChanges,
             ready: false,
             failed: true,
           });
       });
     }
 
-    retry = invalidate;
+    retry = refresh;
     const unsubscribe = api.onChange(invalidate);
     invalidate();
     return () => {
@@ -118,9 +134,18 @@ export function createChatStore(api: Ide = ide) {
     publish({ ...view, drafts });
   }
 
+  function saveModelChange(chatId: string, change?: ModelChange) {
+    const modelChanges = new Map(view.modelChanges);
+    if (change) modelChanges.set(chatId, change);
+    else modelChanges.delete(chatId);
+    publish({ ...view, modelChanges });
+  }
+
   return {
     getSnapshot: () => view,
-    retry: () => retry?.(),
+    retry(this: void) {
+      retry?.().catch(() => {});
+    },
     subscribe(this: void, listener: () => void) {
       listeners.add(listener);
       release ??= start();
@@ -136,11 +161,33 @@ export function createChatStore(api: Ide = ide) {
       const current = view.drafts.get(chatId) ?? emptyDraft;
       save(chatId, { ...current, text });
     },
+    async setModel(chatId: string, model: SelectedModel) {
+      const running = view.modelChanges.get(chatId)?.pending;
+      saveModelChange(chatId, { pending: model });
+      if (running) return;
+      let next: SelectedModel | undefined = model;
+      while (next) {
+        let failed = false;
+        try {
+          await api.setModel(chatId, next.id, next.effort);
+        } catch {
+          failed = true;
+        }
+        if (view.modelChanges.get(chatId)?.pending === next) await retry?.();
+        const pending = view.modelChanges.get(chatId)?.pending;
+        if (pending === next) {
+          saveModelChange(chatId, failed ? { failed } : undefined);
+          return;
+        }
+        next = pending;
+      }
+    },
     async send(chatId: string) {
       const chat = view.session?.chats.find(({ id }) => id === chatId);
       const draft = view.drafts.get(chatId);
       if (
         !view.ready ||
+        view.modelChanges.get(chatId)?.pending ||
         !chat?.serverIds.length ||
         !draft?.text.trim() ||
         draft.pending ||
@@ -189,12 +236,13 @@ export function useSession() {
 }
 
 export function useChat(chatId: string) {
-  const { session, drafts, ready } = useSession();
+  const { session, drafts, modelChanges, ready } = useSession();
   const chat = session?.chats.find(({ id }) => id === chatId);
   const servers = session?.targetImport?.servers ?? [];
   return {
     chat,
     draft: drafts.get(chatId) ?? emptyDraft,
+    modelChange: modelChanges.get(chatId),
     ready,
     servers,
     targetImport: session?.targetImport,

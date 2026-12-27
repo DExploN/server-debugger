@@ -18,20 +18,21 @@ test("creates and switches models by chat, then restores the selection on reload
     if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
     await newChat.click();
   }
-  const dialog = page.getByRole("dialog", { name: "Новый чат" });
   const snapshot = () => page.evaluate(() => window.ide.snapshot());
+  await desktop.evaluate(() => desktopTest.holdModelRetry());
   await openNewChat();
-  await expect(dialog.getByRole("radio", { name: "Fixture" })).toBeChecked();
-  await page.keyboard.press("Escape");
-  await expect(newChat).toBeFocused();
+  await expect(page.locator("#sidebar").getByRole("alert")).toContainText(
+    "Каталог моделей недоступен или пуст.",
+  );
   expect((await snapshot()).chats).toEqual([]);
-
+  await desktop.evaluate(() => desktopTest.releaseModelRetry());
   await openNewChat();
-  await dialog.getByRole("button", { name: "Создать чат" }).click();
-  const fixture = page.getByRole("button", { name: "Модель чата: Fixture" });
+  const fixture = page.getByRole("button", { name: "Модель чата: Fixture, medium", exact: true });
   await expect(fixture).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Новый чат" })).toHaveCount(0);
   const [chat] = (await snapshot()).chats;
   if (!chat) throw new Error("Missing first chat");
+  expect(chat.serverIds).toEqual([]);
   await page.evaluate(({ id, server }) => window.ide.setServers(id, [server]), {
     id: chat.id,
     server: stage.id,
@@ -39,7 +40,6 @@ test("creates and switches models by chat, then restores the selection on reload
   const draft = page.getByRole("textbox", { name: "Сообщение" });
   await draft.fill("Черновик первого чата");
   await desktop.evaluate(() => desktopTest.holdModelRetry());
-  await fixture.focus();
   await fixture.press("Enter");
   const retry = page.getByRole("button", { name: "Повторить загрузку" });
   await expect(retry).toBeVisible();
@@ -49,26 +49,44 @@ test("creates and switches models by chat, then restores the selection on reload
   await expect(fixture).toBeFocused();
   await expect(page.getByText("Загружается список моделей…")).toBeVisible();
   await desktop.evaluate(() => desktopTest.releaseModelRetry());
-  const option = page.getByRole("button", { name: "Astra", exact: true });
-  await expect(option).toBeVisible();
-  await option.focus();
-  await option.press("Escape");
-  await expect(fixture).toBeFocused();
-  await fixture.press("Enter");
-  await option.focus();
-  await option.press("Enter");
-  const astra = page.getByRole("button", { name: "Модель чата: Astra" });
+
+  const models = page.getByRole("combobox", { name: "Модель", exact: true });
+  const effort = page.getByRole("slider", { name: "Усилие", exact: true });
+  await expect(models).toHaveValue("fixture");
+  await page.keyboard.press("Tab");
+  await expect(models).toBeFocused();
+  await models.press("End");
+  await expect(models).toHaveValue("astra");
+  await expect(effort).toHaveAttribute("aria-valuetext", "xhigh");
+  await page.keyboard.press("Tab");
+  await expect(effort).toBeFocused();
+  await effort.press("ArrowLeft");
+  const astra = page.getByRole("button", { name: "Модель чата: Astra, high", exact: true });
   await expect(astra).toBeVisible();
+  await expect(effort).toHaveAttribute("aria-valuetext", "high");
+  await effort.press("Escape");
+  await expect(astra).toBeFocused();
+  await expect(effort).toHaveCount(0);
   await expect(draft).toHaveValue("Черновик первого чата");
-  expect((await snapshot()).chats[0]?.serverIds).toEqual([stage.id]);
+  await expect
+    .poll(async () => (await snapshot()).chats[0])
+    .toMatchObject({
+      serverIds: [stage.id],
+      model: { id: "astra", effort: "high" },
+    });
 
   await openNewChat();
-  await dialog.getByRole("button", { name: "Создать чат" }).click();
   await expect(fixture).toBeVisible();
-  expect((await snapshot()).chats.map(({ model }) => model?.id)).toEqual(["astra", "fixture"]);
+  if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+  await page.locator("#chats button").first().click();
+  await expect(astra).toBeVisible();
+  await expect(draft).toHaveValue("Черновик первого чата");
   await page.reload();
   await expect(astra).toBeVisible();
-  expect((await snapshot()).chats.map(({ model }) => model?.id)).toEqual(["astra", "fixture"]);
+  expect((await snapshot()).chats.map(({ model }) => [model?.id, model?.effort])).toEqual([
+    ["astra", "high"],
+    ["fixture", "medium"],
+  ]);
 });
 
 test("preserves access requests in one document and revokes them on reload", async ({
@@ -129,11 +147,18 @@ test("preserves access requests in one document and revokes them on reload", asy
   await expect(
     page.evaluate(async (url) => (await fetch(url)).text(), pathToFileURL(file).href),
   ).rejects.toThrow(/Failed to fetch/);
-  const id = await page.evaluate(() => window.ide.openChat("Diagnostics", "fixture"));
+  const id = await page.evaluate(() => window.ide.openChat("Diagnostics"));
   const chat = {
     id,
     title: "Diagnostics",
-    model: { id: "fixture", displayName: "Fixture", isDefault: true },
+    model: {
+      id: "fixture",
+      displayName: "Fixture",
+      isDefault: false,
+      levels: ["low", "medium", "high"],
+      recommended: "low",
+      effort: "medium",
+    },
     serverIds: [],
     containerRequests: [],
   };
@@ -221,7 +246,7 @@ test("imported SSH aliases survive a read error and lose selection when removed"
     const refresh = () => desktop.evaluate(() => desktopTest.refreshTargets());
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await expect.poll(async () => (await read()).targetImport?.status).toBe("ready");
-    const id = await page.evaluate(() => window.ide.openChat("Imported", "fixture"));
+    const id = await page.evaluate(() => window.ide.openChat("Imported"));
     const draft = page.getByRole("textbox", { name: "Сообщение" });
     await draft.fill("Синтетическая диагностика");
     await button("Серверы").click();

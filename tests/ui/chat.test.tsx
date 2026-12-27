@@ -16,11 +16,32 @@ const listeners = new Set<() => void>();
 const snapshot = vi.fn(() => Promise.resolve(session));
 const openChat = vi.fn(() => Promise.resolve("C"));
 const models = [
-  { id: "sol", displayName: "Sol", isDefault: false },
-  { id: "astra", displayName: "Astra", isDefault: false },
+  {
+    id: "sol",
+    displayName: "Sol",
+    isDefault: false,
+    levels: ["low", "medium", "high"],
+    recommended: "high",
+  },
+  {
+    id: "astra",
+    displayName: "Astra",
+    isDefault: true,
+    levels: ["high", "xhigh", "max"],
+    recommended: "xhigh",
+  },
 ];
 const listModels = vi.fn(async () => models);
-const setModel = vi.fn(async () => {});
+const setModel = vi.fn(async (chatId: string, modelId: string, effort: string) => {
+  const model = models.find(({ id }) => id === modelId)!;
+  change({
+    ...session,
+    revision: session.revision + 1,
+    chats: session.chats.map((chat) =>
+      chat.id === chatId ? { ...chat, model: { ...model, effort } } : chat,
+    ),
+  });
+});
 const sendMessage = vi.fn(async () => "turn");
 
 function change(value: SessionView) {
@@ -144,19 +165,7 @@ function enter(options: KeyboardEventInit = {}) {
 }
 
 test("Enter sends once and a rejected send preserves the text", async () => {
-  session = { ...session, chats: session.chats.map((chat) => ({ ...chat, model: models[0]! })) };
   await act(async () => root.render(<Shell />));
-  async function rejectModel() {
-    setModel.mockRejectedValueOnce(new Error("refused"));
-    await act(async () => button("Модель чата: Sol").click());
-    await act(async () => button("Astra").click());
-    expect(mount.querySelector('[role="alert"]')?.textContent).toBe("Не удалось изменить модель.");
-  }
-  await rejectModel();
-  await act(async () => button("Модель чата: Sol").click());
-  await act(async () => button("Sol").click());
-  expect(mount.querySelector('[role="alert"]')).toBeNull();
-  await rejectModel();
   act(() => type("   "));
   act(() => {
     enter();
@@ -240,37 +249,116 @@ test("retries reading without a session mutation and preserves the draft", async
   expect(button("Отправить").disabled).toBe(false);
 });
 
-test("retries an empty model catalog and requires an explicit choice without a default", async () => {
+test("one click creates a chat, pending creation is deduplicated, and errors preserve the chat", async () => {
   const reply = Promise.withResolvers<string>();
-  openChat.mockReturnValueOnce(reply.promise);
-  listModels.mockResolvedValueOnce([]);
+  openChat.mockRejectedValueOnce(new Error("empty catalog")).mockReturnValueOnce(reply.promise);
   await act(async () => root.render(<Shell />));
   act(() => type("Черновик A"));
   await act(async () => button("Новый чат").click());
-  expect(document.querySelector("dialog")?.textContent).toContain("Список моделей пуст.");
-  expect(button("Создать чат").disabled).toBe(true);
-  await act(async () => button("Повторить загрузку").click());
-  expect(button("Создать чат").disabled).toBe(true);
-  act(() => document.querySelector<HTMLInputElement>('dialog input[type="radio"]')?.click());
-  act(() => button("Создать чат").click());
-  expect(openChat).toHaveBeenCalledExactlyOnceWith("Новый чат", "sol");
-  act(() => button("B").click());
-  act(() => type("Черновик B"));
+  expect(mount.querySelector('[role="alert"]')?.textContent).toContain(
+    "Каталог моделей недоступен или пуст",
+  );
+  expect(mount.querySelector("h1")?.textContent).toBe("A");
+  expect(draft().value).toBe("Черновик A");
+  act(() => {
+    const create = button("Новый чат");
+    create.click();
+    create.click();
+  });
+  expect(openChat.mock.calls).toEqual([["Новый чат"], ["Новый чат"]]);
+  expect(document.querySelector("dialog")).toBeNull();
   await act(async () => {
     change({
       ...session,
       revision: 2,
       chats: [
         ...session.chats,
-        { id: "C", title: "Новый чат", serverIds: [], containerRequests: [] },
+        {
+          id: "C",
+          title: "Новый чат",
+          serverIds: [],
+          containerRequests: [],
+          model: { ...models[0]!, effort: "medium" },
+        },
       ],
     });
     reply.resolve("C");
   });
-  expect(mount.querySelector("h1")?.textContent).toBe("B");
-  expect(draft().value).toBe("Черновик B");
+  expect(mount.querySelector("h1")?.textContent).toBe("Новый чат");
+  expect(button("Модель чата: Sol, medium")).toBeDefined();
+  expect(draft().value).toBe("");
   act(() => button("A").click());
   expect(draft().value).toBe("Черновик A");
+});
+
+test("queues rapid effort updates, blocks sending, and restores the confirmed pair on refusal", async () => {
+  session = {
+    ...session,
+    chats: session.chats.map((chat) => ({
+      ...chat,
+      model: { ...models[0]!, effort: "medium" },
+    })),
+  };
+  const held = Promise.withResolvers<void>();
+  const commit = setModel.getMockImplementation()!;
+  setModel.mockImplementationOnce(async (id, model, effort) => {
+    await held.promise;
+    await commit(id, model, effort);
+  });
+  await act(async () => root.render(<Shell />));
+  act(() => type("Сохранённый ввод"));
+  await act(async () => button("Модель чата: Sol, medium").click());
+  function selectModel(id: string) {
+    const select = mount.querySelector("select")!;
+    select.value = id;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  function effort(index: number) {
+    const input = mount.querySelector<HTMLInputElement>('input[type="range"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      input,
+      String(index),
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  act(() => selectModel("astra"));
+  expect(button("Модель чата: Astra, xhigh")).toBeDefined();
+  act(() => effort(0));
+  act(() => effort(2));
+  expect(button("Модель чата: Astra, max")).toBeDefined();
+  expect(button("Отправить").disabled).toBe(true);
+  act(() => {
+    enter();
+  });
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(setModel).toHaveBeenCalledExactlyOnceWith("A", "astra", "xhigh");
+  await act(async () => held.resolve());
+  expect(setModel.mock.calls.at(-1)).toEqual(["A", "astra", "max"]);
+  expect(session.chats[0]?.model).toMatchObject({ id: "astra", effort: "max" });
+  expect(button("Отправить").disabled).toBe(false);
+
+  await act(async () => effort(0));
+  await act(async () => selectModel("sol"));
+  expect(session.chats[0]?.model).toMatchObject({ id: "sol", effort: "high" });
+  setModel.mockRejectedValueOnce(new Error("refused"));
+  await act(async () => effort(0));
+  expect(mount.querySelector('[role="alert"]')?.textContent).toBe(
+    "Не удалось изменить модель и effort.",
+  );
+  expect(button("Модель чата: Sol, high")).toBeDefined();
+  expect(draft().value).toBe("Сохранённый ввод");
+
+  act(() => button("Модель чата: Sol, high").click());
+  listModels.mockResolvedValueOnce([
+    { ...models[0]!, levels: ["medium", "low"], recommended: "low" },
+  ]);
+  await act(async () => button("Модель чата: Sol, high").click());
+  expect(mount.textContent).toContain("Текущий effort больше недоступен");
+  expect(mount.querySelector('input[type="range"]')).toBeNull();
+  expect(session.chats[0]?.model?.effort).toBe("high");
+  await act(async () => button("Выбрать low").click());
+  expect(session.chats[0]?.model?.effort).toBe("low");
+  expect(mount.querySelector('input[type="range"]')?.getAttribute("aria-valuetext")).toBe("low");
 });
 
 test("a disconnected historical turn does not indicate waiting", async () => {

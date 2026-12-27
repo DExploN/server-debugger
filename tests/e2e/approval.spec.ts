@@ -16,8 +16,8 @@ test("legacy hostname alias editions require a fresh approval through the window
         BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900);
       });
       const [a, b] = await page.evaluate(async () => {
-        const a = await window.ide.openChat("Edition A", "fixture");
-        const b = await window.ide.openChat("Edition B", "fixture");
+        const a = await window.ide.openChat("Edition A");
+        const b = await window.ide.openChat("Edition B");
         await window.ide.setServers(a, ["stage"]);
         await window.ide.setServers(b, ["prod"]);
         return [a, b];
@@ -65,10 +65,7 @@ test("container access and template consent are independent through the desktop 
 }) => {
   const page = await desktop.firstWindow();
   const [a, b] = await page.evaluate(async () => {
-    const ids = [
-      await window.ide.openChat("A", "fixture"),
-      await window.ide.openChat("B", "fixture"),
-    ];
+    const ids = [await window.ide.openChat("A"), await window.ide.openChat("B")];
     for (const id of ids) await window.ide.setServers(id, ["stage"]);
     return ids;
   });
@@ -180,7 +177,7 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
 }) => {
   const page = await desktop.firstWindow();
   const chat = await page.evaluate(async () => {
-    const id = await window.ide.openChat("Проверка", "fixture");
+    const id = await window.ide.openChat("Проверка");
     await window.ide.setServers(id, ["stage", "prod"]);
     return id;
   });
@@ -383,7 +380,7 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
 test("SSH client names follow the same review as other unknown commands", async ({ desktop }) => {
   const page = await desktop.firstWindow();
   const chat = await page.evaluate(async () => {
-    const id = await window.ide.openChat("Commands", "fixture");
+    const id = await window.ide.openChat("Commands");
     await window.ide.setServers(id, ["stage"]);
     return id;
   });

@@ -1,4 +1,5 @@
 import type { AgentMessage, AgentSessionView, AgentTurn, TurnId } from "../../contracts/agent.js";
+import type { SelectedModel } from "../../contracts/session.js";
 import type { ResultDisclosure } from "../../contracts/results.js";
 import type { ChatId, Scope, Session } from "../session.js";
 
@@ -17,7 +18,7 @@ export interface AgentConnection {
   startTurn(
     text: string,
     authorized: () => boolean,
-    model?: string,
+    selection?: Pick<SelectedModel, "id" | "effort">,
   ): Promise<AgentTurn & { partial?: boolean }>;
   interrupt(threadId: string, turnId: TurnId, authorized: () => boolean): Promise<void>;
   // The host must verify profile, isolation and catalog compatibility before restoring.
@@ -273,15 +274,15 @@ export function createAgentSessions(
       [...chat.turns.values()].some(({ status }) => status === "inProgress")
     )
       throw new Error("Chat unavailable");
-    const model = desktop.modelId(chatId);
+    const selection = desktop.selectedModel(chatId);
     chat.busy = true;
     try {
       chat.buffered = { events: [], textLength: 0 };
       const permitted = () => authorized() && !context.signal.revoked && canSend(chatId);
-      const link = chat.link ?? (await connect(chat, context, permitted, undefined, model));
+      const link = chat.link ?? (await connect(chat, context, permitted, undefined, selection?.id));
       const connected = () => !context.signal.revoked && chat.link === link;
       if (!permitted() || !connected()) throw new Error("Chat unavailable");
-      const turn = await link.port.startTurn(text, () => permitted() && connected(), model);
+      const turn = await link.port.startTurn(text, () => permitted() && connected(), selection);
       if (!connected() || !chat.buffered || chat.turns.has(turn.id))
         throw new Error("Turn unavailable");
       chat.partial ||= turn.partial === true;

@@ -60,7 +60,7 @@ export type VerifiedSession = Readonly<
     startTurn(
       text: string,
       authorized?: () => boolean,
-      model?: string,
+      selection?: Parameters<AgentConnection["startTurn"]>[2],
     ): ReturnType<AgentConnection["startTurn"]>;
   }
 >;
@@ -392,12 +392,34 @@ export async function openAgent(
         );
         if (!Array.isArray(page.data)) throw new CodexError("POLICY_UNVERIFIED");
         for (const entry of page.data as unknown[]) {
-          const { model, displayName, isDefault, hidden } = record(entry);
+          const {
+            model,
+            displayName,
+            isDefault,
+            hidden,
+            supportedReasoningEfforts,
+            defaultReasoningEffort,
+          } = record(entry);
           if (hidden === true) continue;
-          if (!isSessionIdentifier(model) || !isSessionIdentifier(displayName))
+          const levels = Array.isArray(supportedReasoningEfforts)
+            ? supportedReasoningEfforts.map((option: unknown) => record(option).reasoningEffort)
+            : [];
+          if (
+            !isSessionIdentifier(model) ||
+            !isSessionIdentifier(displayName) ||
+            !levels.every(isSessionIdentifier) ||
+            !isSessionIdentifier(defaultReasoningEffort) ||
+            !levels.includes(defaultReasoningEffort)
+          )
             throw new CodexError("POLICY_UNVERIFIED");
           if (!models.has(model))
-            models.set(model, { id: model, displayName, isDefault: isDefault === true });
+            models.set(model, {
+              id: model,
+              displayName,
+              isDefault: isDefault === true,
+              levels,
+              recommended: defaultReasoningEffort,
+            });
           if (models.size > maxModels) throw new CodexError("POLICY_UNVERIFIED");
         }
         if (page.nextCursor == null) return [...models.values()];
@@ -532,7 +554,7 @@ export async function openAgent(
         if (requestedThread !== threadId || !current()) throw new CodexError("DENIED");
         await rpc({ method: "turn/interrupt", params: { threadId, turnId } }, "DENIED", current);
       },
-      async startTurn(text: string, authorized = () => true, model?: string) {
+      async startTurn(text: string, authorized = () => true, selection) {
         if (
           starting ||
           closed ||
@@ -557,7 +579,7 @@ export async function openAgent(
               method: "turn/start",
               params: {
                 threadId,
-                ...(model !== undefined && { model }),
+                ...(selection && { model: selection.id, effort: selection.effort }),
                 environments: [],
                 approvalPolicy: "never",
                 ...(local && { approvalsReviewer: "user" }),

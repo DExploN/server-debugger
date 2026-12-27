@@ -7,7 +7,7 @@ const stage = "proxy_read_timeout 60s;";
 
 async function openComparison(page: Page) {
   const chat = await page.evaluate(async () => {
-    const id = await window.ide.openChat("Конфигурации", "fixture");
+    const id = await window.ide.openChat("Конфигурации");
     await window.ide.setServers(id, ["stage", "prod"]);
     return id;
   });
@@ -59,7 +59,7 @@ test("the comparison survives a chat switch and is revoked with its tool revisio
 }) => {
   const page = await desktop.firstWindow();
   const chat = await openComparison(page);
-  await page.evaluate(() => window.ide.openChat("Другой чат", "fixture"));
+  await page.evaluate(() => window.ide.openChat("Другой чат"));
   await desktop.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900);
   });

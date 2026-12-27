@@ -58,23 +58,44 @@ it("detaches failed recovery before awaiting cleanup", async () => {
   expect(unsupported.port.startTurn).not.toHaveBeenCalled();
 });
 
-it("validates chat models and captures the selected model before opening the connection", async () => {
+it("validates the chat pair and captures it before opening the connection", async () => {
   const desktop = createSession([], "fixture");
-  desktop.updateModels([
-    { id: "sol", displayName: "Sol", isDefault: true },
-    { id: "astra", displayName: "Astra", isDefault: false },
-  ]);
-  const chatId = desktop.openChat("A", "sol");
-  const other = desktop.openChat("B", "sol");
-  expect(() => desktop.openChat("Invalid", "outside-catalog")).toThrow("Unknown model");
-  expect(() => desktop.setModel(chatId, "outside-catalog")).toThrow("Unknown model");
-  expect(() => desktop.setModel("foreign:chat:1", "astra")).toThrow("Unknown chat");
+  const models = [
+    {
+      id: "sol",
+      displayName: "Sol",
+      isDefault: false,
+      levels: ["medium", "high"],
+      recommended: "high",
+    },
+    {
+      id: "astra",
+      displayName: "Astra",
+      isDefault: true,
+      levels: ["high", "xhigh"],
+      recommended: "xhigh",
+    },
+  ];
+  desktop.updateModels(models);
+  const chatId = desktop.openChat("A");
+  const other = desktop.openChat("B");
+  expect(() => desktop.setModel(chatId, "outside-catalog", "medium")).toThrow("Unknown model");
+  expect(() => desktop.setModel(chatId, "astra", "medium")).toThrow("Unsupported effort");
+  expect(() => desktop.setModel("foreign:chat:1", "astra", "high")).toThrow("Unknown chat");
+  for (const setting of ["astra", "", "unknown"]) {
+    const configured = createSession([], "configured", setting);
+    configured.updateModels(models);
+    expect(configured.selectedModel(configured.openChat("Configured"))).toMatchObject(
+      setting === "astra" ? { id: "astra", effort: "xhigh" } : { id: "sol", effort: "medium" },
+    );
+    await configured.close();
+  }
   const connection = peer();
   const opening = Promise.withResolvers<AgentConnection>();
   const open = vi.fn(() => opening.promise);
   const sessions = createAgentSessions(desktop, open);
   const sending = sessions.sendMessage(chatId, "first");
-  desktop.setModel(chatId, "astra");
+  desktop.setModel(chatId, "astra", "xhigh");
   expect(open).toHaveBeenCalledExactlyOnceWith(
     desktop.contextScope(chatId),
     undefined,
@@ -84,17 +105,25 @@ it("validates chat models and captures the selected model before opening the con
   opening.resolve(connection.port);
   connection.start.resolve(active);
   await sending;
-  expect(connection.port.startTurn).toHaveBeenLastCalledWith("first", expect.any(Function), "sol");
-  desktop.setModel(chatId, "sol");
-  desktop.setModel(chatId, "astra");
+  expect(connection.port.startTurn).toHaveBeenLastCalledWith(
+    "first",
+    expect.any(Function),
+    expect.objectContaining({ id: "sol", effort: "medium" }),
+  );
+  desktop.setModel(chatId, "sol", "high");
+  desktop.setModel(chatId, "astra", "xhigh");
   connection.emit({ kind: "turn", threadId: "thread", turn: { ...active, status: "completed" } });
   connection.port.startTurn.mockResolvedValueOnce({ ...active, id: "second", status: "completed" });
   await sessions.sendMessage(chatId, "next");
-  expect(connection.port.startTurn).toHaveBeenLastCalledWith("next", expect.any(Function), "astra");
+  expect(connection.port.startTurn).toHaveBeenLastCalledWith(
+    "next",
+    expect.any(Function),
+    expect.objectContaining({ id: "astra", effort: "xhigh" }),
+  );
   expect(open).toHaveBeenCalledOnce();
-  expect(desktop.snapshot().chats.map(({ id, model }) => [id, model?.id])).toEqual([
-    [chatId, "astra"],
-    [other, "sol"],
+  expect(desktop.snapshot().chats.map(({ id, model }) => [id, model?.id, model?.effort])).toEqual([
+    [chatId, "astra", "xhigh"],
+    [other, "sol", "medium"],
   ]);
   await desktop.close();
 });

@@ -92,9 +92,10 @@ test("reject stale document", async () => {
 });
 
 test("cancels the bound model request and rejects catalog replies from a replaced document", async () => {
-  const pending =
-    Promise.withResolvers<readonly { id: string; displayName: string; isDefault: boolean }[]>();
-  const models = [{ id: "sol", displayName: "Sol", isDefault: true }];
+  const models = [
+    { id: "sol", displayName: "Sol", isDefault: true, levels: ["medium"], recommended: "medium" },
+  ];
+  const pending = Promise.withResolvers<readonly (typeof models)[number][]>();
   const list = vi.fn(async (_signal: AbortSignal) => models as readonly (typeof models)[number][]);
   list.mockReturnValueOnce(pending.promise);
   const { actions, bind, invoke, contents } = setup(undefined, list);
@@ -119,7 +120,18 @@ test("cancels the bound model request and rejects catalog replies from a replace
 });
 
 test("chat commands require the current binding and validate their IPC arguments", async () => {
-  const { actions, bind, contents, invoke, startNavigation, commitNavigation } = setup();
+  const { actions, bind, contents, invoke, startNavigation, commitNavigation } = setup(
+    undefined,
+    async () => [
+      {
+        id: "fixture",
+        displayName: "Fixture",
+        isDefault: true,
+        levels: ["medium"],
+        recommended: "medium",
+      },
+    ],
+  );
   const oldFrame = contents.mainFrame;
   const stale = await bind("stale");
   startNavigation();
@@ -129,22 +141,20 @@ test("chat commands require the current binding and validate their IPC arguments
   const cases = [
     {
       port: "openChat",
-      valid: { title: "Diagnostics", modelId: "fixture" },
-      invalid: [
-        { title: "Diagnostics" },
-        { title: "Diagnostics", modelId: "" },
-        { title: 42, modelId: "fixture" },
-      ],
-      arguments: ["Diagnostics", "fixture"],
+      valid: { title: "Diagnostics" },
+      invalid: [{ title: "Diagnostics", modelId: "fixture" }, { title: 42 }],
+      arguments: ["Diagnostics"],
     },
     {
       port: "setModel",
-      valid: { chatId: "chat-id", modelId: "fixture" },
+      valid: { chatId: "chat-id", modelId: "fixture", effort: "medium" },
       invalid: [
-        { chatId: "chat-id", modelId: null },
-        { chatId: "", modelId: "fixture" },
+        { chatId: "chat-id", modelId: "fixture" },
+        { chatId: "chat-id", modelId: "fixture", effort: null },
+        { chatId: "chat-id", modelId: null, effort: "medium" },
+        { chatId: "", modelId: "fixture", effort: "medium" },
       ],
-      arguments: ["chat-id", "fixture"],
+      arguments: ["chat-id", "fixture", "medium"],
     },
     {
       port: "setServers",

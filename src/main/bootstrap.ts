@@ -43,7 +43,11 @@ async function startDesktop() {
   await app.whenReady();
   const sessionId = randomUUID();
   const home = app.getPath("home");
-  const session = createSession({ status: "loading", revision: 0, targets: [] }, sessionId);
+  const session = createSession(
+    { status: "loading", revision: 0, targets: [] },
+    sessionId,
+    process.env.SD_CODEX_MODEL,
+  );
   const catalog = createCatalog(parseManifest);
   const templateGrants = await openTemplateGrants(
     join(app.getPath("userData"), "template-grants.json"),

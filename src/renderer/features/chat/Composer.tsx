@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { maxMessageLength } from "../../../contracts/agent";
+import type { ModelView } from "../../../contracts/session";
 import { ide } from "../../platform/ide";
 import { Icon } from "../../ui/Icon";
 import { useChat, useChatStore, type ChatProps } from "./store";
@@ -7,11 +8,11 @@ import { ModelCatalog } from "./Models";
 
 export function Composer({ chatId }: ChatProps) {
   const store = useChatStore();
-  const { chat, draft, ready, servers, targetImport, turn } = useChat(chatId);
+  const { chat, draft, modelChange, ready, servers, targetImport, turn } = useChat(chatId);
   const [request, setRequest] = useState<"stop" | "resume">();
   const [error, setError] = useState<string>();
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [changingModel, setChangingModel] = useState(false);
+  const model = modelChange?.pending ?? chat?.model;
   const pickerId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const unavailable = chat?.agent?.availability === "unavailable";
@@ -26,23 +27,18 @@ export function Composer({ chatId }: ChatProps) {
     unavailable ||
     !servers.length ||
     importing ||
-    Boolean(draft.pending || turn || reconnect || request || changingModel);
+    Boolean(draft.pending || turn || reconnect || request || modelChange?.pending);
 
   function closePicker() {
     setPickerOpen(false);
     trigger.current?.focus();
   }
 
-  async function chooseModel(id: string) {
-    closePicker();
-    setError(undefined);
-    if (id === chat?.model?.id) return;
-    setChangingModel(true);
-    try {
-      await ide.setModel(chatId, id);
-    } finally {
-      setChangingModel(false);
-    }
+  function chooseModel(choice: ModelView, effort: string) {
+    if (choice.id === model?.id && effort === model.effort) return;
+    store
+      .setModel(chatId, { ...choice, effort })
+      .catch(() => setError("Не удалось изменить модель и effort."));
   }
 
   function send() {
@@ -107,6 +103,7 @@ export function Composer({ chatId }: ChatProps) {
             Выбрать серверы
           </button>
         )}
+      {modelChange?.failed && <p role="alert">Не удалось изменить модель и effort.</p>}
       {(error || draft.error) && <p role="alert">{error ?? draft.error}</p>}
       <form
         className="composer"
@@ -138,7 +135,7 @@ export function Composer({ chatId }: ChatProps) {
           }}
         />
         <div className="compose-actions">
-          {chat?.model && (
+          {model && (
             <div
               className="model-picker"
               onBlur={(event) => {
@@ -155,41 +152,95 @@ export function Composer({ chatId }: ChatProps) {
                 type="button"
                 className="model-trigger"
                 ref={trigger}
-                aria-label={`Модель чата: ${chat.model.displayName}`}
+                aria-label={`Модель чата: ${model.displayName}, ${model.effort}`}
                 aria-expanded={pickerOpen}
                 aria-controls={pickerOpen ? pickerId : undefined}
-                aria-disabled={changingModel}
-                onClick={() => {
-                  if (!changingModel) setPickerOpen(!pickerOpen);
-                }}
+                onClick={() => setPickerOpen(!pickerOpen)}
               >
-                {chat.model.displayName}
-                <Icon name="chevron" />
+                {model.displayName} <span>{model.effort}</span>
               </button>
               {pickerOpen && (
                 <div
                   id={pickerId}
                   className="model-menu"
                   role="group"
-                  aria-label="Модель со следующего хода"
+                  aria-label="Модель и effort для следующих ходов"
                 >
-                  <p>Модель со следующего хода</p>
-                  <ModelCatalog onRetry={() => trigger.current?.focus()}>
-                    {(models) =>
-                      models.map(({ id, displayName }) => (
-                        <button
-                          type="button"
-                          key={id}
-                          aria-pressed={chat.model?.id === id}
-                          onClick={() => {
-                            chooseModel(id).catch(() => setError("Не удалось изменить модель."));
-                          }}
-                        >
-                          {displayName}
-                        </button>
-                      ))
-                    }
-                  </ModelCatalog>
+                  <div className="effort-controls">
+                    <output aria-live="off">{model.effort}</output>
+                    <ModelCatalog onRetry={() => trigger.current?.focus()}>
+                      {(models) => {
+                        if (!models.length) return null;
+                        const listed = models.find(({ id }) => id === model.id);
+                        const index = listed?.levels.indexOf(model.effort) ?? -1;
+                        return (
+                          <>
+                            <select
+                              aria-label="Модель"
+                              value={model.id}
+                              onChange={(event) => {
+                                const choice = models.find(
+                                  ({ id }) => id === event.currentTarget.value,
+                                );
+                                if (choice)
+                                  chooseModel(
+                                    choice,
+                                    choice.levels.includes(model.effort)
+                                      ? model.effort
+                                      : choice.recommended,
+                                  );
+                              }}
+                            >
+                              {!listed && (
+                                <option value={model.id} disabled>
+                                  {model.displayName}
+                                </option>
+                              )}
+                              {models.map(({ id, displayName }) => (
+                                <option key={id} value={id}>
+                                  {displayName}
+                                </option>
+                              ))}
+                            </select>
+                            {!listed && <p>Этой модели больше нет в каталоге.</p>}
+                            {listed && index < 0 && (
+                              <>
+                                <p>Текущий effort больше недоступен для этой модели.</p>
+                                <button
+                                  type="button"
+                                  onClick={() => chooseModel(listed, listed.recommended)}
+                                >
+                                  Выбрать {listed.recommended}
+                                </button>
+                              </>
+                            )}
+                            {listed && index >= 0 && (
+                              <input
+                                type="range"
+                                aria-label="Усилие"
+                                aria-valuetext={model.effort}
+                                min={0}
+                                max={listed.levels.length - 1}
+                                step={1}
+                                value={index}
+                                onChange={(event) => {
+                                  const effort = listed.levels[event.currentTarget.valueAsNumber];
+                                  if (effort !== undefined) chooseModel(listed, effort);
+                                }}
+                              />
+                            )}
+                            {listed && (
+                              <div aria-hidden="true">
+                                {listed.levels.map((level) => (
+                                  <span key={level}>{level}</span>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      }}
+                    </ModelCatalog>
+                  </div>
                 </div>
               )}
             </div>

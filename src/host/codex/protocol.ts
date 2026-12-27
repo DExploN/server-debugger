@@ -66,6 +66,7 @@ type RequestParams = {
   "turn/start": {
     threadId: string;
     model?: string | null;
+    effort?: string | null;
     input: readonly TextInput[];
     cwd?: string;
     approvalPolicy?: "never";
@@ -331,7 +332,12 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
               string(model.model) &&
               string(model.displayName) &&
               boolean(model.hidden) &&
-              boolean(model.isDefault),
+              boolean(model.isDefault) &&
+              string(model.defaultReasoningEffort) &&
+              Array.isArray(model.supportedReasoningEfforts) &&
+              model.supportedReasoningEfforts.every(
+                (option: unknown) => object(option) && string(option.reasoningEffort),
+              ),
           ),
       );
       break;
@@ -565,6 +571,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
           params,
           "threadId",
           "model",
+          "effort",
           "input",
           "cwd",
           "approvalPolicy",
@@ -574,6 +581,7 @@ export function decodeRequest(frame: unknown): ClientRequest {
         ) &&
           string(params.threadId) &&
           optional(params, "model", nullableString) &&
+          optional(params, "effort", nullableString) &&
           Array.isArray(params.input) &&
           params.input.every(isTextInput) &&
           optional(params, "cwd", string) &&

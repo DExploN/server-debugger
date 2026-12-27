@@ -327,11 +327,10 @@ const ide: Ide = {
     if (!isSessionIdentifier(requestId)) throw new TypeError("Invalid catalog request");
     await mutate(sessionChannels.cancelModels, { requestId });
   },
-  async openChat(title, modelId) {
-    if (!isSessionIdentifier(title) || !isSessionIdentifier(modelId))
-      throw new TypeError("Invalid chat title or model ID");
+  async openChat(title) {
+    if (!isSessionIdentifier(title)) throw new TypeError("Invalid chat title");
     try {
-      const reply = await invokeBound(sessionChannels.openChat, { title, modelId });
+      const reply = await invokeBound(sessionChannels.openChat, { title });
       if (
         hasFields(reply, "ok", "value") &&
         reply.ok === true &&
@@ -344,10 +343,14 @@ const ide: Ide = {
     }
     throw new Error("Unable to open the chat");
   },
-  async setModel(chatId, modelId) {
-    if (!isSessionIdentifier(chatId) || !isSessionIdentifier(modelId))
-      throw new TypeError("Invalid chat or model ID");
-    await mutate(sessionChannels.setModel, { chatId, modelId });
+  async setModel(chatId, modelId, effort) {
+    if (
+      !isSessionIdentifier(chatId) ||
+      !isSessionIdentifier(modelId) ||
+      !isSessionIdentifier(effort)
+    )
+      throw new TypeError("Invalid chat or model selection");
+    await mutate(sessionChannels.setModel, { chatId, modelId, effort });
   },
   async setServers(chatId, serverIds, revision) {
     if (

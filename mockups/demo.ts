@@ -5,12 +5,12 @@ import { createTerminalJournal } from "../src/application/terminal";
 import { maxAgentTurns, type AgentTurn } from "../src/contracts/agent";
 import type { CommandPrompt, FilePrompt } from "../src/contracts/approval";
 import type { CompareProposal } from "../src/contracts/files";
-import type { Ide, SessionView } from "../src/contracts/session";
+import type { Ide, ModelView, SessionView } from "../src/contracts/session";
 
 type DemoChat = {
   id: string;
   title: string;
-  model: DemoModel;
+  model: ModelView;
   effort: string;
   serverIds: readonly string[];
   turns: AgentTurn[];
@@ -20,15 +20,13 @@ type DemoChat = {
 
 const sessionId = "mockup";
 const models = [
-  { id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", levels: ["low", "medium", "high"], recommended: "medium" },
-  { id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", levels: ["low", "medium", "high", "xhigh", "max"], recommended: "medium" },
-  { id: "demo-only-high", displayName: "Demo High", levels: ["high", "xhigh"], recommended: "high" },
-];
-type DemoModel = (typeof models)[number];
+  { isDefault: false, id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", levels: ["low", "medium", "high"], recommended: "high" },
+  { isDefault: true, id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", levels: ["low", "medium", "high", "xhigh", "max"], recommended: "medium" },
+  { isDefault: false, id: "demo-only-high", displayName: "Demo High", levels: ["high", "xhigh"], recommended: "high" },
+] satisfies ModelView[];
 // В макете параметр ссылки заменяет SD_CODEX_MODEL из .env.
-const preferred = new URLSearchParams(location.search).get("SD_CODEX_MODEL") ?? "gpt-6.3-astra";
+const preferred = new URLSearchParams(location.search).get("SD_CODEX_MODEL");
 const initialModel = models.find(({ id }) => id === preferred) ?? models[0]!;
-const catalog = models.map(({ id, displayName }) => ({ id, displayName, isDefault: id === initialModel.id }));
 const servers = ["prod-web", "stage-web"].map((id) => ({ id, label: id }));
 const path = "/etc/nginx/nginx.conf";
 const configs = new Map([
@@ -255,7 +253,7 @@ window.ide = {
     const current = [...chats.values()].map((chat) => ({
       id: chat.id,
       title: chat.title,
-      model: catalog.find(({ id }) => id === chat.model.id)!,
+      model: { ...chat.model, effort: chat.effort },
       serverIds: chat.serverIds,
       containerRequests: [],
       ...(chat.turns.length && { agent: agent(chat) }),
@@ -274,23 +272,21 @@ window.ide = {
     return () => listeners.delete(listener);
   },
   async listModels() {
-    return catalog;
+    return models;
   },
   async cancelModels() {},
-  async openChat(title, modelId) {
-    const model = models.find(({ id }) => id === modelId);
-    if (!model) throw new Error("Unknown model");
-    const chat = createChat(title, model);
+  async openChat(title) {
+    const chat = createChat(title);
     chats.set(chat.id, chat);
     notify();
     return chat.id;
   },
-  async setModel(chatId, modelId) {
+  async setModel(chatId, modelId, effort) {
     const model = models.find(({ id }) => id === modelId);
     const chat = chats.get(chatId);
-    if (!chat || !model) throw new Error("Unknown chat or model");
+    if (!chat || !model?.levels.includes(effort)) throw new Error("Invalid model selection");
     chat.model = model;
-    if (!model.levels.includes(chat.effort)) chat.effort = model.recommended;
+    chat.effort = effort;
     notify();
   },
   async closeChat(chatId) {
@@ -434,54 +430,5 @@ window.ide = {
   async decideTemplate() {},
   async replyFields() {},
 } satisfies Ide;
-
-// До изменения Shell используем штатную форму для открытия и выбора нового чата.
-function previewModelPicker() {
-  const create = document.querySelector<HTMLButtonElement>(".model-footer button[type=submit]:enabled");
-  if (create) {
-    create.click();
-    return;
-  }
-  const chat = chats.get(document.querySelector<HTMLElement>("#messages")?.dataset.chatId ?? "");
-  const trigger = document.querySelector<HTMLButtonElement>(".model-trigger");
-  if (!chat || !trigger) return;
-
-  const caption = () => {
-    trigger.dataset.effort = chat.effort;
-    trigger.setAttribute("aria-label", `Модель чата: ${chat.model.displayName}, ${chat.effort}`);
-  };
-  caption();
-  const menu = document.querySelector(".model-menu");
-  if (!menu || menu.querySelector(".effort-controls")) return;
-  const template = document.querySelector<HTMLTemplateElement>("#effort-picker")!;
-  menu.append(template.content.cloneNode(true));
-  const select = menu.querySelector("select")!;
-  const slider = menu.querySelector("input")!;
-  for (const model of models) select.add(new Option(model.displayName, model.id));
-  select.value = chat.model.id;
-  const update = () => {
-    const { levels } = chat.model;
-    slider.max = String(levels.length - 1);
-    slider.value = String(levels.indexOf(chat.effort));
-    slider.setAttribute("aria-valuetext", chat.effort);
-    menu.querySelector("output")!.value = chat.effort;
-    menu.querySelector(".effort-controls div")!.replaceChildren(...levels.map((level) => {
-      const tick = document.createElement("span");
-      tick.textContent = level;
-      return tick;
-    }));
-    caption();
-  };
-  select.onchange = async () => {
-    await window.ide.setModel(chat.id, select.value);
-    update();
-  };
-  slider.oninput = () => {
-    chat.effort = chat.model.levels[slider.valueAsNumber]!;
-    update();
-  };
-  update();
-}
-new MutationObserver(previewModelPicker).observe(document.body, { childList: true, subtree: true });
 
 createRoot(document.getElementById("root")!).render(createElement(Shell));

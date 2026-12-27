@@ -157,6 +157,11 @@ svg {
   box-shadow: 0 1px 2px #00000006;
 }
 
+.create-chat-feedback {
+  margin: 4px 12px 8px;
+  font-size: 13px;
+}
+
 .sidebar-item {
   width: 100%;
   justify-content: flex-start;
@@ -304,6 +309,12 @@ svg {
 .model-trigger {
   max-width: 100%;
   font-size: 13px;
+  background: var(--soft);
+  border-radius: 20px;
+}
+
+.model-trigger span {
+  color: var(--secondary);
 }
 
 .model-picker + .send {
@@ -318,10 +329,10 @@ svg {
   width: min(240px, 70vw);
   max-height: min(260px, 55vh);
   overflow: auto;
-  padding: 8px;
+  padding: 12px 16px;
   background: white;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 16px;
   box-shadow: 0 8px 24px #171d2a22;
 }
 
@@ -330,15 +341,42 @@ svg {
   font-size: 13px;
 }
 
-.model-menu button {
-  justify-content: flex-start;
-  width: 100%;
+.effort-controls {
+  display: grid;
+  gap: 6px;
+  text-align: center;
 }
 
-.model-menu button[aria-pressed="true"],
-.model-option:has(input:checked) {
+.effort-controls output {
   color: var(--blue);
-  background: #f1f5ff;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.effort-controls select {
+  max-width: 100%;
+  margin: auto;
+  padding: 3px 8px;
+  font: inherit;
+  color: var(--secondary);
+  border: none;
+  border-radius: 8px;
+  background: var(--soft);
+}
+
+.effort-controls input {
+  width: 100%;
+  margin: 6px 0 0;
+  accent-color: var(--blue);
+}
+
+.effort-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--secondary);
+  font-size: 11px;
 }
 
 .send {
@@ -402,30 +440,6 @@ svg {
   overflow: auto;
   scroll-padding-block: 4px;
   padding: 0 24px 22px;
-}
-
-.model-options {
-  max-height: 55vh;
-  overflow: auto;
-  border: 0;
-  margin: 0;
-  padding: 4px;
-}
-
-.model-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.model-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 12px;
 }
 
 .dialog-body input[type="search"],

@@ -17,10 +17,21 @@ const session = createSession(
   "local",
 );
 const models = [
-  { id: "fixture", displayName: "Fixture", isDefault: true },
-  { id: "astra", displayName: "Astra", isDefault: false },
+  {
+    id: "fixture",
+    displayName: "Fixture",
+    isDefault: false,
+    levels: ["low", "medium", "high"],
+    recommended: "low",
+  },
+  {
+    id: "astra",
+    displayName: "Astra",
+    isDefault: true,
+    levels: ["high", "xhigh"],
+    recommended: "xhigh",
+  },
 ];
-session.updateModels(models);
 let emptyCatalog = false;
 let modelRetry:
   | { promise: Promise<typeof models>; resolve(value: typeof models): void }

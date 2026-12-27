@@ -1,5 +1,5 @@
 import type { Grants } from "../domain/access";
-import type { ModelView } from "../contracts/session";
+import type { ModelView, SelectedModel } from "../contracts/session";
 import type { ActionGuard } from "./approval";
 import { createTerminalJournal } from "./terminal";
 
@@ -53,7 +53,7 @@ interface SessionSnapshot {
   chats: {
     id: ChatId;
     title: string;
-    model?: ModelView;
+    model?: SelectedModel;
     serverIds: string[];
     containerRequests: ContainerRequest[];
   }[];
@@ -69,10 +69,10 @@ type Release = () => Promise<void>;
 
 export interface Session {
   readonly terminal: ReturnType<typeof createTerminalJournal<Scope>>;
-  openChat(title: string, modelId?: string): ChatId;
+  openChat(title: string): ChatId;
   updateModels(models: readonly ModelView[]): void;
-  setModel(id: ChatId, modelId: string): void;
-  modelId(id: ChatId): string | undefined;
+  setModel(id: ChatId, modelId: string, effort: string): void;
+  selectedModel(id: ChatId): SelectedModel | undefined;
   setServers(id: ChatId, ids: readonly string[], revision?: number): void;
   updateTargets(this: void, snapshot: TargetImport): void;
   selectedAliases(this: void, scope: Scope): readonly string[];
@@ -312,7 +312,7 @@ export function createContainerRequests(
 
 interface Chat {
   readonly title: string;
-  model?: ModelView;
+  model?: SelectedModel;
   readonly grants: Grants;
   readonly cleanup: Set<Promise<void>>;
   readonly failures: unknown[];
@@ -356,6 +356,7 @@ let nextSessionId = 0;
 export function createSession(
   targets: readonly Target[] | TargetImport,
   sessionId = `local:${++nextSessionId}`,
+  preferredModel?: string,
 ): Session {
   let imported = "status" in targets ? targets : undefined;
   let registry = new Map(
@@ -363,7 +364,7 @@ export function createSession(
   );
   let registryRevision = 0;
   const chats = new Map<ChatId, Chat>();
-  let models = new Map<string, ModelView>();
+  let models: Map<string, ModelView> | undefined;
   const scopes = new WeakMap<Scope, { chat: Chat; state: ScopeState }>();
   const listeners = new Set<Listener>();
   const closingChats = new Map<ChatId, Promise<void>>();
@@ -546,7 +547,7 @@ export function createSession(
   }
 
   function requireModel(id: string) {
-    const model = models.get(id);
+    const model = models?.get(id);
     if (!model) throw new Error("Unknown model");
     return model;
   }
@@ -554,23 +555,29 @@ export function createSession(
   return {
     terminal,
     updateModels(catalog) {
-      models = new Map(catalog.map((model) => [model.id, { ...model }]));
+      models = new Map(catalog.map((model) => [model.id, { ...model, levels: [...model.levels] }]));
     },
-    setModel(id, modelId) {
+    setModel(id, modelId, effort) {
       const chat = chats.get(id);
       if (!chat) throw new Error("Unknown chat");
       const model = requireModel(modelId);
-      if (chat.model !== model) {
-        chat.model = model;
+      if (!model.levels.includes(effort)) throw new Error("Unsupported effort");
+      if (chat.model?.id !== modelId || chat.model.effort !== effort) {
+        chat.model = { ...model, effort };
         changed();
       }
     },
-    modelId(id) {
-      return chats.get(id)?.model?.id;
+    selectedModel(id) {
+      return chats.get(id)?.model;
     },
-    openChat(title, modelId) {
+    openChat(title) {
       if (closingSession) throw new Error("Session is closed");
-      const model = modelId === undefined ? undefined : requireModel(modelId);
+      const initial = models?.get(preferredModel ?? "") ?? models?.values().next().value;
+      if (models && !initial) throw new Error("Empty model catalog");
+      const model = initial && {
+        ...initial,
+        effort: initial.levels.includes("medium") ? "medium" : initial.recommended,
+      };
       const id = `${sessionId}:chat:${++nextChatId}`;
       const state = newScope(id, 0);
       const chat: Chat = {

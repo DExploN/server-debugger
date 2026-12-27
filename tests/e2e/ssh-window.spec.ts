@@ -162,11 +162,6 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
       if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
       await page.locator("button.new-chat").click();
-      const createChat = page.getByRole("button", { name: "Создать чат" });
-      const dialog = page.getByRole("dialog", { name: "Новый чат" });
-      await expect(dialog.getByRole("radio").first()).toBeVisible();
-      if (!(await createChat.isEnabled())) await dialog.getByRole("radio").first().check();
-      await createChat.click();
       await expect.poll(async () => (await snapshot()).chats.length).toBe(1);
       const initial = await snapshot();
       const [chat] = initial.chats;

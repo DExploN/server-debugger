@@ -83,13 +83,13 @@ export const ide: Ide = {
     if ((await window.ide.cancelModels(requestId)) !== undefined)
       throw new Error("Invalid catalog cancellation response");
   },
-  async openChat(title, modelId) {
-    const id: unknown = await window.ide.openChat(title, modelId);
+  async openChat(title) {
+    const id: unknown = await window.ide.openChat(title);
     if (!isSessionIdentifier(id)) throw new Error("Invalid chat ID");
     return id;
   },
-  async setModel(chatId, modelId) {
-    if ((await window.ide.setModel(chatId, modelId)) !== undefined)
+  async setModel(chatId, modelId, effort) {
+    if ((await window.ide.setModel(chatId, modelId, effort)) !== undefined)
       throw new Error("Invalid model selection response");
   },
   async setServers(chatId, serverIds, revision) {
