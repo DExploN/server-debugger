@@ -4,6 +4,7 @@
   "description": "SSH wrapper for grep -aF. Search one remote file by passing the server alias as target, an absolute file path as path, and a literal string as pattern. In a pipeline, grep searches the preceding stage's output and takes only pattern.",
   "version": "1.1.0",
   "sdkVersion": "1.0.0",
+  "allowedArgs": ["-E", "-F", "-i", "-v", "-w", "-x", "-o", "-n", "-c", "-l", "-H", "-h", "-m", "-A", "-B", "-C"],
   "input": {
     "target": {
       "type": "string",

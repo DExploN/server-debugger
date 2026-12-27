@@ -1,4 +1,5 @@
-import { readUtilitySpec } from "../../domain/action";
+import { readCommandRules } from "../../domain/read-command";
+import { checkReadCommand } from "../../domain/policy";
 import { commandCalls, parseCommandInput } from "../command-input";
 import type { createCatalog } from "../plugins/catalog";
 import type { ActionGuard, ActionKey } from "../ports";
@@ -35,31 +36,54 @@ export function createCommandTurn(session: Session, catalog: Catalog, binding: B
     seen.set(callId, { identity, targetId });
 
     const calls = [...commandCalls(request.command)];
-    const checkRevisions = () => {
-      for (const call of calls) {
+    const declarations = () => {
+      const utilities = [];
+      for (const { call, stdin } of calls) {
         if (call.kind === "pipeline") {
           if (call.revision !== commandPipelineRevision) return stale;
           continue;
         }
         const tool = catalog.describe(scope, call.toolId);
-        if (
-          !tool ||
-          tool.program ||
-          (!readUtilitySpec(call.toolId) && !["head", "tail", "sort"].includes(call.toolId))
-        )
+        if (!tool || tool.program || !tool.allowedArgs)
           return { status: "denied", code: "UNAVAILABLE" } as const;
         if (tool.revision !== call.revision) return stale;
+        const utility = {
+          id: call.toolId,
+          executable: tool.templates[0]?.executable,
+          allowedArgs: tool.allowedArgs,
+        };
+        utilities.push({ utility, args: call.args, stdin });
       }
+      return utilities;
     };
 
-    const refusal = checkRevisions();
-    if (refusal) return refusal;
+    const utilities = declarations();
+    if (!Array.isArray(utilities)) return utilities;
+    const permissions: string[] = [];
+    for (const { utility, args, stdin } of utilities) {
+      const checked = checkReadCommand(utility, args, stdin);
+      if (!checked.ok)
+        return { status: "denied", code: "INVALID", reason: checked.reason } as const;
+      permissions.push(checked.key);
+    }
+
+    const unchanged = () => {
+      const current = declarations();
+      return (
+        Array.isArray(current) &&
+        current.every(
+          ({ utility }, index) =>
+            readCommandRules(utility.id, utility.executable, utility.allowedArgs)?.key ===
+            permissions[index],
+        )
+      );
+    };
 
     const current = () =>
       parent.current() &&
       session.current(scope) &&
       session.actionScope(binding.scope, [request.target]) === scope &&
-      !checkRevisions();
+      unchanged();
     const guard: ActionGuard = {
       current,
       subscribe(cancel) {

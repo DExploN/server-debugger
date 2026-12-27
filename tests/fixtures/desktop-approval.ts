@@ -33,8 +33,11 @@ export async function desktopApproval(session: Session, directory: string, now: 
   const grants = await openTemplateGrants(join(directory, "template-grants.json"));
   const editions = await openTemplateGrants(join(directory, "plugin-grants.json"));
   const hostnameId = "hostname.legacy";
+  const { allowedArgs: _allowedArgs, ...shippedHostname } = parseManifest(
+    await readPluginManifest(process.cwd(), "hostname"),
+  );
   const hostnameManifest = {
-    ...parseManifest(await readPluginManifest(process.cwd(), "hostname")),
+    ...shippedHostname,
     id: hostnameId,
   };
   const digest = (value: unknown) =>

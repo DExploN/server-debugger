@@ -124,10 +124,13 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
   if (utf8Size(wireArgs) <= limits.inputBytes) return Object.freeze({ target, command });
 }
 
-export function* commandCalls(call: CommandCall): Generator<CommandCall> {
-  yield call;
+export function* commandCalls(
+  call: CommandCall,
+  stdin = false,
+): Generator<{ call: CommandCall; stdin: boolean }> {
+  yield { call, stdin };
   if (call.kind === "pipeline") {
-    for (const stage of call.args) yield* commandCalls(stage);
+    for (const [index, stage] of call.args.entries()) yield* commandCalls(stage, index > 0);
     return;
   }
   for (const word of call.args) {

@@ -4,6 +4,7 @@
   "description": "SSH wrapper for the standard cat command. Use this tool to read a file on the selected server. Pass the server alias as target and the absolute file path as path. Use cat followed by head in pipeline to limit the number of lines.",
   "version": "2.0.0",
   "sdkVersion": "1.0.0",
+  "allowedArgs": ["-n", "-b", "-s", "-E", "-T", "-v"],
   "input": {
     "target": {
       "type": "string",

@@ -5,9 +5,106 @@ import { expect, test } from "vitest";
 import { createSession } from "../../src/application/session";
 import { templateKey } from "../../src/application/templates";
 import type { Action, Plan, Template } from "../../src/domain/action";
-import { evaluate, type Facts } from "../../src/domain/policy";
+import { checkReadCommand, evaluate, type Facts } from "../../src/domain/policy";
 import { openTemplateGrants } from "../../src/host/storage/template-grants";
 import { prod, stage, targets } from "../fixtures/session";
+
+const reads = [
+  ["ls", "-a -A -l -h -d -t -S -r -i -n -1", ["-lah", "/var/log", "/tmp"], false],
+  ["cat", "-n -b -s -E -T -v", ["-nET", "--", "/var/log/a b"], false],
+  [
+    "grep",
+    "-E -F -i -v -w -x -o -n -c -l -H -h -m -A -B -C",
+    ["-Fm", "10", "--", "-x", "/var/log/a"],
+    false,
+  ],
+  ["head", "-n -c -q", ["-qn", "20"], true],
+  ["tail", "-n -c -q", ["-c", "131072", "/var/log/a"], false],
+  ["sort", "-r -u -n -h -f -k -t", ["-ru", "-k", "2.1,2.0", "-t", ":"], true],
+  ["hostname", "-s -f -I", ["-I"], false],
+  [
+    "ps",
+    "-e -p -u -C -o --sort --no-headers",
+    ["-eo", "pid,comm,%cpu", "--sort=-pcpu", "--no-headers"],
+    false,
+  ],
+  ["df", "-h -i -T -l -B --output", ["-lB", "1K", "--output=source,size", "/"], false],
+  ["du", "-h -s -x -d -B --apparent-size", ["-xhd", "5", "--apparent-size", "/var"], false],
+  ["printenv", "", ["APP_MODE"], false],
+] as const;
+
+test.each(reads)("checked read policy preserves exact %s arguments", (id, options, args, stdin) => {
+  const executable = `/usr/bin/${id}`;
+  const allowedArgs = options.split(" ").filter(Boolean);
+  const config = { id, executable, allowedArgs };
+  const checked = checkReadCommand(config, args, stdin);
+  expect(checked).toMatchObject({ ok: true, executable, args });
+  expect(
+    checkReadCommand({ ...config, allowedArgs: allowedArgs.toReversed() }, args, stdin),
+  ).toEqual(checked);
+  expect(
+    checkReadCommand({ ...config, allowedArgs: [...allowedArgs, "--help"] }, args, stdin),
+  ).toMatchObject({ ok: false });
+  expect(checkReadCommand({ ...config, executable: `/bin/${id}` }, args, stdin)).toMatchObject({
+    ok: false,
+  });
+});
+
+test("checked read policy rejects unsafe option values, operands and stdin combinations", () => {
+  const child = { _substitution: { toolId: "hostname", revision: "1", args: [] } };
+  const rejected = [
+    ["ls", ["-laR", "/var/log"], false],
+    ["cat", ["relative"], false],
+    ["grep", ["-F", "-x", "/var/log/a"], false],
+    ["grep", ["-EF", "pattern", "/var/log/a"], false],
+    ["grep", ["-A", "101", "pattern"], true],
+    ["grep", ["pattern", "/var/log/a"], true],
+    ["grep", [{ _raw: "*" }, "/var/log/a"], false],
+    ["grep", [{ _concat: ["-x", child] }, "/var/log/a"], false],
+    ["grep", [{ _concat: ["pattern\n", child] }, "/var/log/a"], false],
+    ["head", ["-n20", "/var/log/a"], false],
+    ["head", ["-n", "10", "-c", "20"], true],
+    ["tail", ["-n", "+1", "/var/log/a"], false],
+    ["tail", ["-n", "1"], false],
+    ["sort", ["-u"], false],
+    ["sort", ["-k", "0,1"], true],
+    ["sort", ["-t", "::"], true],
+    ["sort", ["-t", ":", "-t", ","], true],
+    ["hostname", ["server"], false],
+    ["hostname", ["-sf"], false],
+    ["ps", ["-eo", "args"], false],
+    ["ps", ["--sort=+cmd"], false],
+    ["ps", ["-u", "-1"], false],
+    ["ps", ["-p", "1e3"], false],
+    ["ps", ["-p", "0"], false],
+    ["ps", ["-p", { _raw: "1" }], false],
+    ["ps", ["-p", { _concat: ["+", child] }], false],
+    ["ps", ["-e", "--"], false],
+    ["df", ["--out=source"], false],
+    ["df", ["--output=source,device"], false],
+    ["df", ["--output=source,source"], false],
+    ["df", ["--output=source", "--output=source"], false],
+    ["df", ["-i", "--output=source"], false],
+    ["df", ["-B", "0"], false],
+    ["df", ["-B", "1B"], false],
+    ["du", ["-xd", "6", "/var"], false],
+    ["du", ["-d", "1", "/var"], false],
+    ["du", ["-x", "/var"], false],
+    ["printenv", [], false],
+    ["printenv", [{ _concat: ["APP", "_MODE"] }], false],
+  ] as const;
+  for (const [id, args, stdin] of rejected) {
+    const flags = reads.find(([utility]) => utility === id)?.[1] ?? "";
+    expect(
+      checkReadCommand(
+        { id, executable: `/usr/bin/${id}`, allowedArgs: flags.split(" ").filter(Boolean) },
+        args,
+        stdin,
+      ),
+      JSON.stringify([id, args, stdin]),
+    ).toMatchObject({ ok: false, reason: expect.any(String) });
+  }
+});
 
 test("template approval is independent", async () => {
   const privateDir = await mkdtemp(join(tmpdir(), "server-debugger-policy-"));

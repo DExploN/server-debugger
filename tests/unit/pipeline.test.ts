@@ -22,8 +22,9 @@ test("pipeline tools cannot declare stage arguments the caller cannot supply", (
 });
 
 test("a program cannot claim the head filter ID", () => {
+  const { allowedArgs: _allowedArgs, ...manifest } = headManifest;
   const program = {
-    ...headManifest,
+    ...manifest,
     templates: [],
     streams: [],
     entry: "entry.ts",
@@ -178,7 +179,7 @@ test("command input parses the same utility inside substitutions and pipelines",
   ] as const) {
     const parsed = parseCommandInput({ ...root, args: { target: "production", args: root.args } });
     if (!parsed) throw new Error("Expected valid command input");
-    expect([...commandCalls(parsed.command)].map(({ toolId }) => toolId)).toEqual(expected);
+    expect([...commandCalls(parsed.command)].map(({ call }) => call.toolId)).toEqual(expected);
   }
   expect(
     parseCommandInput({ ...grep, args: { target: "production", args: grep.args } })?.command,

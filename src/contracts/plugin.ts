@@ -32,6 +32,7 @@ export interface ToolSpec extends ToolSummary {
   readonly input: Readonly<Record<string, InputField>>;
   readonly capabilities: readonly (SdkCapability | "sftp")[];
   readonly program?: PluginProgram;
+  readonly allowedArgs?: readonly string[];
   readonly templates: readonly SshTemplate[];
   readonly result: {
     readonly type: "text" | "json";
@@ -251,7 +252,8 @@ export function parseManifest(raw: unknown): ToolSpec {
   const legacyEntry = hasFields(raw, ...manifestFields, "entry");
   if (legacyEntry) throw new ManifestError("UNSUPPORTED", "TypeScript plugins are unavailable");
   const hasEntry = hasFields(raw, ...manifestFields, "entry", "files");
-  if (!hasEntry && !hasFields(raw, ...manifestFields)) invalid("manifest");
+  const hasAllowedArgs = hasFields(raw, ...manifestFields, "allowedArgs");
+  if (!hasEntry && !hasAllowedArgs && !hasFields(raw, ...manifestFields)) invalid("manifest");
   const { id, name, description, version: release } = raw;
   if (
     !pluginId(id) ||
@@ -269,6 +271,14 @@ export function parseManifest(raw: unknown): ToolSpec {
   if (raw.sdkVersion !== sdkVersion) {
     throw new ManifestError("UNSUPPORTED", "Unsupported plugin SDK version");
   }
+  const allowedArgs = hasAllowedArgs
+    ? list(raw.allowedArgs, 64, "allowedArgs", (option) => {
+        if (typeof option !== "string" || !/^-(?:[A-Za-z0-9]|-[a-z][a-z0-9-]*)$/.test(option))
+          invalid("allowedArgs");
+        return option;
+      })
+    : undefined;
+  if (allowedArgs && new Set(allowedArgs).size !== allowedArgs.length) invalid("allowedArgs");
 
   const input = parsePluginInput(raw.input);
   const capabilities = list<ToolSpec["capabilities"][number]>(
@@ -425,6 +435,7 @@ export function parseManifest(raw: unknown): ToolSpec {
     input,
     capabilities,
     templates,
+    ...(allowedArgs && { allowedArgs }),
     result: { type: result.type, maxBytes: result.maxBytes },
     streams,
     ...(program && { program }),

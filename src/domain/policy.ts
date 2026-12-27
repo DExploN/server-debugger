@@ -11,6 +11,21 @@ import {
 } from "./action";
 import { containerOperation, containerRestartId, nginxLogsId } from "./container";
 import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
+import { readCommandRules, validateReadArgs, type ReadCommandWord } from "./read-command";
+
+export function checkReadCommand<Args extends readonly ReadCommandWord[]>(
+  utility: {
+    readonly id: string;
+    readonly executable: string | undefined;
+    readonly allowedArgs?: readonly string[];
+  },
+  args: Args,
+  stdin: boolean,
+) {
+  const rule = readCommandRules(utility.id, utility.executable, utility.allowedArgs);
+  if (!rule) return { ok: false, reason: "Untrusted command declaration" } as const;
+  return validateReadArgs(rule, args, stdin);
+}
 
 export type Verdict = "deny" | "clarify" | "confirm" | "warnOnce" | "auto";
 

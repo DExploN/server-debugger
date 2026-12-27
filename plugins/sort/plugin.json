@@ -4,6 +4,7 @@
   "description": "Pipeline wrapper for system sort. Sort lines from the previous stage. Set reverse to true for descending order and unique to true to remove duplicate lines.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
+  "allowedArgs": ["-r", "-u", "-n", "-h", "-f", "-k", "-t"],
   "input": {
     "target": { "type": "string", "required": true, "minLength": 1, "maxLength": 128 },
     "reverse": { "type": "boolean", "required": true },

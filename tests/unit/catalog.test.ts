@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
+import grepManifest from "../../plugins/grep/plugin.json";
 import hostnameManifest from "../../plugins/hostname/plugin.json";
 import headManifest from "../../plugins/head/plugin.json";
 import listManifest from "../../plugins/ls/plugin.json";
 import printenvManifest from "../../plugins/printenv/plugin.json";
+import psManifest from "../../plugins/ps/plugin.json";
 import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
@@ -177,7 +179,7 @@ test("catalog is not authority", async ({ profile }) => {
     await openCatalogFixture(profile);
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
   const raw = await readPluginManifest(projectRoot, "hostname");
-  const manifest = parseManifest(raw);
+  const { allowedArgs: _allowedArgs, ...manifest } = parseManifest(raw);
   const validArgs = { target: prod.alias };
   try {
     expect(catalog.register(raw)).toMatchObject({ code: "OK" });
@@ -657,4 +659,94 @@ test("internal command preparation binds target, revisions and the host repeat k
 test("the manifest leaves the underscore namespace to the command core", () => {
   const catalog = createCatalog(parseManifest);
   expect(catalog.register({ ...listManifest, id: "_pipeline" })).toMatchObject({ code: "INVALID" });
+});
+
+test("checked command catalog rejects widened declarations and validates every command position", async ({
+  onTestFinished,
+}) => {
+  const session = createSession(targets, "command-rules-fixture");
+  onTestFinished(() => session.close());
+  const chatId = session.openChat("Commands");
+  session.setServers(chatId, [prod.id]);
+  const scope = session.contextScope(chatId);
+  const catalog = createCatalog(parseManifest);
+  for (const manifest of [listManifest, grepManifest, psManifest, hostnameManifest]) {
+    expect(catalog.register(manifest)).toMatchObject({ code: "OK" });
+  }
+  expect(
+    catalog.register({
+      ...listManifest,
+      allowedArgs: [...listManifest.allowedArgs, "-R"],
+    }),
+  ).toMatchObject({ code: "UNSUPPORTED" });
+  expect(catalog.register({ ...grepManifest, allowedArgs: ["-F", "-F"] })).toMatchObject({
+    code: "INVALID",
+  });
+  const lsRevision = catalog.describe(scope, "ls")!.revision;
+  await expect(
+    catalog.refresh(
+      "ls",
+      async () => ({
+        raw: { ...listManifest, allowedArgs: [...listManifest.allowedArgs, "-R"] },
+      }),
+      async () => true,
+    ),
+  ).rejects.toThrow("UNSUPPORTED");
+  expect(catalog.describe(scope, "ls")?.revision).toBe(lsRevision);
+  const invokeTool = vi.fn();
+  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool });
+  const prepare = diagnostic.prepareCommandTurn({
+    profileId: "profile",
+    scope,
+    threadId: "thread",
+    turnId: "turn",
+  });
+  const guard = { current: () => true, subscribe: () => () => {} };
+  const command = (toolId: string, args: readonly unknown[]) => ({
+    toolId,
+    revision: toolId === "_pipeline" ? "1" : catalog.describe(scope, toolId)!.revision,
+    args,
+  });
+  const request = (id: string, { toolId, revision, args }: ReturnType<typeof command>) =>
+    prepare(id, { toolId, revision, args: { target: prod.alias, args } }, guard);
+
+  const grepArgs = ["-F", "--", "-x", "/var/log/app.log"];
+  expect(request("grep", command("grep", grepArgs))).toMatchObject({
+    status: "prepared",
+    input: { command: { args: grepArgs } },
+  });
+  const pid = {
+    _substitution: command("_pipeline", [
+      command("ls", ["-l", "/var/log"]),
+      command("grep", ["-o", "123"]),
+    ]),
+  };
+  expect(request("pid", command("ps", ["-p", pid]))).toMatchObject({ status: "prepared" });
+  const badPath = {
+    _concat: [
+      "/var/log/",
+      { _substitution: command("hostname", ["unwanted-operand"]) },
+      { _raw: "/*.log" },
+    ],
+  };
+  expect(request("bad-child", command("ls", [badPath]))).toMatchObject({
+    status: "denied",
+    code: "INVALID",
+    reason: expect.stringContaining("hostname"),
+  });
+  expect(request("bad-ls", command("ls", ["-laR", "/var/log"]))).toMatchObject({
+    status: "denied",
+    code: "INVALID",
+    reason: expect.stringContaining("option"),
+  });
+  expect(
+    request(
+      "bad-stdin",
+      command("_pipeline", [
+        command("ls", ["/var/log"]),
+        command("grep", ["pattern", "/var/log/app.log"]),
+      ]),
+    ),
+  ).toMatchObject({ status: "denied", code: "INVALID", reason: expect.stringContaining("stdin") });
+  expect(invokeTool).not.toHaveBeenCalled();
 });
