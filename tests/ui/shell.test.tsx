@@ -12,7 +12,15 @@ let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
   session = emptySession;
-  vi.stubGlobal("ide", { snapshot: async () => session, onChange: () => () => {} });
+  vi.stubGlobal("ide", {
+    snapshot: async () => session,
+    onChange: () => () => {},
+    terminalServers: async () => ({ serverIds: [], nextAfter: 0, latest: 0 }),
+    onTerminalChange(_chat: unknown, callback: (closed: boolean) => void) {
+      queueMicrotask(() => callback(false));
+      return () => {};
+    },
+  });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -92,7 +100,7 @@ test("chat selection uses identity when titles are identical", async () => {
   const rows = document.querySelectorAll<HTMLButtonElement>("#chats button");
   expect(rows).toHaveLength(2);
   expect(rows[0]?.getAttribute("aria-current")).toBe("true");
-  act(() => rows[1]?.click());
+  await act(async () => rows[1]?.click());
   expect(rows[0]?.hasAttribute("aria-current")).toBe(false);
   expect(rows[1]?.getAttribute("aria-current")).toBe("true");
   expect(document.querySelector("h1")?.textContent).toBe(title);

@@ -1,10 +1,10 @@
-import { isPublishedPrompt } from "./approval";
-import type { ApprovalActions, WorkbenchPrompt } from "./approval";
-import { hasFields, isArrayOf, isSessionIdentifier, isSessionRevision } from "./shape";
-export { hasFields, isSessionIdentifier, isSessionRevision } from "./shape";
-import { isAgentSessionView } from "./agent";
-import type { AgentActions, AgentSessionView } from "./agent";
-import { isCompareProposal, type CompareProposal, type FileActions } from "./files";
+import { isPublishedPrompt } from "./approval.js";
+import type { ApprovalActions, WorkbenchPrompt } from "./approval.js";
+import { hasFields, isArrayOf, isSessionIdentifier, isSessionRevision } from "./shape.js";
+export { hasFields, isSessionIdentifier, isSessionRevision } from "./shape.js";
+import { isAgentSessionView } from "./agent.js";
+import type { AgentActions, AgentSessionView } from "./agent.js";
+import { isCompareProposal, type CompareProposal, type FileActions } from "./files.js";
 import type { TerminalActions } from "./terminal";
 
 export const sessionVersion = 1;

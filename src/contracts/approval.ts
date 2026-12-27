@@ -1,7 +1,7 @@
-import { hasFields, isArrayOf } from "./shape";
+import { hasFields, isArrayOf } from "./shape.js";
 import type { FormSpec, FormValues } from "./sdk";
 import type { ToolSpec } from "./plugin";
-import { isDiffLines, isFileRef, type FilePair, type FilePreview } from "./files";
+import { isDiffLines, isFileRef, type FilePair, type FilePreview } from "./files.js";
 
 type FileResource<Access extends "read" | "write" = "read" | "write"> = {
   readonly kind: "file";

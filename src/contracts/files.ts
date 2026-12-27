@@ -1,4 +1,4 @@
-import { hasFields, isArrayOf } from "./shape";
+import { hasFields, isArrayOf } from "./shape.js";
 
 export interface FileRef {
   readonly serverId: string;
