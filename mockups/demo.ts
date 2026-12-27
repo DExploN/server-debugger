@@ -5,12 +5,13 @@ import { createTerminalJournal } from "../src/application/terminal";
 import { maxAgentTurns, type AgentTurn } from "../src/contracts/agent";
 import type { CommandPrompt, FilePrompt } from "../src/contracts/approval";
 import type { CompareProposal } from "../src/contracts/files";
-import type { Ide, ModelView, SessionView } from "../src/contracts/session";
+import type { Ide, SessionView } from "../src/contracts/session";
 
 type DemoChat = {
   id: string;
   title: string;
-  model: ModelView;
+  model: DemoModel;
+  effort: string;
   serverIds: readonly string[];
   turns: AgentTurn[];
   prompts: (CommandPrompt | FilePrompt)[];
@@ -19,9 +20,15 @@ type DemoChat = {
 
 const sessionId = "mockup";
 const models = [
-  { id: "gpt-6.2-sol", displayName: "6.2 Sol", isDefault: true },
-  { id: "gpt-6.3-astra", displayName: "6.3 Astra", isDefault: false },
-] as const;
+  { id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", levels: ["low", "medium", "high"], recommended: "medium" },
+  { id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", levels: ["low", "medium", "high", "xhigh", "max"], recommended: "medium" },
+  { id: "demo-only-high", displayName: "Demo High", levels: ["high", "xhigh"], recommended: "high" },
+];
+type DemoModel = (typeof models)[number];
+// В макете параметр ссылки заменяет SD_CODEX_MODEL из .env.
+const preferred = new URLSearchParams(location.search).get("SD_CODEX_MODEL") ?? "gpt-6.3-astra";
+const initialModel = models.find(({ id }) => id === preferred) ?? models[0]!;
+const catalog = models.map(({ id, displayName }) => ({ id, displayName, isDefault: id === initialModel.id }));
 const servers = ["prod-web", "stage-web"].map((id) => ({ id, label: id }));
 const path = "/etc/nginx/nginx.conf";
 const configs = new Map([
@@ -47,8 +54,9 @@ function notify() {
   for (const listener of listeners) listener();
 }
 
-function createChat(title: string, model: ModelView = models[0]): DemoChat {
-  return { id: id(), title, model, serverIds: [], turns: [], prompts: [], comparisons: [] };
+function createChat(title: string, model = initialModel): DemoChat {
+  const effort = model.levels.includes("medium") ? "medium" : model.recommended;
+  return { id: id(), title, model, effort, serverIds: [], turns: [], prompts: [], comparisons: [] };
 }
 
 function addTurn(chat: DemoChat, question: string, answer: string) {
@@ -83,6 +91,7 @@ function agent(chat: DemoChat) {
 function ssh(chat: DemoChat, target: string, command: string, stdin?: string) {
   const output = new Map([
     ["hostname", target],
+    ["docker ps -a", "NAMES      STATUS\nnginx      Up 2 days\nworker     Exited (0)"],
     ["bash -s", target + "\nup 14 days, 3:12"],
     ["whoami", "operator"],
     ["nginx -t", "nginx: configuration file /etc/nginx/nginx.conf test is successful"],
@@ -114,14 +123,19 @@ function command(chat: DemoChat, target: string, text: string, edited = false): 
     containerId: "",
     text,
     stdin: null,
-    purpose: "Проверить состояние nginx.",
+    purpose: text === "docker ps -a" ? "Показать все контейнеры, включая остановленные." :
+      text === "nginx -t" ? "Проверить конфигурацию nginx." : "Выполнить команду на выбранном сервере.",
     effect: "unknown",
-    warning: "Проверьте команду перед выполнением.",
+    warning: text.startsWith("docker compose restart") ? "Сервисы Compose будут перезапущены." : "",
     edited,
     editable: true,
     templateId: "",
     arguments: [],
-    sshExec: { target, targets: chat.serverIds, details: text },
+    sshExec: {
+      target,
+      targets: chat.serverIds,
+      details: text === "docker ps -a" ? "Флаг -a включает остановленные контейнеры." : text,
+    },
   };
 }
 
@@ -161,6 +175,63 @@ function findComparison(proposalId: string) {
   throw new Error("Сравнение недоступно");
 }
 
+// В макете расширяем карточку до появления двухшагового отказа в рабочем окне.
+let submittedReason: string | undefined;
+
+function previewDecline(event: MouseEvent | KeyboardEvent) {
+  if (submittedReason !== undefined || !(event.target instanceof HTMLElement)) return;
+  const card = event.target.closest(".approval-card");
+  const fields = card?.querySelector("fieldset");
+  const cancel = fields?.querySelector<HTMLButtonElement>(".approval-actions button");
+  if (!fields?.querySelector('textarea') || !cancel || fields.disabled) return;
+  if (event instanceof KeyboardEvent) {
+    if (event.key !== "Escape" || event.isComposing) return;
+  } else if (event.target !== cancel) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event instanceof KeyboardEvent && event.repeat) return;
+
+  const template = document.querySelector<HTMLTemplateElement>("#decline-command")!;
+  const form = template.content.querySelector("form")!.cloneNode(true) as HTMLFormElement;
+  const reason = form.querySelector("textarea")!;
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const actions = cancel.parentElement!;
+  fields.disabled = true;
+  actions.style.display = "none";
+  fields.after(form);
+  reason.focus();
+  submit.scrollIntoView({ block: "nearest" });
+
+  function back() {
+    form.remove();
+    fields!.disabled = false;
+    actions.style.display = "";
+    cancel!.focus();
+  }
+
+  reason.oninput = () => {
+    submit.disabled = reason.value.length > 2048;
+    form.querySelector("p")!.hidden = !submit.disabled;
+  };
+  form.querySelector("button")!.onclick = back;
+  form.onkeydown = (key) => {
+    if (key.key !== "Escape" || key.isComposing) return;
+    key.stopPropagation();
+    if (!key.repeat) back();
+  };
+  form.onsubmit = (submitEvent) => {
+    submitEvent.preventDefault();
+    if (submit.disabled) return;
+    back();
+    submittedReason = reason.value;
+    cancel.click();
+    submittedReason = undefined;
+  };
+}
+
+document.addEventListener("click", previewDecline, true);
+document.addEventListener("keydown", previewDecline, true);
+
 window.ide = {
   async terminalServers(chat, after = 0) {
     const page = terminal.servers(chat, after);
@@ -184,7 +255,7 @@ window.ide = {
     const current = [...chats.values()].map((chat) => ({
       id: chat.id,
       title: chat.title,
-      model: chat.model,
+      model: catalog.find(({ id }) => id === chat.model.id)!,
       serverIds: chat.serverIds,
       containerRequests: [],
       ...(chat.turns.length && { agent: agent(chat) }),
@@ -203,7 +274,7 @@ window.ide = {
     return () => listeners.delete(listener);
   },
   async listModels() {
-    return models;
+    return catalog;
   },
   async cancelModels() {},
   async openChat(title, modelId) {
@@ -219,6 +290,7 @@ window.ide = {
     const chat = chats.get(chatId);
     if (!chat || !model) throw new Error("Unknown chat or model");
     chat.model = model;
+    if (!model.levels.includes(chat.effort)) chat.effort = model.recommended;
     notify();
   },
   async closeChat(chatId) {
@@ -284,6 +356,15 @@ window.ide = {
         notify();
       } else if (prompt.kind === "command") {
         if (decision.kind === "allow") ssh(chat, prompt.targetIds[0]!, prompt.text);
+        if (decision.kind === "deny") {
+          const turn = chat.turns.at(-1)!;
+          const reason = submittedReason?.trim() ? " Причина: " + submittedReason : "";
+          const text = "Команда на " + prompt.targetIds[0] + " отклонена." + reason;
+          chat.turns[chat.turns.length - 1] = {
+            ...turn,
+            messages: [...turn.messages, { id: id(), role: "assistant", text, complete: true }],
+          };
+        }
         chat.prompts.splice(index, 1);
         notify();
       }
@@ -353,5 +434,54 @@ window.ide = {
   async decideTemplate() {},
   async replyFields() {},
 } satisfies Ide;
+
+// До изменения Shell используем штатную форму для открытия и выбора нового чата.
+function previewModelPicker() {
+  const create = document.querySelector<HTMLButtonElement>(".model-footer button[type=submit]:enabled");
+  if (create) {
+    create.click();
+    return;
+  }
+  const chat = chats.get(document.querySelector<HTMLElement>("#messages")?.dataset.chatId ?? "");
+  const trigger = document.querySelector<HTMLButtonElement>(".model-trigger");
+  if (!chat || !trigger) return;
+
+  const caption = () => {
+    trigger.dataset.effort = chat.effort;
+    trigger.setAttribute("aria-label", `Модель чата: ${chat.model.displayName}, ${chat.effort}`);
+  };
+  caption();
+  const menu = document.querySelector(".model-menu");
+  if (!menu || menu.querySelector(".effort-controls")) return;
+  const template = document.querySelector<HTMLTemplateElement>("#effort-picker")!;
+  menu.append(template.content.cloneNode(true));
+  const select = menu.querySelector("select")!;
+  const slider = menu.querySelector("input")!;
+  for (const model of models) select.add(new Option(model.displayName, model.id));
+  select.value = chat.model.id;
+  const update = () => {
+    const { levels } = chat.model;
+    slider.max = String(levels.length - 1);
+    slider.value = String(levels.indexOf(chat.effort));
+    slider.setAttribute("aria-valuetext", chat.effort);
+    menu.querySelector("output")!.value = chat.effort;
+    menu.querySelector(".effort-controls div")!.replaceChildren(...levels.map((level) => {
+      const tick = document.createElement("span");
+      tick.textContent = level;
+      return tick;
+    }));
+    caption();
+  };
+  select.onchange = async () => {
+    await window.ide.setModel(chat.id, select.value);
+    update();
+  };
+  slider.oninput = () => {
+    chat.effort = chat.model.levels[slider.valueAsNumber]!;
+    update();
+  };
+  update();
+}
+new MutationObserver(previewModelPicker).observe(document.body, { childList: true, subtree: true });
 
 createRoot(document.getElementById("root")!).render(createElement(Shell));
