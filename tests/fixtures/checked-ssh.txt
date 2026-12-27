@@ -110,18 +110,29 @@ capture() {
     printf '\''%s\n'\'' "Substitution source is not UTF-8; consumer skipped" >&2
     return 66
   fi
-  while [[ $value == *$'\''\n'\'' ]]; do value=${value%$'\''\n'\''}; done
+  if [[ $3 == hostname-name ]]; then
+    local name=$value
+    if [[ $name == *$'\''\n'\'' ]]; then name=${name%$'\''\n'\''}; name=${name%$'\''\r'\''}; fi
+    [[ $name =~ ^[A-Za-z0-9_.-]{1,253}$ ]] || invalid_value
+  else
+    while [[ $value == *$'\''\n'\'' ]]; do value=${value%$'\''\n'\''}; done
+    if [[ $3 == hostname ]]; then value=${value%$'\''\r'\''}; fi
+  fi
 }
 invalid_value() {
   printf '\''%s\n'\'' "Invalid argument after substitution; consumer skipped" >&2
   exit 66
 }
-call2() {
+call2_raw() {
 exec /usr/bin/hostname 2>/dev/null
+}
+call2() {
+local value
+capture 255 call2_raw hostname-name || return $?
+printf %s "$value"
 }
 call1() {
 capture 1024 call2 hostname || exit $?
-[[ $value =~ ^[A-Za-z0-9_.-]{1,253}$ ]] || invalid_value
 value1=$value
 word="$value1"
 [[ $word != *$'\''\n'\''* && ${#word} -le 1024 ]] || invalid_value
@@ -168,18 +179,29 @@ capture() {
     printf '\''%s\n'\'' "Substitution source is not UTF-8; consumer skipped" >&2
     return 66
   fi
-  while [[ $value == *$'\''\n'\'' ]]; do value=${value%$'\''\n'\''}; done
+  if [[ $3 == hostname-name ]]; then
+    local name=$value
+    if [[ $name == *$'\''\n'\'' ]]; then name=${name%$'\''\n'\''}; name=${name%$'\''\r'\''}; fi
+    [[ $name =~ ^[A-Za-z0-9_.-]{1,253}$ ]] || invalid_value
+  else
+    while [[ $value == *$'\''\n'\'' ]]; do value=${value%$'\''\n'\''}; done
+    if [[ $3 == hostname ]]; then value=${value%$'\''\r'\''}; fi
+  fi
 }
 invalid_value() {
   printf '\''%s\n'\'' "Invalid argument after substitution; consumer skipped" >&2
   exit 66
 }
-call2() {
+call2_raw() {
 exec /usr/bin/hostname 2>/dev/null
+}
+call2() {
+local value
+capture 255 call2_raw hostname-name || return $?
+printf %s "$value"
 }
 call1() {
 capture 1024 call2 hostname || exit $?
-[[ $value =~ ^[A-Za-z0-9_.-]{1,253}$ ]] || invalid_value
 value1=$value
 word='\''/var/log/'\''"$value1"/*.log
 [[ $word == /* && ${#word} -le 4095 ]] || invalid_value
@@ -232,7 +254,14 @@ capture() {
     printf '\''%s\n'\'' "Substitution source is not UTF-8; consumer skipped" >&2
     return 66
   fi
-  while [[ $value == *$'\''\n'\'' ]]; do value=${value%$'\''\n'\''}; done
+  if [[ $3 == hostname-name ]]; then
+    local name=$value
+    if [[ $name == *$'\''\n'\'' ]]; then name=${name%$'\''\n'\''}; name=${name%$'\''\r'\''}; fi
+    [[ $name =~ ^[A-Za-z0-9_.-]{1,253}$ ]] || invalid_value
+  else
+    while [[ $value == *$'\''\n'\'' ]]; do value=${value%$'\''\n'\''}; done
+    if [[ $3 == hostname ]]; then value=${value%$'\''\r'\''}; fi
+  fi
 }
 invalid_value() {
   printf '\''%s\n'\'' "Invalid argument after substitution; consumer skipped" >&2
@@ -294,7 +323,7 @@ for arg in "${args[@]}"; do
   (( bytes += ${#arg} + 1 ))
   if (( ${#arg} > 4095 || bytes > 65536 )); then limit; fi
 done
-printf '\''%s\n'\'' '\''Starting ps'\'' >&2
+printf '\''%s\n'\'' '\''Starting ps call1'\'' >&2
 exec /usr/bin/ps "${args[@]}" 2>/dev/null
 }
 ( call1 )

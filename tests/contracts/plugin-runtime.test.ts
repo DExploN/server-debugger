@@ -294,7 +294,12 @@ test("runs real compiled descendants at maxDepth and denies the next before star
   const leaf = await compile('export default () => "unexpected";');
   const atLimit = await compile(`
     import { request } from "@server-debugger/sdk";
-    export default () => request({ op: "ssh", toolId: "hostname", revision: "1", args: { target: ${JSON.stringify(prod.alias)}, args: [] } });
+    export default async () => {
+      const toolId = "hostname";
+      const description = await request({ op: "commandRevision", toolId }) as { revision?: string };
+      if (!description.revision || description.revision === "1") return { ok: false };
+      return request({ op: "ssh", toolId, revision: description.revision, args: { target: ${JSON.stringify(prod.alias)}, args: [] } });
+    };
   `);
   const beyond = await compile(`
     import { request } from "@server-debugger/sdk";
@@ -302,6 +307,13 @@ test("runs real compiled descendants at maxDepth and denies the next before star
   `);
   for (const child of [atLimit, beyond]) {
     const f = await sdkFixture({ maxDepth: 1 });
+    expect(
+      await f.catalog.refresh(
+        "hostname",
+        async () => ({ raw: { ...hostname, description: "First replacement" } }),
+        async () => true,
+      ),
+    ).toBe("published");
     const starts: string[] = [];
     const bundles = new Map([
       ["root", root],
@@ -327,6 +339,21 @@ test("runs real compiled descendants at maxDepth and denies the next before star
     });
     expect(starts).toEqual(["root", "child"]);
     expect(f.sshStarts).toHaveBeenCalledTimes(Number(child === atLimit));
+    if (child === atLimit) {
+      const previous = f.catalog.describe(f.scope, "hostname")!.revision;
+      expect(
+        await f.catalog.refresh(
+          "hostname",
+          async () => ({ raw: { ...hostname, description: "Second replacement" } }),
+          async () => true,
+        ),
+      ).toBe("published");
+      expect(f.catalog.describe(f.scope, "hostname")?.revision).not.toBe(previous);
+      const next = f.sdk.begin(f.scope, { ...f.key, callId: "updated-command" }, "root", "v1");
+      assert.ok(next);
+      expect(await f.sdk.run(next, {})).toEqual(result);
+      expect(f.sshStarts).toHaveBeenCalledTimes(2);
+    }
     expect(runtime.liveWorkers).toBe(0);
   }
 });

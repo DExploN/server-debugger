@@ -67,7 +67,12 @@ export function createDiagnosticCatalog({
       if (!scope) return;
       if (input.tool !== "execute_tool") return context;
       const tool = describe(scope, input.toolId);
-      if (input.toolId === pipeline.id || tool?.allowedArgs) return scope;
+      if (input.toolId === pipeline.id || tool?.allowedArgs) {
+        const { target } = input.args;
+        return typeof target === "string" && target.trim()
+          ? session.actionScope(context, [target])
+          : scope;
+      }
       if (!tool || tool.program) return scope;
       const fields =
         tool.id === compareId

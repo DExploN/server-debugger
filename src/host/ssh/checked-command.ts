@@ -28,7 +28,14 @@ const capture = `capture() {
     printf '%s\\n' "Substitution source is not UTF-8; consumer skipped" >&2
     return 66
   fi
-  while [[ $value == *$'\\n' ]]; do value=\${value%$'\\n'}; done
+  if [[ $3 == hostname-name ]]; then
+    local name=$value
+    if [[ $name == *$'\\n' ]]; then name=\${name%$'\\n'}; name=\${name%$'\\r'}; fi
+    [[ $name =~ ^[A-Za-z0-9_.-]{1,253}$ ]] || invalid_value
+  else
+    while [[ $value == *$'\\n' ]]; do value=\${value%$'\\n'}; done
+    if [[ $3 == hostname ]]; then value=\${value%$'\\r'}; fi
+  fi
 }
 invalid_value() {
   printf '%s\\n' "Invalid argument after substitution; consumer skipped" >&2
@@ -63,27 +70,35 @@ stage() {
 export function checkedCommand({ input, composition }: PreparedCommand) {
   let nextCall = 0;
   let nextValue = 0;
-  const pipelines = new Map<string, readonly string[]>();
+  let validatesHostname = false;
+  const pipelines = new Map<string, readonly { name: string; toolId: string }[]>();
+  const consumers = new Map<string, { toolId: string; sources: readonly string[] }>();
   const functions: string[] = [];
 
   function define(call: CommandCall): string {
     const name = `call${++nextCall}`;
-    const body = call.kind === "utility" ? utility(call) : pipeline(name, call.args);
-    functions.push(`${name}() {\n${body.join("\n")}\n}`);
+    const body = call.kind === "utility" ? utility(call, name) : pipeline(name, call.args);
+    if (call.toolId === "hostname") {
+      validatesHostname = true;
+      functions.push(`${name}_raw() {\n${body.join("\n")}\n}`);
+      functions.push(
+        `${name}() {\nlocal value\ncapture 255 ${name}_raw hostname-name || return $?\nprintf %s "$value"\n}`,
+      );
+    } else {
+      functions.push(`${name}() {\n${body.join("\n")}\n}`);
+    }
     return name;
   }
 
   function pipeline(name: string, stages: readonly UtilityCall[]) {
-    const invocations = stages.map((stage, index) => {
-      const args = [define(stage), stage.toolId, index ? `"$work/${index}"` : "/dev/null"];
+    const planned = stages.map((stage) => ({ name: define(stage), toolId: stage.toolId }));
+    const invocations = planned.map(({ name, toolId }, index) => {
+      const args = [name, toolId, index ? `"$work/${index}"` : "/dev/null"];
       if (index < stages.length - 1)
-        args.push(`"$work/${index + 1}"`, String(composition.limits(stage).maxBytes));
+        args.push(`"$work/${index + 1}"`, String(composition.limits(stages[index]!).maxBytes));
       return `stage ${args.join(" ")} || exit $?`;
     });
-    pipelines.set(
-      name,
-      stages.map((stage) => stage.toolId),
-    );
+    pipelines.set(name, planned);
     return [
       "stage_codes=()",
       "work=",
@@ -94,10 +109,11 @@ export function checkedCommand({ input, composition }: PreparedCommand) {
     ];
   }
 
-  function utility(call: UtilityCall) {
+  function utility(call: UtilityCall, name = "") {
     const command = composition.command(call);
     const words: { argument: string; mask: boolean }[] = [];
     const setup: string[] = [];
+    const sources: string[] = [];
     for (const [index, word] of command.args.entries()) {
       if (!command.separator && index === command.operandIndex)
         words.push({ argument: "--", mask: false });
@@ -115,18 +131,14 @@ export function checkedCommand({ input, composition }: PreparedCommand) {
           mask ||= /[*?[]/.test(part._raw);
         } else {
           const source = part._substitution;
-          const name = `value${++nextValue}`;
+          const variable = `value${++nextValue}`;
           const limit = Math.min(4095, composition.limits(source).maxBytes);
-          setup.push(`capture ${limit} ${define(source)} ${source.toolId} || exit $?`);
-          if (
-            source.kind === "utility" &&
-            source.toolId === "hostname" &&
-            !source.args.some((arg) => typeof arg === "string" && /^-I+$/.test(arg))
-          ) {
-            setup.push("[[ $value =~ ^[A-Za-z0-9_.-]{1,253}$ ]] || invalid_value");
-          }
-          setup.push(`${name}=$value`);
-          expression += `"$${name}"`;
+          const entry = define(source);
+          setup.push(`capture ${limit} ${entry} ${source.toolId} || exit $?`);
+          if (source.kind === "pipeline") sources.push(entry);
+          else sources.push(...(consumers.get(entry)?.sources ?? []));
+          setup.push(`${variable}=$value`);
+          expression += `"$${variable}"`;
           dynamic = true;
         }
       }
@@ -155,6 +167,8 @@ export function checkedCommand({ input, composition }: PreparedCommand) {
     if (!hasMask && setup.length === 0)
       return [[executable, ...words.map(({ argument }) => argument)].join(" ") + stderr];
 
+    if (sources.length) consumers.set(name, { toolId: command.id, sources });
+    const marker = sources.length ? `${command.id} ${name}` : command.id;
     return [
       ...setup,
       ...(hasMask
@@ -179,7 +193,7 @@ export function checkedCommand({ input, composition }: PreparedCommand) {
       "  (( bytes += ${#arg} + 1 ))",
       "  if (( ${#arg} > 4095 || bytes > 65536 )); then limit; fi",
       "done",
-      ...(setup.length ? [`printf '%s\\n' 'Starting ${command.id}' >&2`] : []),
+      ...(setup.length ? [`printf '%s\\n' 'Starting ${marker}' >&2`] : []),
       `${executable} "\${args[@]}"${stderr}`,
     ];
   }
@@ -187,12 +201,12 @@ export function checkedCommand({ input, composition }: PreparedCommand) {
   const root = input.command;
   if (!composition.composed && root.kind === "utility") {
     const body = utility(root);
-    return { text: body.length === 1 ? body[0]! : shell(body.join("\n")), pipelines };
+    return { text: body.length === 1 ? body[0]! : shell(body.join("\n")), pipelines, consumers };
   }
   const entry = define(root);
   const text = shell(
     [
-      ...(nextValue ? ["shopt -s lastpipe", capture] : []),
+      ...(nextValue || validatesHostname ? ["shopt -s lastpipe", capture] : []),
       ...(pipelines.size ? [runStage] : []),
       ...functions,
       `( ${entry} )`,
@@ -201,11 +215,17 @@ export function checkedCommand({ input, composition }: PreparedCommand) {
       'exit "$status"',
     ].join("\n"),
   );
-  return { text, pipelines, rootPipeline: root.kind === "pipeline" ? entry : undefined };
+  return {
+    text,
+    pipelines,
+    consumers,
+    entry,
+    rootPipeline: root.kind === "pipeline" ? entry : undefined,
+  };
 }
 
 export function completePipelines(
-  { pipelines, rootPipeline }: ReturnType<typeof checkedCommand>,
+  { pipelines, consumers, entry, rootPipeline }: ReturnType<typeof checkedCommand>,
   stderr: string,
   exitCode: number,
   ok: boolean,
@@ -213,8 +233,26 @@ export function completePipelines(
   const plannedOrder = [...pipelines.keys()];
   const active: string[] = [];
   const finished = new Set<string>();
+  const successful = new Set<string>();
+  const started = new Set<string>();
+  const missingStart = (name: string, code: number) =>
+    consumers.has(name) && !started.has(name) && (code < 64 || code > 67);
   let lastStage = -1;
   for (const line of stderr.split("\n")) {
+    const consumer = /^Starting ([a-z]+) (call[0-9]+)$/.exec(line);
+    if (consumer) {
+      const name = consumer[2]!;
+      const expected = consumers.get(name);
+      if (
+        !expected ||
+        consumer[1] !== expected.toolId ||
+        started.has(name) ||
+        !expected.sources.every((source) => successful.has(source))
+      )
+        return false;
+      started.add(name);
+      continue;
+    }
     if (!line.startsWith("pipeline ")) continue;
     const start = /^pipeline (call[0-9]+) start$/.exec(line);
     if (start) {
@@ -235,12 +273,21 @@ export function completePipelines(
     let failure = -1;
     for (const [position, entry] of reported.entries()) {
       const part = /^([a-z]+)=([0-9]{1,3})$/.exec(entry);
-      if (!part || part[1] !== expected[position] || Number(part[2]) > 255 || failure !== -1)
+      const stage = expected[position];
+      if (
+        !part ||
+        !stage ||
+        part[1] !== stage.toolId ||
+        Number(part[2]) > 255 ||
+        failure !== -1 ||
+        missingStart(stage.name, Number(part[2]))
+      )
         return false;
       if (part[2] !== "0" && !(part[1] === "grep" && part[2] === "1")) failure = position;
     }
     if (status === 0) {
       if (reported.length !== expected.length || failure !== -1) return false;
+      successful.add(name);
     } else if (ok || (status !== 1 && status !== 65)) {
       return false;
     } else if (status === 1 ? failure === -1 : reported.length >= expected.length) {
@@ -251,6 +298,7 @@ export function completePipelines(
   return (
     active.length === 0 &&
     (!rootPipeline || finished.has(rootPipeline)) &&
+    (!entry || !missingStart(entry, exitCode)) &&
     (!ok || finished.size === pipelines.size)
   );
 }

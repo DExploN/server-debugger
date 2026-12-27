@@ -278,19 +278,20 @@ function createSshAdapter(
                         const sources =
                           options.classifyOutput?.(plan, "stdout") ??
                           (publicMetadata ? ["public"] : ["private"]);
+                        const stdoutClass = classify(sources);
+                        const stderrClass = classify(
+                          options.classifyOutput?.(plan, "stderr") ?? ["private"],
+                        );
+                        const classification = classify([stdoutClass, stderrClass]);
                         const stdout = result.stdout && {
                           value: result.stdout.value,
                           sources: request.diagnostic ? ["private" as const] : sources,
                         };
-                        const secret =
-                          classify(sources) === "secret" ||
-                          classify(options.classifyOutput?.(plan, "stderr") ?? ["private"]) ===
-                            "secret";
-                        if (secret) return { status: "withheld" };
+                        if (classification === "secret") return { status: "withheld" };
                         if (
                           root.kind === "pipeline" &&
                           !request.diagnostic &&
-                          classify(sources) !== "public"
+                          classification !== "public"
                         ) {
                           return {
                             status: "withheld",

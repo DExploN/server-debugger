@@ -20,11 +20,13 @@ import { createSession, type Scope } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate, type Facts } from "../../src/domain/policy";
-import { diagnosticTools } from "../../src/host/codex/dynamic";
+import { attachDynamicTools, diagnosticTools } from "../../src/host/codex/dynamic";
 import { systemPrompt } from "../../src/host/codex/system-prompt";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { controlledExecutor } from "../fixtures/executor";
+import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
+import { settleIO } from "../fixtures/codex/peer";
 import { prod, stage, targets } from "../fixtures/session";
 
 const test = base.extend<{ profile: string }>({
@@ -246,12 +248,10 @@ test("catalog is not authority", async ({ profile }) => {
         command: {
           kind: "checked",
           toolId: "hostname",
-          identity: JSON.stringify({
-            kind: "utility",
-            toolId: "hostname",
-            revision: tool.revision,
-            args: [],
-          }),
+          identity: JSON.stringify([
+            { kind: "utility", toolId: "hostname", revision: tool.revision, args: [] },
+            [JSON.stringify([3, "hostname", "/usr/bin/hostname", ["-I", "-f", "-s"]])],
+          ]),
         },
       }),
     ]);
@@ -549,12 +549,17 @@ async function checkFilePlan(profile: string, manifest: typeof catManifest | typ
           command: {
             kind: "checked",
             toolId: manifest.id,
-            identity: JSON.stringify({
-              kind: "utility",
-              toolId: manifest.id,
-              revision: tool.revision,
-              args: [path],
-            }),
+            identity: JSON.stringify([
+              { kind: "utility", toolId: manifest.id, revision: tool.revision, args: [path] },
+              [
+                JSON.stringify([
+                  3,
+                  manifest.id,
+                  `/usr/bin/${manifest.id}`,
+                  manifest.allowedArgs.toSorted(),
+                ]),
+              ],
+            ]),
           },
         });
         return { status: "ok" };
@@ -626,6 +631,10 @@ test("internal command preparation binds target, revisions and the host repeat k
   });
   if (prepared.status !== "prepared") throw new Error("Expected prepared command");
   expect(session.authorizedTargets(prepared.scope)).toEqual(new Set([prod.id]));
+  expect(prepared.composition.ruleKeys.map((key) => (JSON.parse(key) as string[])[1])).toEqual([
+    "ls",
+    "head",
+  ]);
   expect(prepare("call", structuredClone(request), guard)).toMatchObject({ status: "prepared" });
   expect(prepare("new", { ...request, key: "model-key" }, guard)).toEqual({
     status: "denied",
@@ -669,6 +678,86 @@ test("internal command preparation binds target, revisions and the host repeat k
   expect(head.description).not.toContain("Updated head fixture");
   expect(diagnostic.commandInstructions?.(scope)).toContain(head.description);
   expect(invokeTool).not.toHaveBeenCalled();
+});
+
+test("Codex checks repeats and preserves an in-flight command across unrelated target changes", async ({
+  profile,
+  onTestFinished,
+}) => {
+  const { a, session, executor, catalog, invokeTool } = await openCatalogFixture(profile);
+  session.setServers(a.chatId, [prod.id, stage.id]);
+  onTestFinished(() => session.close());
+  const listing = catalog.register(listManifest);
+  const head = catalog.register(headManifest);
+  if (listing.code !== "OK" || head.code !== "OK") throw new Error("Missing pipeline tools");
+  const context = session.contextScope(a.chatId);
+  const tools = createDiagnosticCatalog({ session, catalog, invokeTool });
+  const peer = await toolPeer();
+  const router = attachDynamicTools(peer.transport, {
+    profileId: "fixture",
+    scope: context,
+    threadId,
+    tools,
+  });
+  onTestFinished(() => {
+    router.close();
+    peer.close();
+  });
+  const command = {
+    toolId: "_pipeline",
+    revision: "1",
+    args: {
+      target: prod.alias,
+      args: [
+        { toolId: "ls", revision: listing.tool.revision, args: ["/var/log"] },
+        { toolId: "head", revision: head.tool.revision, args: ["-n", "10"] },
+      ],
+    },
+  };
+  const changed = {
+    ...command,
+    args: {
+      target: prod.alias,
+      args: [command.args.args[0], { ...command.args.args[1], args: ["-n", "20"] }],
+    },
+  };
+  const confirmed = Promise.withResolvers<boolean>();
+  router.start(turnId, confirmed.promise);
+  peer.item("execute_tool", command);
+  peer.call(1, "execute_tool", command);
+  await settleIO();
+  session.setServers(a.chatId, [prod.id]);
+  peer.call(2, "execute_tool", changed);
+  await vi.waitFor(() => expect(peer.replies()).toHaveLength(1));
+  expect(peer.replies()[0]).toMatchObject({
+    id: 2,
+    result: { success: false, contentItems: [{ text: expect.stringContaining("ID_REUSED") }] },
+  });
+  confirmed.resolve(true);
+  await vi.waitFor(() => expect(peer.replies()).toHaveLength(2));
+  expect(peer.replies()[1]).toMatchObject({ id: 1, result: { success: true } });
+  expect(executor.starts).toHaveLength(1);
+
+  const revoked = Promise.withResolvers<boolean>();
+  router.start(turnId, revoked.promise);
+  peer.item("execute_tool", command);
+  peer.call(3, "execute_tool", command);
+  await settleIO();
+  session.setServers(a.chatId, [stage.id]);
+  session.setServers(a.chatId, [prod.id, stage.id]);
+  revoked.resolve(true);
+  await vi.waitFor(() => expect(peer.replies()).toHaveLength(3));
+  expect(peer.replies()[2]).toMatchObject({
+    id: 3,
+    result: { success: false, contentItems: [{ text: expect.stringContaining("DENIED") }] },
+  });
+  peer.call(4, "execute_tool", changed);
+  await vi.waitFor(() => expect(peer.replies()).toHaveLength(4));
+  expect(peer.replies()[3]).toMatchObject({
+    id: 4,
+    result: { success: false, contentItems: [{ text: expect.stringContaining("DENIED") }] },
+  });
+  expect(executor.starts).toHaveLength(1);
 });
 
 test("checked diagnostic output stays valid JSON at the transport boundary", async ({
@@ -754,6 +843,16 @@ test("Codex describes checked arguments from the same option lists as execution"
     required: ["toolId", "revision", "args"],
     additionalProperties: false,
   });
+  const instructions = systemPrompt(diagnostic.commandInstructions!(scope));
+  for (const text of [
+    "1024 UTF-8 bytes",
+    "-m: 1–1000",
+    "-A, -B, -C: 0–100",
+    "-d (0–5)",
+    "--sort with these fields: pid, ppid",
+    "--output columns: source, fstype",
+  ])
+    expect(instructions).toContain(text);
 });
 
 test("the manifest leaves the underscore namespace to the command core", () => {

@@ -361,7 +361,11 @@ export function createToolPreparation(
             kind: "ssh",
             targetIds: [targetId],
             resources: [],
-            command: { kind: "checked", toolId: command.toolId, identity: JSON.stringify(command) },
+            command: {
+              kind: "checked",
+              toolId: command.toolId,
+              identity: JSON.stringify([command, checkedCommand.composition.ruleKeys]),
+            },
           },
         },
       };

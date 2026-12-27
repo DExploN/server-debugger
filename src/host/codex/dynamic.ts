@@ -93,12 +93,14 @@ type Work<Input> = {
 type AuthorizedInput<Input> = { input: Input; scope?: Scope };
 
 const refused = toolResponse(false, { code: "DENIED" });
+const reused = toolResponse(false, { status: "denied", code: "ID_REUSED" });
 const maxCallsPerTurn = 256;
 const itemTimeoutMs = 2_000;
 
 export function attachDynamicTools(transport: Transport, thread: ThreadBinding) {
   const tools = attachThreadTools<DiagnosticInput>(transport, thread.threadId, {
     parse: parseInput,
+    mismatch: (expected) => (expected.tool === "execute_tool" ? reused : refused),
     scope(input) {
       return thread.tools.actionScope
         ? thread.tools.actionScope(thread.scope, input)
@@ -132,6 +134,7 @@ export function attachThreadTools<Input>(
   threadId: string,
   handlers: {
     parse(tool: unknown, args: unknown): Input | undefined;
+    mismatch?(expected: Input): Response;
     scope?(input: Input): Scope | undefined;
     aliases?(): readonly string[] | undefined;
     execute(
@@ -230,6 +233,10 @@ export function attachThreadTools<Input>(
         return;
       }
       const item = current.items.get(callId);
+      if (item && !isDeepStrictEqual(input, item.input)) {
+        respond(id, refused);
+        return;
+      }
       const scope = item ? item.scope : handlers.scope?.(input);
       work = {
         input,
@@ -243,17 +250,16 @@ export function attachThreadTools<Input>(
       if (item) work.element.resolve(item.input);
     }
     const { recipients, cancel, element, input: expected, scope } = work;
-    if (
-      (handlers.scope && !scope) ||
-      scope?.signal.revoked ||
-      cancel.signal.aborted ||
-      !isDeepStrictEqual(input, expected)
-    ) {
+    if ((handlers.scope && !scope) || scope?.signal.revoked || cancel.signal.aborted) {
       respond(id, refused);
       return;
     }
     const live = () =>
       !scope?.signal.revoked && !cancel.signal.aborted && turn === current && current.current();
+    if (!isDeepStrictEqual(input, expected)) {
+      respond(id, handlers.mismatch?.(expected) ?? refused, live);
+      return;
+    }
     if (work.replay) {
       respond(id, work.replay, live);
       return;

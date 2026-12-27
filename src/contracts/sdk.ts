@@ -44,6 +44,7 @@ export interface FormPrompt {
 
 export type SdkMessage =
   | { op: "invoke"; toolId: string; args: Args }
+  | { op: "commandRevision"; toolId: string }
   | { op: "ssh"; toolId: string; revision: string; args: Record<string, unknown> }
   | { op: "proposeSsh"; target: string; command: string; purpose: string; details: string }
   | { op: "readFile"; target: string; path: string }
@@ -70,6 +71,7 @@ export type SdkReply =
       readonly ok: true;
       readonly status?: "ok" | "error" | "unknown" | "partial" | "notSent" | "withheld";
       readonly stdout?: string;
+      readonly revision?: string;
       readonly stderr?: string;
       readonly truncated?: true;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;

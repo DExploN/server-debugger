@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { test } from "node:test";
 import type { ActionReply } from "../../src/application/ports";
-import type { Session } from "../../src/application/session";
+import type { Scope, Session } from "../../src/application/session";
 import type { TerminalPage, TerminalStream } from "../../src/contracts/terminal";
 import type { Facts } from "../../src/domain/policy";
 import { registerSourceImports } from "./source-imports.ts";
@@ -31,6 +31,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     { createSshCommands },
     { observeSshAliases },
     { handleToolCall },
+    { createSdk },
   ] = await Promise.all([
     import("../../src/application/session"),
     import("../../src/application/results"),
@@ -45,6 +46,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/import"),
     import("../../src/application/agent/tools"),
+    import("../../src/application/plugins/sdk"),
   ]).finally(() => hook.deregister());
   const directory = await mkdtemp("/tmp/pipeline-test-");
   const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
@@ -121,13 +123,16 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     session,
     catalog,
     facts,
+    ...(privateRead && {
+      classifyOutput: (_plan, stream) => [stream === "stdout" ? "public" : "private"],
+    }),
     ...(testCase !== "checked" &&
+      !privateRead &&
       !privateHead &&
       !grepFile &&
       !sortLines &&
       !privateGrepTail && {
-        classifyOutput: (plan) =>
-          plan.effect === "read" && !privateRead ? ["public"] : ["private"],
+        classifyOutput: (plan) => (plan.effect === "read" ? ["public"] : ["private"]),
       }),
     spawn(file, args, options) {
       assert.equal(options.shell, false);
@@ -261,7 +266,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
         name: "pid",
         request: pid("valid-pid"),
         stdout: /^\s*1\n$/,
-        stderr: /pipeline call2 end 0 cat=0 head=0\nStarting ps\n/,
+        stderr: /pipeline call2 end 0 cat=0 head=0\nStarting ps call1\n/,
       },
       {
         name: "missing",
@@ -374,7 +379,66 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
             : stages,
         },
       };
-  const reply = privateRead ? await invoke(scope, call) : await executePublic(testCase, call);
+  async function executeSdk(owner: Scope) {
+    const capabilities = ["pipeline", "files"] as const;
+    const tool = { id: "fixture", revision: "1", input: {}, capabilities };
+    const access = { revision: {}, capabilities };
+    const sdk = createSdk({
+      session,
+      catalog,
+      results,
+      invokeTool: invoke,
+      files: { copy: () => assert.fail("Unexpected write") },
+      forms: {
+        binding: () => undefined,
+        publish: () => assert.fail("Unexpected form"),
+        dismiss: () => {},
+        maxPending: 1,
+        timeoutMs: 100,
+        now: Date.now,
+      },
+      maxCalls: stages.length + 2,
+      maxDepth: 1,
+      access: () => access,
+      authorize: (candidate) => candidate === owner,
+      describe: (_owner, id) => (id === tool.id ? tool : undefined),
+      onChange: (_owner, notify) => session.onChange(notify),
+      run: () => assert.fail("Unexpected program"),
+      showTable: () => assert.fail("Unexpected table"),
+    });
+    const ctx = sdk.begin(owner, key, tool.id, tool.revision);
+    assert.ok(ctx);
+    try {
+      const revision = await sdk.handleSdk(ctx, { op: "commandRevision", toolId: "_pipeline" });
+      assert.ok(revision.ok && revision.revision);
+      const args = [];
+      for (const stage of stages) {
+        const snapshot = await sdk.handleSdk(ctx, { op: "commandRevision", toolId: stage.toolId });
+        assert.ok(snapshot.ok && snapshot.revision);
+        args.push({ toolId: stage.toolId, args: stage.args, revision: snapshot.revision });
+      }
+      const [first] = args;
+      assert.ok(first);
+      assert.deepEqual(
+        await sdk.handleSdk(ctx, {
+          op: "ssh",
+          toolId: first.toolId,
+          revision: first.revision,
+          args: { target: target.alias, args: first.args },
+        }),
+        { ok: false, code: "DENIED" },
+      );
+      return await sdk.handleSdk(ctx, {
+        op: "runPipeline",
+        revision: revision.revision,
+        args: { target: target.alias, args },
+      });
+    } finally {
+      sdk.end(ctx);
+    }
+  }
+  const reply = privateRead ? await executeSdk(scope) : await executePublic(testCase, call);
+  assert.ok("status" in reply);
   assert.equal(reply.status, privateRead ? "withheld" : "ok");
   assert.equal(dispatched.length, 1);
   const entries = await audit.entries({});
@@ -382,7 +446,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   assert.equal(JSON.stringify([reply, entries]).includes("PRIVATE_INTERMEDIATE"), false);
   assert.notEqual(reply.status, "denied");
   if (reply.status === "withheld") {
-    assert.deepEqual(reply, { status: "withheld" });
+    assert.deepEqual(reply, { ok: true, status: "withheld" });
     const entry = entries[0];
     assert.ok(entry && entry.type === "SSH");
     assert.equal(entry.status, "withheld");
@@ -411,6 +475,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       operator.columns.map(({ heading }, index) => [heading, operator.rows[0]?.cells[index]]),
     );
     assert.match(String(values.stderr), /cat=0 grep=0 tail=0/);
+    assert.equal(values.stdout, "one\n");
     return;
   }
   const output = "output" in reply ? reply.output : undefined;

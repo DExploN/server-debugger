@@ -562,7 +562,10 @@ export function createExecution(ports: ExecutionPorts) {
     let fingerprint: string;
     try {
       input = snapshotInput(request.input);
-      fingerprint = audit.fingerprint(utilityVersion, input);
+      fingerprint = audit.fingerprint(
+        utilityVersion,
+        request.preparedCommand ? [input, request.preparedCommand.composition.ruleKeys] : input,
+      );
     } catch {
       return denied;
     }

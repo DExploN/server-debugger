@@ -23,7 +23,10 @@ export function createCommandTurn(
   binding: Binding,
   argumentPolicy?: ArgumentSourcePolicy,
 ) {
-  const seen = new Map<string, { identity: string; targetId: string; started: boolean }>();
+  const seen = new Map<
+    string,
+    { identity: string; targetId: string; started: boolean; rules?: string }
+  >();
 
   return function prepare(callId: string, input: unknown, parent: ActionGuard) {
     if (!parent.current() || !callId) return denied;
@@ -45,6 +48,9 @@ export function createCommandTurn(
 
     const composition = planReadCommand(catalog, scope, request.command, argumentPolicy?.classify);
     if (composition.status !== "planned") return composition;
+    const rules = JSON.stringify(composition.ruleKeys);
+    if (record.rules !== undefined && record.rules !== rules) return reused;
+    record.rules = rules;
 
     const current = () =>
       parent.current() &&

@@ -378,7 +378,7 @@ test("maps checked compositions to exact SSH commands", async () => {
     "pipeline call1 start\npipeline call1 end 0 cat=0 sort=0\n",
     "",
     "",
-    "pipeline call2 start\npipeline call2 end 0 cat=0 head=0\n",
+    "pipeline call2 start\npipeline call2 end 0 cat=0 head=0\nStarting ps call1\n",
   ];
   async function executePublic(index: string, request: ReturnType<typeof call>, spawn: SshSpawn) {
     const invokeTool = createToolInvoker(
@@ -448,6 +448,25 @@ test("maps checked compositions to exact SSH commands", async () => {
     });
   }
 
+  for (const [index, [trace, code, status]] of (
+    [
+      ["Starting ps call1\n", 1, "partial"],
+      ["pipeline call2 start\npipeline call2 end 1 cat=1\n", 67, "error"],
+    ] as const
+  ).entries()) {
+    const prepared = prepareCall(requests[5]!, `failed-consumer-${index}`);
+    assertPrepared(prepared);
+    const { child, spawn } = transport();
+    spawn.mockImplementation(() => {
+      queueMicrotask(() => {
+        child.stderr.end(`${trace}checked exit=${code}\n`);
+        child.emit("close", code, null);
+      });
+      return child;
+    });
+    expect(await startReadCommand(target, prepared, { spawn })).toMatchObject({ status });
+  }
+
   const { spawn } = transport();
   const forbidden = await executePublic(
     "forbidden",
@@ -460,6 +479,35 @@ test("maps checked compositions to exact SSH commands", async () => {
     reason: expect.stringContaining("hostname"),
   });
   expect(spawn).not.toHaveBeenCalled();
+});
+
+test("validates hostname before feeding a pipeline and declines composed address lists", async () => {
+  const { session, call, prepareCall } = commandFixture(hostname, head);
+  onTestFinished(() => session.close());
+  const pipeline = (args: readonly string[]) =>
+    call("_pipeline", [call("hostname", args), call("head", ["-n", "1"])]);
+  expect(prepareCall(pipeline(["-I"]), "addresses")).toMatchObject({
+    status: "denied",
+    code: "INVALID",
+  });
+
+  const directory = await mkdtemp(join(tmpdir(), "sd-hostname-stage-"));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const fixture = join(directory, "hostname");
+  await writeFile(fixture, "#!/bin/sh\nprintf '%s\\n' 'invalid name'\n", { mode: 0o700 });
+  const prepared = prepareCall(pipeline([]), "invalid-name");
+  assertPrepared(prepared);
+  const result = await startReadCommand(target, prepared, {
+    spawn: (_file, args) =>
+      spawn("/usr/bin/bash", ["-c", args.at(-1)!.replace("/usr/bin/hostname", fixture)], {
+        env: {},
+      }),
+  });
+  expect(result).toMatchObject({
+    status: "error",
+    stderr: { value: expect.stringContaining("hostname=66") },
+  });
+  expect(result).not.toMatchObject({ stderr: { value: expect.stringContaining("head=") } });
 });
 
 test.each(["/file with space*", "/bad[9-0]", "/file[", "/first\nsecond"])(

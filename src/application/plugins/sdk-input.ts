@@ -145,6 +145,13 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
   }
   if (!data || typeof data !== "object" || !("op" in data)) return;
   switch (data.op) {
+    case "commandRevision":
+      if (
+        hasFields(data, "op", "toolId") &&
+        (data.toolId === "_pipeline" || sdkIdentifier(data.toolId))
+      )
+        return { op: data.op, toolId: data.toolId };
+      return;
     case "ssh":
       if (
         hasFields(data, "op", "toolId", "revision", "args") &&

@@ -1,6 +1,19 @@
 import { utf8Size } from "./disclosure";
 import { sshReadPath } from "./pipeline";
 
+const grepPatternBytes = 1024;
+const grepMatches = 1000;
+const grepContext = 100;
+const duDepth = 5;
+const psFields = new Set(
+  "pid ppid pgid sid tid user uid group gid comm stat state nlwp pcpu %cpu time pmem %mem rss vsz etime etimes start lstart pri ni psr".split(
+    " ",
+  ),
+);
+const dfFields = new Set(
+  "source fstype size used avail pcent itotal iused iavail ipcent target".split(" "),
+);
+
 const rules = {
   ls: {
     description:
@@ -14,8 +27,7 @@ const rules = {
     values: "",
   },
   grep: {
-    description:
-      "Match a single-line pattern. Use -- before a pattern starting with a dash. File paths are required outside a pipeline.",
+    description: `Match a single-line pattern of up to ${grepPatternBytes} UTF-8 bytes. Use -- before a pattern starting with a dash. File paths are required outside a pipeline. -m: 1–${grepMatches}. -A, -B, -C: 0–${grepContext}.`,
     flags: "-E -F -i -v -w -x -o -n -c -l -H -h",
     values: "-m -A -B -C",
   },
@@ -37,24 +49,22 @@ const rules = {
   },
   hostname: {
     description:
-      "Read the hostname or addresses. No operands. Only name output is eligible for substitution by default.",
+      "Read the hostname or addresses. No operands. Use -I only as a standalone command.",
     flags: "-s -f -I",
     values: "",
   },
   ps: {
-    description:
-      "Inspect processes using supported selectors and columns. Full command lines and environments are excluded. No -- separator.",
+    description: `Inspect processes. Use -o and --sort with these fields: ${[...psFields].join(", ")}. No full command lines, environments or -- separator.`,
     flags: "-e --no-headers",
     values: "-p -u -C -o --sort",
   },
   df: {
-    description:
-      "Report filesystem usage. Paths are optional. Use supported, unique output columns.",
+    description: `Report filesystem usage. Paths are optional. Use unique --output columns: ${[...dfFields].join(", ")}.`,
     flags: "-h -i -T -l",
     values: "-B --output",
   },
   du: {
-    description: "Report directory sizes for absolute paths with -x and either -s or -d.",
+    description: `Report directory sizes for absolute paths with -x and either -s or -d (0–${duDepth}).`,
     flags: "-h -s -x --apparent-size",
     values: "-d -B",
   },
@@ -71,7 +81,7 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-const rulesVersion = 2;
+const rulesVersion = 3;
 
 export function readCommandRules(
   toolId: string,
@@ -99,15 +109,6 @@ export function readCommandRules(
   };
 }
 
-const psFields = new Set(
-  "pid ppid pgid sid tid user uid group gid comm stat state nlwp pcpu %cpu time pmem %mem rss vsz etime etimes start lstart pri ni psr".split(
-    " ",
-  ),
-);
-const dfFields = new Set(
-  "source fstype size used avail pcent itotal iused iavail ipcent target".split(" "),
-);
-
 function decimal(value: string, min: number, max: number) {
   return /^[0-9]+$/.test(value) && Number(value) >= min && Number(value) <= max;
 }
@@ -117,7 +118,7 @@ function staticValue(position: Position, value: string) {
     case "path":
       return sshReadPath(value);
     case "pattern":
-      return utf8Size(value) <= 1024 && !value.includes("\n");
+      return utf8Size(value) <= grepPatternBytes && !value.includes("\n");
     case "pid":
       return decimal(value, 1, 2_147_483_647);
   }
@@ -187,18 +188,19 @@ function optionValue(id: Utility, option: string, value: ReadCommandWord) {
   if (typeof value !== "string") return false;
   switch (option) {
     case "-n":
-    case "-m":
       return decimal(value, 1, 1000);
+    case "-m":
+      return decimal(value, 1, grepMatches);
     case "-c":
       return decimal(value, 1, 131_072);
     case "-A":
     case "-C":
-      if (id === "grep") return decimal(value, 0, 100);
+      if (id === "grep") return decimal(value, 0, grepContext);
       return value.split(",").every((name) => /^[A-Za-z0-9_.][A-Za-z0-9_.+-]{0,127}$/.test(name));
     case "-B":
-      return id === "grep" ? decimal(value, 0, 100) : blockSize(value);
+      return id === "grep" ? decimal(value, 0, grepContext) : blockSize(value);
     case "-d":
-      return decimal(value, 0, 5);
+      return decimal(value, 0, duDepth);
     case "-k":
       return sortKey(value);
     case "-t":
@@ -322,7 +324,7 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
     if (id === "grep") {
       const pattern = args[index];
       if (pattern === undefined || !validWord("pattern", pattern))
-        return refuse("expected one pattern of at most 1024 bytes");
+        return refuse(`expected one pattern of at most ${grepPatternBytes} bytes`);
       const prefix = partsOf(pattern).find((part) => part !== "");
       if (!separator && typeof prefix === "string" && prefix.startsWith("-"))
         return refuse("a pattern starting with '-' requires '--'");

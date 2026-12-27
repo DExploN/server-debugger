@@ -55,6 +55,12 @@ export function planReadCommand(
     if (!checked.ok) return invalid(checked.reason);
     if (calls.length > 1 && checked.id === "printenv")
       return invalid("Environment values are forbidden in composed commands");
+    if (
+      calls.length > 1 &&
+      checked.id === "hostname" &&
+      checked.args.some((arg) => typeof arg === "string" && /^-I+$/.test(arg))
+    )
+      return invalid("Hostname address lists are only supported in standalone commands");
     tools.set(call, tool);
     commands.set(call, Object.freeze(checked));
   }
@@ -90,6 +96,7 @@ export function planReadCommand(
   return {
     status: "planned",
     composed: calls.length > 1,
+    ruleKeys: Object.freeze([...commands.values()].map(({ key }) => key)),
     command: (call: UtilityCall) => commands.get(call)!,
     limits: (call: CommandCall) => limits.get(call)!,
     current: () =>

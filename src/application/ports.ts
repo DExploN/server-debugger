@@ -32,6 +32,7 @@ export interface PreparedCommand {
   readonly guard: ActionGuard;
   readonly composition: {
     readonly composed: boolean;
+    readonly ruleKeys: readonly string[];
     command(
       call: UtilityCall,
     ): Extract<ReturnType<typeof checkReadCommand<readonly CommandArgument[]>>, { ok: true }>;

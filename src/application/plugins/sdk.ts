@@ -21,6 +21,7 @@ import { createForms } from "./forms";
 import type { FormPorts } from "./forms";
 import type { createToolInvoker } from "./invoke";
 import { commandCalls, parseCommandInput } from "../command-input";
+import { commandPipelineRevision } from "../pipeline";
 import { matchesToolInput, parseSdk } from "./sdk-input";
 
 type CallKey = ToolCall["key"];
@@ -85,6 +86,7 @@ interface State {
 }
 
 const capabilities = {
+  commandRevision: "ssh",
   ssh: "ssh",
   invoke: "invoke",
   proposeSsh: "ssh-proposal",
@@ -99,6 +101,7 @@ const capabilities = {
   save: "results",
   filter: "results",
 } satisfies Record<SdkMessage["op"], SdkCapability>;
+const fileCommands = new Set(["cat", "ls", "grep", "head", "tail", "sort"]);
 
 function actionReply(reply: ActionReply): SdkReply {
   if (reply.status === "denied") {
@@ -307,6 +310,13 @@ export function createSdk(ports: SdkPorts) {
     }
 
     switch (message.op) {
+      case "commandRevision": {
+        if (message.toolId === "_pipeline") return { ok: true, revision: commandPipelineRevision };
+        const tool = ports.catalog.describe(scope, message.toolId);
+        return tool?.allowedArgs && tool.capabilities.includes("ssh") && tool.id !== "printenv"
+          ? { ok: true, revision: tool.revision }
+          : denied;
+      }
       case "invoke": {
         const child = ports.describe(scope, message.toolId);
         const access = ports.access(scope);
@@ -427,11 +437,15 @@ export function createSdk(ports: SdkPorts) {
         [...state.path, state].some(({ ctx }) => ctx.toolId === message.toolId))
     )
       return issue(state, { ok: false, code: "DEPTH" });
-    const required = [capabilities[message.op]];
+    const pipelineRevision =
+      message.op === "commandRevision" &&
+      (message.toolId === "_pipeline" || !state.grants.has("ssh"));
+    const required: SdkCapability[] = [pipelineRevision ? "pipeline" : capabilities[message.op]];
     if (
       message.op === "runPipeline" ||
-      (message.op === "ssh" &&
-        ["cat", "ls", "grep", "head", "tail", "sort"].includes(message.toolId))
+      pipelineRevision ||
+      ((message.op === "ssh" || message.op === "commandRevision") &&
+        fileCommands.has(message.toolId))
     )
       required.push("files");
     if (message.op === "ssh") {
