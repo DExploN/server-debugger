@@ -393,7 +393,7 @@ export function createSession(
   const requests = createContainerRequests(sessionId, currentGrants, changed);
   const terminal = createTerminalJournal<Scope>(
     sessionId,
-    (id) => chats.has(id),
+    (id) => chats.get(id)?.title,
     (scope, serverId) => {
       const grants = currentGrants(scope);
       return (

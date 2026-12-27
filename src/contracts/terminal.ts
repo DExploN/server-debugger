@@ -9,8 +9,11 @@ export interface TerminalChat {
   readonly chatId: string;
 }
 
-export interface TerminalRead extends TerminalChat {
+export interface TerminalAddress extends TerminalChat {
   readonly serverId: string;
+}
+
+export interface TerminalRead extends TerminalAddress {
   readonly after: number;
   readonly operationId: number | null;
 }
@@ -83,6 +86,7 @@ export interface TerminalServers {
 export interface TerminalActions {
   terminalServers(chat: TerminalChat, after?: number): Promise<TerminalServers>;
   readTerminal(request: TerminalRead): Promise<TerminalPage>;
+  exportTerminal(address: TerminalAddress): Promise<void>;
   onTerminalChange(chat: TerminalChat, callback: (closed: boolean) => void): () => void;
 }
 
@@ -91,6 +95,15 @@ export function isTerminalChat(value: unknown): value is TerminalChat {
     hasFields(value, "sessionId", "chatId") &&
     isSessionIdentifier(value.sessionId) &&
     isSessionIdentifier(value.chatId)
+  );
+}
+
+export function isTerminalAddress(value: unknown): value is TerminalAddress {
+  return (
+    hasFields(value, "sessionId", "chatId", "serverId") &&
+    isSessionIdentifier(value.sessionId) &&
+    isSessionIdentifier(value.chatId) &&
+    isSessionIdentifier(value.serverId)
   );
 }
 

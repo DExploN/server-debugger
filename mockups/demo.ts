@@ -30,7 +30,7 @@ const configs = new Map([
 ]);
 const terminal = createTerminalJournal<{ chatId: string }>(
   sessionId,
-  (chatId) => chats.has(chatId),
+  (chatId) => chats.get(chatId)?.title,
   ({ chatId }, serverId) => chats.get(chatId)?.serverIds.includes(serverId) === true,
 );
 const listeners = new Set<() => void>();
@@ -171,6 +171,9 @@ window.ide = {
     const page = terminal.read(request);
     if (!page) throw new Error("Журнал недоступен");
     return page;
+  },
+  async exportTerminal() {
+    throw new Error("Выгрузка доступна в настольном приложении");
   },
   onTerminalChange(chat, callback) {
     const stop = terminal.subscribe(chat, callback);

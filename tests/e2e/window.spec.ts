@@ -92,6 +92,7 @@ test("preserves access requests in one document and revokes them on reload", asy
       "compareFiles",
       "decideContainer",
       "decideTemplate",
+      "exportTerminal",
       "interrupt",
       "listChats",
       "listModels",

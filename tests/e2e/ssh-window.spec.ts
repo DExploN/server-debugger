@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
@@ -287,6 +287,88 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await expect(blocks).toHaveCount(2);
       for (const marker of [effects.deny, effects.revoke])
         await expect(terminal).not.toContainText(marker);
+
+      const download = terminal.getByRole("button", { name: "Скачать лог" });
+      const exportPath = join(home, "stage.txt");
+      const address = { sessionId: initial.sessionId, chatId: chat.id, serverId: "test-stage" };
+      await desktop.evaluate(({ dialog }) => {
+        dialog.showMessageBox = async (_window: unknown, options?: Electron.MessageBoxOptions) => {
+          if (options?.type !== "warning" || !options.detail?.includes("секреты"))
+            throw new Error("Expected a warning about secrets");
+          return { response: 0, checkboxChecked: false };
+        };
+        dialog.showSaveDialog = async () => {
+          throw new Error("Path selection must wait for confirmation");
+        };
+      });
+      await expect(
+        page.evaluate((value) => window.ide.exportTerminal(value), address),
+      ).resolves.toBeUndefined();
+      await expect(
+        page.evaluate((value) => window.ide.exportTerminal(value), {
+          ...address,
+          serverId: "missing",
+        }),
+      ).rejects.toThrow();
+      await expect(readFile(exportPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+      await desktop.evaluate(({ dialog }) => {
+        dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+        dialog.showSaveDialog = (_window: unknown, options?: Electron.SaveDialogOptions) => {
+          if (!/^test-stage_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.txt$/.test(options?.defaultPath ?? ""))
+            throw new Error("Expected the selected server and local time in the filename");
+          const selection = Promise.withResolvers<{ canceled: boolean; filePath: string }>();
+          Reflect.set(globalThis, "resolveTerminalSave", selection.resolve);
+          return selection.promise;
+        };
+      });
+      const waitingForPath = () =>
+        desktop.evaluate(() => Reflect.has(globalThis, "resolveTerminalSave"));
+      const choosePath = (path: string) =>
+        desktop.evaluate((_, filePath) => {
+          const resolve = Reflect.get(globalThis, "resolveTerminalSave") as (value: {
+            canceled: boolean;
+            filePath: string;
+          }) => void;
+          Reflect.deleteProperty(globalThis, "resolveTerminalSave");
+          resolve({ canceled: false, filePath });
+        }, path);
+      await download.click();
+      await expect.poll(waitingForPath).toBe(true);
+      await tab("test-prod").click();
+      await choosePath(exportPath);
+      await expect(download).toBeEnabled();
+      const exported = await readFile(exportPath, "utf8");
+      expect(exported).toContain("Server: test-stage\n");
+      expect(exported).toContain(approved);
+      expect(exported).toContain(effects.allow + "\n");
+      expect(exported).toContain("[exit 0 | ");
+      for (const marker of [readMarker, effects.deny, effects.revoke])
+        expect(exported).not.toContain(marker);
+
+      const linkedPath = join(home, "linked-stage.txt");
+      await symlink(exportPath, linkedPath);
+      await tab("test-stage").click();
+      await download.click();
+      await expect.poll(waitingForPath).toBe(true);
+      await choosePath(linkedPath);
+      await expect(terminal.getByRole("alert")).toHaveText("Не удалось сохранить лог.");
+      expect(await readFile(exportPath, "utf8")).toBe(exported);
+
+      await download.click();
+      await expect.poll(waitingForPath).toBe(true);
+      await page.reload();
+      const revokedExportPath = join(home, "revoked.txt");
+      await choosePath(revokedExportPath);
+      await expect(readFile(revokedExportPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+      const pendingExport = page.evaluate((value) => window.ide.exportTerminal(value), address);
+      await expect.poll(waitingForPath).toBe(true);
+      await page.evaluate((id) => window.ide.closeChat(id), chat.id);
+      const closedExportPath = join(home, "closed.txt");
+      await choosePath(closedExportPath);
+      await pendingExport;
+      await expect(readFile(closedExportPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
       const exit = once(child, "exit");
       await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());

@@ -21,6 +21,10 @@ export const ide: Ide = {
     if (!isTerminalPage(value)) throw new Error("Invalid terminal page");
     return value;
   },
+  async exportTerminal(address) {
+    if ((await window.ide.exportTerminal(address)) !== undefined)
+      throw new Error("Invalid terminal export response");
+  },
   onTerminalChange(chat, callback) {
     return window.ide.onTerminalChange(chat, callback);
   },

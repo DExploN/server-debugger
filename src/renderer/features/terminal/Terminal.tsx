@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { TerminalChat } from "../../../contracts/terminal";
 import { Icon } from "../../ui/Icon";
+import { ide } from "../../platform/ide";
 import { useHistory } from "./history";
 import { Journal, type Position } from "./Journal";
 
@@ -39,6 +40,7 @@ export function Terminal({
   const [selected, select] = useState(view.selected);
   const active = selected && histories.has(selected) ? selected : histories.keys().next().value;
   const history = active === undefined ? undefined : histories.get(active);
+  const [exportStatus, setExportStatus] = useState<"idle" | "saving" | "error">("idle");
   const [searchOpen, openSearch] = useState(false);
   const [query, setQuery] = useState("");
   const [count, setCount] = useState(0);
@@ -91,6 +93,15 @@ export function Terminal({
   function search() {
     openSearch(true);
     if (searchOpen) field.current?.select();
+  }
+
+  function exportLog() {
+    if (active === undefined || exportStatus === "saving") return;
+    setExportStatus("saving");
+    ide.exportTerminal({ ...chat, serverId: active }).then(
+      () => setExportStatus("idle"),
+      () => setExportStatus("error"),
+    );
   }
   function closeSearch() {
     openSearch(false);
@@ -227,6 +238,16 @@ export function Terminal({
           <button
             type="button"
             className="icon-button"
+            disabled={!history || exportStatus === "saving"}
+            aria-label="Скачать лог"
+            title="Скачать лог"
+            onClick={exportLog}
+          >
+            <Icon name="download" />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
             aria-label="Свернуть терминал"
             title="Свернуть терминал"
             onClick={() => toggle(true)}
@@ -234,6 +255,7 @@ export function Terminal({
             <Icon name="panel" />
           </button>
         </header>
+        {exportStatus === "error" && <div role="alert">Не удалось сохранить лог.</div>}
         {searchOpen && history && (
           <form className="terminal-search" onSubmit={(event) => event.preventDefault()}>
             <input

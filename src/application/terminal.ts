@@ -1,4 +1,5 @@
 import type {
+  TerminalAddress,
   TerminalChat,
   TerminalDispatch,
   TerminalEntry,
@@ -44,6 +45,13 @@ interface ChatJournal<S> {
   pairs: Map<string, Pair<S>>;
   servers: string[];
   listener?: Listener;
+  exportClosers?: Set<() => void>;
+}
+
+export interface TerminalSnapshot {
+  readonly title: string;
+  readonly droppedThrough: number;
+  readonly entries: readonly TerminalEntry[];
 }
 
 function cost(event: TerminalEvent) {
@@ -103,7 +111,7 @@ export type BeginTerminal = (
 
 export function createTerminalJournal<S extends { readonly chatId: string }>(
   sessionId: string,
-  isOpen: (chatId: string) => boolean,
+  chatTitle: (chatId: string) => string | undefined,
   authorized: (scope: S, serverId: string) => boolean,
 ) {
   const chats = new Map<string, ChatJournal<S>>();
@@ -119,14 +127,14 @@ export function createTerminalJournal<S extends { readonly chatId: string }>(
   }
 
   function open(address: TerminalChat) {
-    return address.sessionId === sessionId && isOpen(address.chatId);
+    return address.sessionId === sessionId && chatTitle(address.chatId) !== undefined;
   }
 
   return {
     begin(scope: S, serverId: string, kind: TerminalDispatch["kind"], startedAt = Date.now()) {
       const { chatId } = scope;
       if (
-        !isOpen(chatId) ||
+        chatTitle(chatId) === undefined ||
         !authorized(scope, serverId) ||
         !Number.isSafeInteger(startedAt) ||
         startedAt < 0
@@ -303,6 +311,25 @@ export function createTerminalJournal<S extends { readonly chatId: string }>(
       }
       return { droppedThrough, nextAfter, latest, entries };
     },
+    capture(address: TerminalAddress, onClose: () => void) {
+      if (address.sessionId !== sessionId) return;
+      const title = chatTitle(address.chatId);
+      const chat = chats.get(address.chatId);
+      const pair = chat?.pairs.get(address.serverId);
+      if (title === undefined || !chat || !pair) return;
+      const snapshot: TerminalSnapshot = {
+        title,
+        droppedThrough: pair.droppedThrough,
+        entries: Array.from(pair.entries, ([seq, { operation, event }]) => ({
+          seq,
+          operation: operation.view,
+          event,
+        })),
+      };
+      const closers = (chat.exportClosers ??= new Set());
+      closers.add(onClose);
+      return { snapshot, stop: () => closers.delete(onClose) };
+    },
     subscribe(address: TerminalChat, listener: Listener) {
       if (!open(address)) return;
       const chat = journal(address.chatId);
@@ -315,6 +342,7 @@ export function createTerminalJournal<S extends { readonly chatId: string }>(
       const chat = chats.get(chatId);
       if (!chat) return;
       chats.delete(chatId);
+      for (const close of chat.exportClosers ?? []) close();
       notify(chat, true);
       delete chat.listener;
     },

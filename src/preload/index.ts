@@ -15,6 +15,7 @@ import {
 } from "../contracts/session";
 import type { Ide } from "../contracts/session";
 import {
+  isTerminalAddress,
   isTerminalChat,
   isTerminalPage,
   isTerminalRead,
@@ -88,6 +89,7 @@ function currentBinding() {
 
 type MutationChannel = (typeof sessionChannels)[
   | "setServers"
+  | "exportTerminal"
   | "cancelModels"
   | "setModel"
   | "decideContainer"
@@ -247,6 +249,10 @@ const ide: Ide = {
   async readTerminal(request) {
     if (!isTerminalRead(request)) throw new TypeError("Invalid terminal request");
     return readAgent(sessionChannels.readTerminal, isTerminalPage, { request });
+  },
+  async exportTerminal(address) {
+    if (!isTerminalAddress(address)) throw new TypeError("Invalid terminal address");
+    await mutate(sessionChannels.exportTerminal, { address });
   },
   onTerminalChange(chat, callback) {
     if (!isTerminalChat(chat) || typeof callback !== "function")

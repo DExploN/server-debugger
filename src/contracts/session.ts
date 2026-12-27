@@ -26,6 +26,7 @@ export const sessionChannels = {
   closeChat: "session:closeChat:v1",
   terminalServers: "session:terminalServers:v1",
   readTerminal: "session:readTerminal:v1",
+  exportTerminal: "session:exportTerminal:v1",
   subscribeTerminal: "session:subscribeTerminal:v1",
   unsubscribeTerminal: "session:unsubscribeTerminal:v1",
   terminalChange: "session:terminalChange:v1",

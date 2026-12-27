@@ -26,7 +26,8 @@ import {
   sessionVersion,
 } from "../contracts/session";
 import type { ModelView, SessionView } from "../contracts/session";
-import { isTerminalChat, isTerminalRead } from "../contracts/terminal";
+import { isTerminalAddress, isTerminalChat, isTerminalRead } from "../contracts/terminal";
+import { createTerminalExport } from "./terminal-export";
 
 interface Services {
   webContents: WebContents;
@@ -37,6 +38,7 @@ interface Services {
   approval?: ReturnType<typeof createWorkbenchApproval>;
   comparisons?: ReturnType<typeof createComparisons>;
   terminal?: Pick<Session["terminal"], "servers" | "read" | "subscribe">;
+  exportTerminal?: ReturnType<typeof createTerminalExport>;
   actions: Pick<
     Session,
     "openChat" | "updateModels" | "setModel" | "setServers" | "decideContainer" | "closeChat"
@@ -81,6 +83,7 @@ export function registerIpc({
   approval,
   comparisons,
   terminal,
+  exportTerminal,
 }: Services): () => void {
   let disposed = false;
   let navigation: { frame: WebFrameMain; url?: string } | null | undefined;
@@ -89,6 +92,7 @@ export function registerIpc({
   let subscription: Subscription | undefined;
   let terminalSubscription: TerminalSubscription | undefined;
   let catalogRequest: { id: string; controller: AbortController } | undefined;
+  let exportRequest: AbortController | undefined;
 
   function isCurrentFrame(frame: WebFrameMain | null | undefined): frame is WebFrameMain {
     return (
@@ -127,6 +131,7 @@ export function registerIpc({
     const previous = binding;
     binding = undefined;
     catalogRequest?.controller.abort();
+    exportRequest?.abort();
     if (previous?.confirmed) {
       comparisons?.bind(false);
       approval?.bind(false);
@@ -451,6 +456,20 @@ export function registerIpc({
       terminalReadAcknowledged(request.sessionId, request.chatId);
       return { ok: true, value } as const;
     }, "request"),
+    [sessionChannels.exportTerminal]: serviceAction(
+      exportTerminal,
+      async (save, { address }, current) => {
+        if (!isTerminalAddress(address) || exportRequest) return denied;
+        const request = new AbortController();
+        exportRequest = request;
+        try {
+          return (await save(address, request.signal, current)) ? accepted : denied;
+        } finally {
+          exportRequest = undefined;
+        }
+      },
+      "address",
+    ),
     [sessionChannels.subscribeTerminal]: withBinding(
       (frame, grant, { chat, id }) => {
         if (!terminal || !isTerminalChat(chat) || !isSessionIdentifier(id)) return denied;
@@ -661,6 +680,7 @@ export function attachSession(
     onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
     actions: session,
     terminal: session.terminal,
+    exportTerminal: createTerminalExport(win, session.terminal),
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.listModels && { listModels: overrides.listModels }),
     ...(overrides?.approval && { approval: overrides.approval }),
