@@ -253,6 +253,12 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
 
   await start("text-denied", "psql");
   await expect(card).toBeVisible();
+  await expect(
+    page.evaluate(
+      (id) => window.ide.replyPrompt(id, { kind: "decline", reason: "fixture" }),
+      await id(),
+    ),
+  ).rejects.toThrow();
   await card.getByRole("button", { name: "Отмена", exact: true }).click();
   await settled("text-denied").toBe("denied");
   await expect(card).toHaveCount(0);

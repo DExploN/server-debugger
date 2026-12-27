@@ -30,6 +30,7 @@ export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps
       });
     };
   }, []);
+  const [declining, setDeclining] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const { id, kind } = prompt;
@@ -119,7 +120,11 @@ export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps
         if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
         event.stopPropagation();
         event.preventDefault();
-        cancel();
+        if (kind === "command" && prompt.agentSshExec) {
+          if (!disabled && !used.current && !event.repeat) setDeclining(!declining);
+        } else {
+          cancel();
+        }
       }}
     >
       <h3 id={titleId} tabIndex={-1} data-prompt-heading>
@@ -174,6 +179,8 @@ export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps
         <Command
           prompt={prompt}
           disabled={Boolean(disabled || pending)}
+          declining={declining}
+          onDeclining={setDeclining}
           onReply={(decision) => answer(() => ide.replyPrompt(id, decision))}
           onTemplate={(allow) => answer(() => ide.decideTemplate(prompt.templateId, allow))}
         />

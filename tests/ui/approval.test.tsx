@@ -93,6 +93,7 @@ test("three different decisions", () => {
       text: "hostname",
       warning: riskText,
       editable: true,
+      agentSshExec: true as const,
       sshExec: { target: "stage", targets: ["stage", "prod"], details: "hostname показывает имя." },
     };
     render({ ...script, id: "script-1" });
@@ -104,13 +105,15 @@ test("three different decisions", () => {
     act(() => {
       edit?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
+    expect(replyPrompt.mock.calls).toHaveLength(3);
+    click("Отклонить команду");
     render({ ...script, id: "stale" }, true);
     click("Выполнить");
     expect(replyPrompt.mock.calls).toEqual([
       ["read", { kind: "allow" }],
       ["restart", { kind: "deny" }],
       ["script-1", { kind: "allow" }],
-      ["script-2", { kind: "deny" }],
+      ["script-2", { kind: "decline" }],
     ]);
 
     expect(mount.querySelector("select")?.value).toBe("stage");

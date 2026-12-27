@@ -94,11 +94,15 @@ export interface ApprovalPrompt {
   readonly editable?: true;
   readonly templateId?: string;
   readonly diagnostic?: true;
+  readonly agentSshExec?: true;
   readonly effect: "read" | "write" | "unknown";
   readonly delivery: "agent" | "private" | "save";
 }
 
+type Decline = { readonly kind: "decline"; readonly reason?: string };
+
 export type Decision =
+  | Decline
   | { readonly kind: "allow" | "deny" }
   | { readonly kind: "edit"; readonly input: unknown };
 
@@ -133,6 +137,7 @@ export type FilePrompt =
       FilePreview);
 
 export const sshCommandMaxLength = 65_536;
+export const declineReasonMaxLength = 2048;
 
 export interface CommandPrompt {
   readonly kind: "command" | "template";
@@ -148,6 +153,7 @@ export interface CommandPrompt {
   readonly editable: boolean;
   readonly templateId: string;
   readonly arguments: readonly string[];
+  readonly agentSshExec?: true;
   readonly sshExec?: {
     readonly target: string;
     readonly targets: readonly string[];
@@ -157,17 +163,21 @@ export interface CommandPrompt {
 
 export function isPromptDecision(value: unknown): value is PromptDecision {
   return hasFields(value, "kind")
-    ? value.kind === "allow" || value.kind === "deny"
-    : hasFields(value, "kind", "command", "target") &&
-        value.kind === "edit" &&
-        typeof value.command === "string" &&
-        value.command.isWellFormed() &&
-        value.command.length <= sshCommandMaxLength &&
-        value.command.trim().length > 0 &&
-        !value.command.includes("\0") &&
-        typeof value.target === "string" &&
-        value.target.length <= 128 &&
-        value.target.trim().length > 0;
+    ? value.kind === "allow" || value.kind === "deny" || value.kind === "decline"
+    : (hasFields(value, "kind", "reason") &&
+        value.kind === "decline" &&
+        typeof value.reason === "string" &&
+        value.reason.length <= declineReasonMaxLength) ||
+        (hasFields(value, "kind", "command", "target") &&
+          value.kind === "edit" &&
+          typeof value.command === "string" &&
+          value.command.isWellFormed() &&
+          value.command.length <= sshCommandMaxLength &&
+          value.command.trim().length > 0 &&
+          !value.command.includes("\0") &&
+          typeof value.target === "string" &&
+          value.target.length <= 128 &&
+          value.target.trim().length > 0);
 }
 
 export function isFieldsReply(value: unknown): value is FormValues | null {
@@ -244,6 +254,9 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
       "editable",
       "templateId",
       "arguments",
+      ...(value && typeof value === "object" && Object.hasOwn(value, "agentSshExec")
+        ? (["agentSshExec"] as const)
+        : []),
       ...(value && typeof value === "object" && Object.hasOwn(value, "sshExec")
         ? (["sshExec"] as const)
         : []),
@@ -261,6 +274,8 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
     typeof value.editable === "boolean" &&
     bounded(value.templateId, 256) &&
     isArrayOf(value.arguments, (argument): argument is string => bounded(argument, 65536), 128) &&
+    (!("agentSshExec" in value) ||
+      (value.agentSshExec === true && value.kind === "command" && "sshExec" in value)) &&
     (!("sshExec" in value) ||
       (hasFields(value.sshExec, "target", "targets", "details") &&
         bounded(value.sshExec.target, 128) &&

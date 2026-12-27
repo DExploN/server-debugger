@@ -27,6 +27,7 @@ export interface Ticket {
 
 export type Resolution =
   | { readonly kind: "deny" }
+  | Extract<Decision, { kind: "decline" }>
   | { readonly kind: "approved"; readonly plan: Plan; readonly ticket: Ticket };
 
 interface Binding {
@@ -296,6 +297,7 @@ function describe(
     effect,
     delivery,
     ...(text === undefined ? {} : { text }),
+    ...(agentSshExec && { agentSshExec: true as const }),
     ...(verdict === "warnOnce" && message !== undefined && { warning: message }),
   } satisfies ApprovalPrompt;
 }
@@ -480,6 +482,7 @@ export function createApproval(ports: ApprovalPorts) {
           checks?.onPublished,
         );
         if (decision.kind === "deny" || !isCurrent(review)) return deny;
+        if (decision.kind === "decline") return decision;
         if (decision.kind === "allow") {
           return approve(review, verdict === "auto" ? "confirm" : verdict);
         }
@@ -522,6 +525,9 @@ export function createApproval(ports: ApprovalPorts) {
 
   function decide(id: string, decision: Decision): void {
     const waiting = pending.get(id);
+    if (decision.kind === "decline" && waiting && !waiting.review.plan.agentSshExec) {
+      throw new Error("Expected a direct agent SSH request");
+    }
     if (waiting && canDecide(waiting.review, waiting.templateId)) {
       try {
         const answer =

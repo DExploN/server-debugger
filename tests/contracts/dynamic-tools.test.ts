@@ -1,5 +1,6 @@
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { DiagnosticCatalog } from "../../src/application/agent/tools";
+import type { ActionReply } from "../../src/application/ports";
 import { createSession } from "../../src/application/session";
 import { attachDynamicTools, diagnosticTools } from "../../src/host/codex/dynamic";
 import { decodeRequest } from "../../src/host/codex/protocol";
@@ -232,6 +233,29 @@ test("a completed call returns its status to an identical new RPC without replay
     response(1, true, { status: "ok", output }),
     response(2, true, { status: "ok" }),
     response(3, false, { code: "DENIED" }),
+  ]);
+});
+
+test("an operator reason reaches only the original RPC, including overlapping duplicates", async () => {
+  const { peer, invokeTool } = await setup();
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  const denial = { status: "denied", code: "OPERATOR_DECLINED" } as const;
+  const decision = Promise.withResolvers<ActionReply>();
+  invokeTool.mockReturnValueOnce(decision.promise);
+  peer.item("execute_tool", args);
+  peer.call(1, "execute_tool", args);
+  peer.call(2, "execute_tool", args);
+  await settleIO();
+  const reason = "Покажи только запущенные контейнеры";
+  decision.resolve({ ...denial, reason });
+  await settleIO();
+  peer.call(3, "execute_tool", args);
+  await settleIO();
+  expect(invokeTool).toHaveBeenCalledTimes(1);
+  expect(peer.replies()).toEqual([
+    response(1, false, { ...denial, reason }),
+    response(2, false, denial),
+    response(3, false, denial),
   ]);
 });
 

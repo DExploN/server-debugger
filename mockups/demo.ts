@@ -129,6 +129,7 @@ function command(chat: DemoChat, target: string, text: string, edited = false): 
     editable: true,
     templateId: "",
     arguments: [],
+    agentSshExec: true,
     sshExec: {
       target,
       targets: chat.serverIds,
@@ -172,63 +173,6 @@ function findComparison(proposalId: string) {
   }
   throw new Error("Сравнение недоступно");
 }
-
-// В макете расширяем карточку до появления двухшагового отказа в рабочем окне.
-let submittedReason: string | undefined;
-
-function previewDecline(event: MouseEvent | KeyboardEvent) {
-  if (submittedReason !== undefined || !(event.target instanceof HTMLElement)) return;
-  const card = event.target.closest(".approval-card");
-  const fields = card?.querySelector("fieldset");
-  const cancel = fields?.querySelector<HTMLButtonElement>(".approval-actions button");
-  if (!fields?.querySelector('textarea') || !cancel || fields.disabled) return;
-  if (event instanceof KeyboardEvent) {
-    if (event.key !== "Escape" || event.isComposing) return;
-  } else if (event.target !== cancel) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (event instanceof KeyboardEvent && event.repeat) return;
-
-  const template = document.querySelector<HTMLTemplateElement>("#decline-command")!;
-  const form = template.content.querySelector("form")!.cloneNode(true) as HTMLFormElement;
-  const reason = form.querySelector("textarea")!;
-  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  const actions = cancel.parentElement!;
-  fields.disabled = true;
-  actions.style.display = "none";
-  fields.after(form);
-  reason.focus();
-  submit.scrollIntoView({ block: "nearest" });
-
-  function back() {
-    form.remove();
-    fields!.disabled = false;
-    actions.style.display = "";
-    cancel!.focus();
-  }
-
-  reason.oninput = () => {
-    submit.disabled = reason.value.length > 2048;
-    form.querySelector("p")!.hidden = !submit.disabled;
-  };
-  form.querySelector("button")!.onclick = back;
-  form.onkeydown = (key) => {
-    if (key.key !== "Escape" || key.isComposing) return;
-    key.stopPropagation();
-    if (!key.repeat) back();
-  };
-  form.onsubmit = (submitEvent) => {
-    submitEvent.preventDefault();
-    if (submit.disabled) return;
-    back();
-    submittedReason = reason.value;
-    cancel.click();
-    submittedReason = undefined;
-  };
-}
-
-document.addEventListener("click", previewDecline, true);
-document.addEventListener("keydown", previewDecline, true);
 
 window.ide = {
   async terminalServers(chat, after = 0) {
@@ -352,9 +296,9 @@ window.ide = {
         notify();
       } else if (prompt.kind === "command") {
         if (decision.kind === "allow") ssh(chat, prompt.targetIds[0]!, prompt.text);
-        if (decision.kind === "deny") {
+        if (decision.kind === "decline") {
           const turn = chat.turns.at(-1)!;
-          const reason = submittedReason?.trim() ? " Причина: " + submittedReason : "";
+          const reason = decision.reason?.trim() ? " Причина: " + decision.reason : "";
           const text = "Команда на " + prompt.targetIds[0] + " отклонена." + reason;
           chat.turns[chat.turns.length - 1] = {
             ...turn,

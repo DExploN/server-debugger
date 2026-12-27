@@ -139,7 +139,7 @@ export function attachThreadTools<Input>(
       input: Input,
       guard: ActionGuard,
       scope?: Scope,
-    ): Promise<Response | { response: Response; replay: Response }>;
+    ): Promise<Response | { response: Response; replay: Response; singleResponse?: true }>;
   },
 ) {
   let turn:
@@ -300,10 +300,15 @@ export function attachThreadTools<Input>(
         if (active()) {
           operation.replay = "replay" in outcome ? outcome.replay : result;
         }
-        for (const [id, signal] of recipients) {
+        for (const [recipientId, signal] of recipients) {
           if (!signal.aborted) {
-            if (active()) respond(id, result, live);
-            else respond(id, refused);
+            if (active()) {
+              const reply =
+                "replay" in outcome && outcome.singleResponse && recipientId !== id
+                  ? outcome.replay
+                  : result;
+              respond(recipientId, reply, live);
+            } else respond(recipientId, refused);
           }
         }
       })

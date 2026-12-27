@@ -21,6 +21,7 @@ import type { Scope } from "./session";
 
 const denied = { status: "denied" } as const;
 const reused = { status: "denied", code: "ID_REUSED" } as const;
+const operatorDeclined = { status: "denied", code: "OPERATOR_DECLINED" } as const;
 const clarify = { status: "denied", code: "CLARIFY" } as const;
 const prepareFailed = { status: "denied", code: "PREPARE_FAILED" } as const;
 const sourceChanged = { status: "denied", code: "SOURCE_CHANGED" } as const;
@@ -271,6 +272,12 @@ export function createExecution(ports: ExecutionPorts) {
         return prepared && "plan" in prepared ? prepared.plan : undefined;
       },
     });
+    if (review.kind === "decline") {
+      if (!current()) return denied;
+      return review.reason?.trim()
+        ? { ...operatorDeclined, reason: review.reason }
+        : operatorDeclined;
+    }
     if (latest.revision && current()) {
       return { status: "denied", code: "EXPLANATION_REQUIRED", revision: latest.revision };
     }
@@ -578,6 +585,7 @@ export function createExecution(ports: ExecutionPorts) {
     const agentSshExec = diagnostic && request.agentSshExec === true;
     const id = JSON.stringify(fields);
     let work = pending.get(id);
+    const original = work === undefined;
     if (work) {
       if (work.fingerprint !== fingerprint) return reused;
     } else {
@@ -606,7 +614,7 @@ export function createExecution(ports: ExecutionPorts) {
         )
         .catch((): ActionReply => auditIo)
         .then((answer) => {
-          onSettled?.(answer);
+          onSettled?.(answer.code === operatorDeclined.code ? operatorDeclined : answer);
           return answer;
         })
         .finally(() => pending.delete(id));
@@ -629,9 +637,11 @@ export function createExecution(ports: ExecutionPorts) {
     if (!authorizedDelivery) return reply.status === "unknown" ? unknown : denied;
     if (
       (scope !== work.owner || recipient !== work.recipient || diagnostic !== work.diagnostic) &&
-      (reply.status !== "denied" || reply.code === "EXPLANATION_REQUIRED")
+      (reply.status !== "denied" ||
+        reply.code === "EXPLANATION_REQUIRED" ||
+        reply.code === operatorDeclined.code)
     )
       return reply.status === "denied" ? denied : { status: reply.status };
-    return reply;
+    return !original && reply.code === operatorDeclined.code ? operatorDeclined : reply;
   };
 }

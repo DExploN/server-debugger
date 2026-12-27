@@ -86,6 +86,10 @@ export async function handleToolCall(
         (reply.status !== "denied" && reply.page);
       return {
         response: toolResponse(success, reply, fullOutput ? 800_000 : undefined),
+        ...(reply.code === "OPERATOR_DECLINED" &&
+          reply.reason !== undefined && {
+            singleResponse: true as const,
+          }),
         replay: toolResponse(success, {
           status: reply.status,
           ...(reply.code && { code: reply.code }),

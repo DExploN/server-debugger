@@ -44,6 +44,11 @@ export type { ActionGuard } from "./approval";
 export type ActionReply =
   | {
       readonly status: "denied";
+      readonly code: "OPERATOR_DECLINED";
+      readonly reason?: string;
+    }
+  | {
+      readonly status: "denied";
       readonly code: "EXPLANATION_REQUIRED";
       readonly revision: { readonly command: string; readonly target: string };
     }

@@ -5,6 +5,7 @@ import { cp, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promis
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
+import { declineReasonMaxLength } from "../../src/contracts/approval";
 import { createSession } from "../../src/application/session";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { fakeProvider } from "../fixtures/codex/provider";
@@ -14,6 +15,9 @@ import { privateDesktopEnv, test } from "./desktop-fixture";
 const { envPath, readMarker, effectPath, effects } = windowFixture;
 const purpose = "Проверить согласование на синтетическом стенде";
 const details = "Проверка карточки команды и стандартного ввода";
+const feedbackMarker = "fixture-operator-feedback";
+const declineReason = `  ${feedbackMarker}\nТолько запущенные контейнеры  `;
+const revokedDraft = "fixture-withdrawn-draft";
 
 type AdvertisedTool = { name: string; tools?: { name: string }[] };
 type ToolRequest = {
@@ -47,6 +51,7 @@ function makeScript() {
       revision?: string;
       status?: string;
       code?: string;
+      reason?: string;
       output?: unknown;
     };
   }
@@ -176,7 +181,16 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     await writeFile(join(dirname(profile), "provider-url"), provider.baseUrl, { mode: 0o600 });
     const desktop = await launch();
     const child = desktop.process();
-    const markers = [".env", readMarker, ...Object.values(effects), effectPath, purpose, details];
+    const markers = [
+      ".env",
+      readMarker,
+      ...Object.values(effects),
+      effectPath,
+      purpose,
+      details,
+      feedbackMarker,
+      revokedDraft,
+    ];
     function privateValuesAreAbsent(text: string) {
       for (const marker of markers)
         expect(text.includes(marker), "Private value persisted").toBe(false);
@@ -257,6 +271,13 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
 
       const approve = page.getByRole("button", { name: "Выполнить", exact: true });
       const cancel = page.getByRole("button", { name: "Отмена", exact: true });
+      const reasonInput = page.getByRole("textbox", { name: "Причина отказа (необязательно)" });
+      const reject = page.getByRole("button", { name: "Отклонить команду", exact: true });
+      async function declineWithoutReason() {
+        await cancel.click();
+        await expect(reasonInput).toHaveValue("");
+        await reject.click();
+      }
       const warning = page.locator("fieldset").filter({ has: approve }).getByRole("alert");
       const promptIds = new Set<string>();
       async function proposal(
@@ -265,6 +286,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         command: string,
         outcome: "allow" | "deny" | "revoke",
         stdin?: string,
+        reason?: string,
       ) {
         script.turn(
           prompt,
@@ -273,6 +295,8 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
           (result) => {
             if (outcome === "revoke") assert.equal(result.code, "DENIED");
             else assert.equal(result.status, outcome === "allow" ? "ok" : "denied");
+            if (outcome === "deny") assert.equal(result.code, "OPERATOR_DECLINED");
+            assert.equal(result.reason, reason);
             return `Решение ${prompt}`;
           },
         );
@@ -292,9 +316,47 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         promptIds.add(id);
         return id;
       }
-      await proposal("Список контейнеров", "test-stage", "docker ps -a", "deny");
+      const command = page.getByRole("textbox", { name: "Команда", exact: true });
+      const listingPrompt = await proposal(
+        "Список контейнеров",
+        "test-stage",
+        "docker ps -a",
+        "deny",
+        undefined,
+        declineReason,
+      );
       await expect(warning).toHaveCount(0);
+      await cancel.dblclick();
+      await expect(reasonInput).toBeVisible();
+      await expect(approve).toHaveCount(0);
+      await expect(command).toBeDisabled();
+      await reasonInput.fill("Черновик");
+      await reasonInput.press("Escape");
+      await expect(cancel).toBeFocused();
+      await expect(command).toHaveValue("docker ps -a");
+      await command.press("Escape");
+      await expect(reasonInput).toBeFocused();
+      await expect(reasonInput).toHaveValue("");
+      await page.getByRole("button", { name: "Назад", exact: true }).click();
+      await expect(cancel).toBeFocused();
       await cancel.click();
+      await expect(reasonInput).toBeFocused();
+      const tooLong = "x".repeat(declineReasonMaxLength + 1);
+      await reasonInput.fill(tooLong);
+      await expect(reject).toBeDisabled();
+      await expect(reasonInput).toHaveValue(tooLong);
+      await expect(
+        page.evaluate(({ id, reason }) => window.ide.replyPrompt(id, { kind: "decline", reason }), {
+          id: listingPrompt,
+          reason: tooLong,
+        }),
+      ).rejects.toThrow();
+      const [firstLine, secondLine] = declineReason.split("\n") as [string, string];
+      await reasonInput.fill(firstLine);
+      await reasonInput.press("Enter");
+      await page.keyboard.insertText(secondLine);
+      await expect(reasonInput).toHaveValue(declineReason);
+      await reject.click();
       await answer("Решение Список контейнеров");
 
       await proposal(
@@ -306,13 +368,13 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await expect(warning).toContainText("Docker Compose перезапустит сервисы");
       await expect(warning).toContainText(`закрытый для этого чата файл ${envPath}`);
       await expect(warning).toContainText("закрытый для этого чата файл /home/tester/root-only");
-      await cancel.click();
+      await declineWithoutReason();
       await answer("Решение Перезапуск сервисов");
 
       const approved = `cat >> '${effectPath}'`;
       const stdin = effects.allow + "\n";
       await proposal("Отклоняем", "test-stage", approved, "deny", stdin);
-      await cancel.click();
+      await declineWithoutReason();
       await answer("Решение Отклоняем");
       await expect(tab("test-stage")).toHaveCount(0);
       await proposal("Подтверждаем", "test-stage", approved, "allow", stdin);
@@ -323,7 +385,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       });
       await answer("Решение Подтверждаем");
       await proposal("Отклоняем повтор", "test-stage", approved, "deny", stdin);
-      await cancel.click();
+      await declineWithoutReason();
       await answer("Решение Отклоняем повтор");
       await read("Проверь эффект", "cat", "test-stage", effectPath, effects.allow);
       await expect(tab("test-prod")).toHaveAttribute("aria-pressed", "true");
@@ -344,7 +406,16 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         `printf '%s\\n' '${effects.revoke}' >> '${effectPath}'`,
         "revoke",
       );
+      await cancel.click();
+      await reasonInput.fill(revokedDraft);
       await select("test-stage", false);
+      await expect(reasonInput).toHaveCount(0);
+      await expect(
+        page.evaluate(({ id, reason }) => window.ide.replyPrompt(id, { kind: "decline", reason }), {
+          id: pending,
+          reason: revokedDraft,
+        }),
+      ).rejects.toThrow();
       await expect(
         page.evaluate((id) => window.ide.replyPrompt(id, { kind: "allow" }), pending),
       ).rejects.toThrow();
@@ -355,7 +426,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
 
       await expect(tab("test-stage")).toHaveAttribute("aria-pressed", "true");
       await expect(blocks).toHaveCount(2);
-      for (const marker of [effects.deny, effects.revoke])
+      for (const marker of [effects.deny, effects.revoke, feedbackMarker, revokedDraft])
         await expect(terminal).not.toContainText(marker);
 
       const download = terminal.getByRole("button", { name: "Скачать лог" });
@@ -413,7 +484,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       expect(exported).toContain(approved);
       expect(exported).toContain(effects.allow + "\n");
       expect(exported).toContain("[exit 0 | ");
-      for (const marker of [readMarker, effects.deny, effects.revoke])
+      for (const marker of [readMarker, effects.deny, effects.revoke, feedbackMarker, revokedDraft])
         expect(exported).not.toContain(marker);
 
       const linkedPath = join(home, "linked-stage.txt");

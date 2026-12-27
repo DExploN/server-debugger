@@ -1,3 +1,4 @@
+import { isPromptDecision } from "../contracts/approval";
 import { createApproval } from "../application/approval";
 import type { FormPorts } from "../application/plugins/forms";
 import type { Session } from "../application/session";
@@ -87,6 +88,7 @@ function commandPrompt(
     editable: prompt.editable === true,
     templateId: prompt.templateId ?? "",
     arguments: args,
+    ...(prompt.agentSshExec && { agentSshExec: true }),
     ...(proposal && {
       sshExec: {
         target: proposal.target,
@@ -201,7 +203,7 @@ export function createWorkbenchApproval(
     replyPrompt(id: string, decision: PromptDecision) {
       const pending = prompts.get(id);
       const view = pending?.view;
-      if (!document || !pending || !view || view.kind === "fields") {
+      if (!document || !view || view.kind === "fields" || !isPromptDecision(decision)) {
         throw new Error("Prompt unavailable");
       }
       if (view.kind === "file-read" || view.kind === "file-copy") {
@@ -211,6 +213,8 @@ export function createWorkbenchApproval(
         return;
       }
       if (
+        (decision.kind === "decline" && !view.agentSshExec) ||
+        (decision.kind === "deny" && view.agentSshExec) ||
         (decision.kind === "allow" && view.targetIds.length !== 1) ||
         (decision.kind === "edit" &&
           (!view.editable || !view.sshExec?.targets.includes(decision.target)))
