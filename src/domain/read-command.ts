@@ -21,7 +21,7 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-const rulesVersion = 1;
+const rulesVersion = 2;
 
 export function readCommandRules(
   toolId: string,
@@ -76,6 +76,17 @@ function partsOf(word: ReadCommandWord) {
   return typeof word !== "string" && "_concat" in word ? word._concat : [word];
 }
 
+function rawPathPart(value: string) {
+  if (!/^(?:[A-Za-z0-9_./+*?-]|\[(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\])+(?![\s\S])/.test(value))
+    return false;
+  for (const [range] of value.matchAll(/\[[^\]]+\]/g)) {
+    for (const [, from, to] of range.matchAll(/([A-Za-z0-9])-([A-Za-z0-9])/g)) {
+      if (from !== undefined && to !== undefined && from > to) return false;
+    }
+  }
+  return true;
+}
+
 function validWord(position: Position, word: ReadCommandWord) {
   if (typeof word === "string") return staticValue(position, word);
   const parts = partsOf(word);
@@ -88,6 +99,11 @@ function validWord(position: Position, word: ReadCommandWord) {
     return position === "pid"
       ? literals === "" || decimal(literals, 0, 2_147_483_647)
       : staticValue(position, literals);
+  }
+  if (parts.some((part) => typeof part !== "string" && "_raw" in part && !rawPathPart(part._raw)))
+    return false;
+  if (parts.every((part) => typeof part === "string" || "_raw" in part)) {
+    return sshReadPath(parts.map((part) => (typeof part === "string" ? part : part._raw)).join(""));
   }
   const prefix = parts.find((part) => part !== "");
   return typeof prefix === "string"
@@ -272,5 +288,5 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
       positions.push({ index, kind: "path" });
     }
   }
-  return { ok: true, executable, args, key, operandIndex, separator, positions } as const;
+  return { ok: true, id, executable, args, key, operandIndex, separator, positions } as const;
 }

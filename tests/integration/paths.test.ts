@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
+import type { CommandArgument } from "../../src/contracts/command";
 import type { Facts } from "../../src/domain/policy";
 import type { ResourceBoundary } from "../../src/domain/resource";
 import { registerSourceImports } from "./source-imports.ts";
@@ -41,6 +42,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
 
   const hook = registerSourceImports();
   const [
+    { createCommandTurn },
     { createApproval },
     { createExecution },
     { createCatalog },
@@ -51,12 +53,14 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     { permits },
     { openAudit },
     { openSsh, prepareSshDiagnostics },
+    { startReadCommand },
     { createSshCommands },
     { observeSshAliases },
     { resolveResource, startResourceRead },
     { createTargetResolver },
     { createSftp },
   ] = await Promise.all([
+    import("../../src/application/agent/command-turn"),
     import("../../src/application/approval"),
     import("../../src/application/execute"),
     import("../../src/application/plugins/catalog"),
@@ -67,6 +71,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     import("../../src/domain/resource"),
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/client"),
+    import("../../src/host/ssh/command"),
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/import"),
     import("../../src/host/ssh/resource"),
@@ -235,6 +240,78 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     }
 
     await runFixture("prepare-pages");
+    const prepareCommand = createCommandTurn(session, catalog, {
+      profileId: "paths",
+      scope: session.contextScope(chat),
+      threadId: "paths",
+      turnId: "native",
+    });
+    const guard = { current: () => true, subscribe: () => () => {} };
+    async function nativeList(callId: string, args: readonly CommandArgument[]) {
+      const prepared = prepareCommand(
+        callId,
+        { toolId: "ls", revision: listTool.revision, args: { target: target.alias, args } },
+        guard,
+      );
+      assert.equal(prepared.status, "prepared");
+      return startReadCommand(target, prepared);
+    }
+    const visible = await nativeList("visible", ["-l", listing]);
+    assert.equal(visible.status, "ok");
+    const terminal = session.terminal.read({
+      sessionId: scope.sessionId,
+      chatId: chat,
+      serverId: target.id,
+      operationId: null,
+      after: 0,
+    });
+    const sent = terminal?.entries.find(
+      ({ event }) =>
+        event.kind === "sent" &&
+        event.dispatch.kind === "ssh" &&
+        event.dispatch.command === "exec /usr/bin/ls '-l' -- '/home/tester/work/listing'",
+    );
+    assert.ok(sent, "terminal must show the actual native ls command for this chat and server");
+    assert.ok(
+      terminal?.entries.some(
+        ({ operation, event }) =>
+          operation.id === sent.operation.id &&
+          event.kind === "output" &&
+          event.stream === "stdout" &&
+          event.text?.includes("a000"),
+      ),
+    );
+    assert.equal(visible.truncated, true);
+    assert.ok(!visible.stdout?.value.includes(".hidden\n"));
+    const hidden = await nativeList("hidden", ["-1A", listing]);
+    assert.equal(hidden.status, "ok");
+    assert.ok(hidden.stdout?.value.split("\n").includes(".hidden"));
+    const osDenied = await nativeList("denied", ["-1", deniedDirectory]);
+    assert.equal(osDenied.status, "error");
+    assert.match(osDenied.stderr?.value ?? "", /Permission denied/);
+
+    const mask = { _concat: [listing, { _raw: "/a00[1-2]" }] };
+    const missing = { _raw: `${listing}/missing*` };
+    const broad = { _raw: `${listing}/a*` };
+    const matched = await nativeList("matched", ["-d1", mask]);
+    assert.equal(matched.status, "ok");
+    assert.equal(matched.stdout?.value, `${listing}/a001\n${listing}/a002\n`);
+    for (const [id, masks] of [
+      ["missing-only", [missing]],
+      ["missing-second", [mask, missing]],
+      ["missing-after-limit", [broad, missing]],
+    ] as const) {
+      const result = await nativeList(id, ["-d1", ...masks]);
+      assert.equal(result.status, "error");
+      assert.equal(result.code, 64);
+      assert.equal(result.stdout?.value, "");
+      assert.equal(result.stderr?.value, "Path mask did not match any files\n");
+    }
+    const tooMany = await nativeList("limit", ["-d1", broad]);
+    assert.equal(tooMany.status, "error");
+    assert.equal(tooMany.code, 65);
+    assert.equal(tooMany.stdout?.value, "");
+
     const outside = await read("outside-root", "test-prod", outsideFile);
     assert.ok(outside.status === "ok");
     assert.equal(outside.output?.stdout?.value, "SYNTHETIC=yes\n");

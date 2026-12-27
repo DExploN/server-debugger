@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+import type { PreparedCommand } from "../../application/agent/command-turn";
 import type { Outcome } from "../../application/audit-types";
 import {
   readUtilityAction,
@@ -10,7 +12,7 @@ import { sshReadPath } from "../../domain/pipeline";
 import { classify, truncateValue, utf8Size } from "../../domain/disclosure";
 import type { DataClass } from "../../domain/disclosure";
 import { quoteWord } from "./resource";
-import { openSsh, prepareSshDiagnostics, type SshSpawn } from "./client";
+import { openSsh, prepareSshDiagnostics, type SshResult, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
 
 interface CommandOptions {
@@ -28,6 +30,131 @@ interface CommandOptions {
 
 export function catCommand(path: string): string {
   return `exec /usr/bin/cat -- ${quoteWord(path)}`;
+}
+
+function checkedCommand(prepared: PreparedCommand) {
+  const [command] = prepared.commands;
+  if (!command || prepared.input.command.kind !== "utility" || prepared.commands.length !== 1)
+    return;
+
+  const words: { literal: string; mask?: string }[] = [];
+  for (const [index, word] of command.args.entries()) {
+    if (!command.separator && index === command.operandIndex) words.push({ literal: "--" });
+    const parts = typeof word !== "string" && "_concat" in word ? word._concat : [word];
+    let literal = "";
+    let pattern = "";
+    let glob = false;
+    for (const part of parts) {
+      if (typeof part === "string") {
+        literal += part;
+        pattern += quoteWord(part);
+      } else if ("_raw" in part) {
+        literal += part._raw;
+        pattern += part._raw;
+        glob ||= /[*?[]/.test(part._raw);
+      } else {
+        return;
+      }
+    }
+    words.push({ literal, ...(glob && { mask: pattern }) });
+  }
+
+  const quoteArgument = (value: string) => (value === "--" ? value : quoteWord(value));
+  if (!words.some(({ mask }) => mask !== undefined)) {
+    return ["exec", command.executable, ...words.map(({ literal }) => quoteArgument(literal))].join(
+      " ",
+    );
+  }
+
+  // shortcut: Bash collects each mask before counting matches, use streaming traversal if expansion itself needs a strict memory budget.
+  const program = [
+    "shopt -s nullglob globskipdots || exit 65",
+    "args=()",
+    "overflow=0",
+    "append_mask() {",
+    '  if (( $# == 0 )); then printf "%s\\n" "Path mask did not match any files" >&2; exit 64; fi',
+    "  if (( overflow || ${#args[@]} + $# > 256 )); then overflow=1; return; fi",
+    '  args+=("$@")',
+    "}",
+    'limit() { printf "%s\\n" "Expanded command exceeds argument limits" >&2; exit 65; }',
+    ...words.map(({ literal, mask }) =>
+      mask === undefined ? `args+=(${quoteArgument(literal)})` : `append_mask ${mask}`,
+    ),
+    "if (( overflow || ${#args[@]} > 256 )); then limit; fi",
+    "bytes=0",
+    'for arg in "${args[@]}"; do',
+    "  (( bytes += ${#arg} + 1 ))",
+    "  if (( ${#arg} > 4095 || bytes > 65536 )); then limit; fi",
+    "done",
+    `exec ${command.executable} "\${args[@]}"`,
+  ].join("\n");
+  return `exec /usr/bin/env -i LC_ALL=C /usr/bin/bash -c ${quoteWord(program)}`;
+}
+
+function commandFailure(
+  result: Exclude<SshResult, { status: "exited" }>,
+  reportRefusal: CommandOptions["reportRefusal"],
+): Outcome {
+  if (result.status === "refused") {
+    try {
+      reportRefusal?.(result.code);
+    } catch {
+      // Reporting cannot change the proven refusal.
+    }
+    return { status: "notSent" };
+  }
+  if (result.status === "notStarted") return { status: "notSent", reason: result.code };
+  return { status: "unknown", reason: result.reason };
+}
+
+/** Internal route for a standalone checked command. The caller owns the pinned target. */
+export async function startReadCommand(
+  target: PinnedTarget,
+  prepared: PreparedCommand,
+  { spawn, reportRefusal }: Pick<CommandOptions, "spawn" | "reportRefusal"> = {},
+): Promise<Outcome> {
+  const { guard, input, commands } = prepared;
+  const [utility] = commands;
+  if (!utility || input.targetId !== target.id) return { status: "notSent" };
+  if (!guard.current()) return { status: "notSent", reason: "CANCELLED" };
+  const command = checkedCommand(prepared);
+  if (!command) return { status: "notSent" };
+  const signal = {
+    get revoked() {
+      return !guard.current();
+    },
+    subscribe: guard.subscribe,
+  };
+  let diagnostics: CommandOptions["diagnostics"] = await prepareSshDiagnostics(target);
+  let result: SshResult;
+  try {
+    if (target.refresh && !(await target.refresh()))
+      return { status: "notSent", reason: "PERMISSION" };
+    const channel = diagnostics;
+    diagnostics = undefined;
+    result = await openSsh({ target, command }, channel, spawn, signal);
+  } finally {
+    await diagnostics?.close();
+  }
+  if (result.status !== "exited") return commandFailure(result, reportRefusal);
+  const exit = { code: result.code, ...(result.truncated && { truncated: true as const }) };
+  if (utility.id === "hostname") {
+    const value = result.stdout.replace(/\r?\n$/, "");
+    const addresses = utility.args.some((arg) => typeof arg === "string" && /^-I+$/.test(arg));
+    const valid = addresses
+      ? value
+          .trimEnd()
+          .split(/ +/)
+          .every((address) => isIP(address) !== 0) && /^[0-9A-Fa-f:. ]+(?![\s\S])/.test(value)
+      : /^[A-Za-z0-9_.-]{1,253}(?![\s\S])/.test(value);
+    if (result.code !== 0 || result.truncated || !valid) return { status: "error", ...exit };
+  }
+  return {
+    status: result.code === 0 || (utility.id === "grep" && result.code === 1) ? "ok" : "error",
+    ...exit,
+    stdout: { value: result.stdout, sources: ["private"] },
+    stderr: { value: result.stderr, sources: ["private"] },
+  };
 }
 
 function pipelineExitCodes(names: readonly string[]) {
@@ -202,18 +329,7 @@ export async function startCommand(
       pipelineLimits?.maxBytes,
       pipelineLimits && 64,
     );
-    if (result.status === "refused") {
-      try {
-        reportRefusal?.(result.code);
-      } catch {
-        // Reporting cannot change the proven refusal.
-      }
-      return { status: "notSent" };
-    }
-    if (result.status === "notStarted") return { status: "notSent", reason: result.code };
-    if (result.status === "unknown") {
-      return { status: "unknown", reason: result.reason };
-    }
+    if (result.status !== "exited") return commandFailure(result, reportRefusal);
     const source = plan.delivery === "agent" ? "public" : "private";
     const reason = result.code === 0 ? undefined : classifyExit?.(plan, result.code);
     const exit = {

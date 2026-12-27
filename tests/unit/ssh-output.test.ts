@@ -4,19 +4,26 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
+import cat from "../../plugins/cat/plugin.json";
 import df from "../../plugins/df/plugin.json";
 import du from "../../plugins/du/plugin.json";
 import grep from "../../plugins/grep/plugin.json";
+import head from "../../plugins/head/plugin.json";
+import hostname from "../../plugins/hostname/plugin.json";
+import ls from "../../plugins/ls/plugin.json";
 import printenv from "../../plugins/printenv/plugin.json";
 import ps from "../../plugins/ps/plugin.json";
+import tailUtility from "../../plugins/tail/plugin.json";
+import { createCommandTurn, type PreparedCommand } from "../../src/application/agent/command-turn";
 import { createCatalog } from "../../src/application/plugins/catalog";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
+import { createSession } from "../../src/application/session";
 import { parseManifest } from "../../src/contracts/plugin";
 import type { Plan } from "../../src/domain/action";
 import { evaluate, type Facts } from "../../src/domain/policy";
 import { openSsh, prepareSshDiagnostics, type SshSpawn } from "../../src/host/ssh/client";
-import { startCommand } from "../../src/host/ssh/command";
+import { startCommand, startReadCommand } from "../../src/host/ssh/command";
 import type { PinnedTarget } from "../../src/host/ssh/target";
 
 const target: PinnedTarget = {
@@ -114,6 +121,215 @@ test.each(["with space.log", "single'quote.log", "-n.log", "log; printf unexpect
 
 const validTail = tailPlan("/fixture/logs/access.log");
 const { action, ...tail } = validTail;
+
+const maskCommand = [
+  "exec /usr/bin/env -i LC_ALL=C /usr/bin/bash -c 'shopt -s nullglob globskipdots || exit 65",
+  "args=()",
+  "overflow=0",
+  "append_mask() {",
+  '  if (( $# == 0 )); then printf "%s\\n" "Path mask did not match any files" >&2; exit 64; fi',
+  "  if (( overflow || ${#args[@]} + $# > 256 )); then overflow=1; return; fi",
+  '  args+=("$@")',
+  "}",
+  'limit() { printf "%s\\n" "Expanded command exceeds argument limits" >&2; exit 65; }',
+  "args+=('\\''-d'\\'')",
+  "args+=(--)",
+  "append_mask '\\''/fixture dir/'\\''[a-c]*.log",
+  "if (( overflow || ${#args[@]} > 256 )); then limit; fi",
+  "bytes=0",
+  'for arg in "${args[@]}"; do',
+  "  (( bytes += ${#arg} + 1 ))",
+  "  if (( ${#arg} > 4095 || bytes > 65536 )); then limit; fi",
+  "done",
+  'exec /usr/bin/ls "${args[@]}"' + "'",
+].join("\n");
+
+function commandFixture(manifest: unknown) {
+  const session = createSession([target], "ssh-output");
+  const chat = session.openChat("Checked commands");
+  session.setServers(chat, [target.id]);
+  const scope = session.contextScope(chat);
+  const catalog = createCatalog(parseManifest);
+  const tool = catalog.registerStock(manifest, "fixture");
+  const prepare = createCommandTurn(session, catalog, {
+    profileId: "fixture",
+    scope,
+    threadId: "thread",
+    turnId: "turn",
+  });
+  return {
+    session,
+    prepare: (args: readonly unknown[]) =>
+      prepare(
+        "call",
+        { toolId: tool.id, revision: tool.revision, args: { target: target.alias, args } },
+        { current: () => true, subscribe: () => () => {} },
+      ),
+  };
+}
+
+test.each([
+  {
+    name: "ls literal",
+    manifest: ls,
+    args: ["-d", "/fixture dir/[a-c]*.log"],
+    command: "exec /usr/bin/ls '-d' -- '/fixture dir/[a-c]*.log'",
+  },
+  {
+    name: "ls mask",
+    manifest: ls,
+    args: ["-d", { _concat: ["/fixture dir/", { _raw: "[a-c]*.log" }] }],
+    command: maskCommand,
+  },
+  {
+    name: "cat separate",
+    manifest: cat,
+    args: ["/fixture/first", "/second"],
+    command: "exec /usr/bin/cat -- '/fixture/first' '/second'",
+  },
+  {
+    name: "cat concat",
+    manifest: cat,
+    args: [{ _concat: ["/fixture/first", "/second"] }],
+    command: "exec /usr/bin/cat -- '/fixture/first/second'",
+  },
+  {
+    name: "grep",
+    manifest: grep,
+    args: ["-o", "--", "-' id=[0-9]\\+ ; > *", "/test's file"],
+    command: "exec /usr/bin/grep '-o' -- '-'\\'' id=[0-9]\\+ ; > *' '/test'\\''s file'",
+    code: 1,
+  },
+  {
+    name: "head",
+    manifest: head,
+    args: ["-n", "20", "/fixture"],
+    command: "exec /usr/bin/head '-n' '20' -- '/fixture'",
+  },
+  {
+    name: "tail",
+    manifest: tailUtility,
+    args: ["-c", "12", "/fixture"],
+    command: "exec /usr/bin/tail '-c' '12' -- '/fixture'",
+  },
+  {
+    name: "ps",
+    manifest: ps,
+    args: ["-p", { _concat: ["12", "3"] }, "-o", "pid,comm"],
+    command: "exec /usr/bin/ps '-p' '123' '-o' 'pid,comm'",
+  },
+  {
+    name: "df",
+    manifest: df,
+    args: ["--output=source,size", "/fixture"],
+    command: "exec /usr/bin/df '--output=source,size' -- '/fixture'",
+  },
+  {
+    name: "du",
+    manifest: du,
+    args: ["-xs", "/fixture"],
+    command: "exec /usr/bin/du '-xs' -- '/fixture'",
+  },
+  {
+    name: "printenv",
+    manifest: printenv,
+    args: ["LANG"],
+    command: "exec /usr/bin/printenv -- 'LANG'",
+  },
+  {
+    name: "hostname default",
+    manifest: hostname,
+    args: [],
+    command: "exec /usr/bin/hostname",
+    stdout: "fixture\n",
+  },
+  {
+    name: "hostname short",
+    manifest: hostname,
+    args: ["-s"],
+    command: "exec /usr/bin/hostname '-s'",
+    stdout: "fixture\n",
+  },
+  {
+    name: "hostname qualified",
+    manifest: hostname,
+    args: ["-f"],
+    command: "exec /usr/bin/hostname '-f'",
+    stdout: "fixture.invalid\n",
+  },
+  {
+    name: "hostname addresses",
+    manifest: hostname,
+    args: ["-II"],
+    command: "exec /usr/bin/hostname '-II'",
+    stdout: "192.0.2.1 2001:db8::1 \n",
+  },
+  {
+    name: "hostname invalid address",
+    manifest: hostname,
+    args: ["-I"],
+    command: "exec /usr/bin/hostname '-I'",
+    stdout: "192.0.2.1 invalid \n",
+    status: "error",
+  },
+])("maps checked $name arguments to the exact SSH command", async (sample) => {
+  const { session, prepare } = commandFixture(sample.manifest);
+  onTestFinished(() => session.close());
+  const prepared = prepare(sample.args);
+  assertPrepared(prepared);
+  const { child, spawn } = transport();
+  const code = sample.code ?? 0;
+  const stdout = sample.stdout ?? "";
+  spawn.mockImplementation(() => {
+    queueMicrotask(() => {
+      child.stdout.end(stdout);
+      child.stderr.end();
+      child.emit("close", code, null);
+    });
+    return child;
+  });
+  const result = await startReadCommand(target, prepared, { spawn });
+  if (sample.status === "error") {
+    expect(result).toEqual({ status: "error", code });
+  } else {
+    expect(result).toMatchObject({
+      status: "ok",
+      code,
+      stdout: { value: stdout, sources: ["private"] },
+    });
+  }
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(spawn.mock.calls[0]?.[1].at(-1)).toBe(sample.command);
+});
+
+function assertPrepared(
+  result: ReturnType<ReturnType<typeof createCommandTurn>>,
+): asserts result is PreparedCommand {
+  if (result.status !== "prepared") throw new Error(JSON.stringify(result));
+}
+
+test.each(["/file with space*", "/bad[9-0]", "/file[", "/first\nsecond"])(
+  "rejects invalid raw mask %j during command preparation",
+  (raw) => {
+    const { session, prepare } = commandFixture(ls);
+    onTestFinished(() => session.close());
+    expect(prepare([{ _raw: raw }])).toMatchObject({ status: "denied", code: "INVALID" });
+  },
+);
+
+test("a checked command cannot start after the chat revokes its target", async () => {
+  const { session, prepare } = commandFixture(ls);
+  onTestFinished(() => session.close());
+  const prepared = prepare(["/fixture"]);
+  assertPrepared(prepared);
+  session.setServers(prepared.scope.chatId, []);
+  const { spawn } = transport();
+  expect(await startReadCommand(target, prepared, { spawn })).toEqual({
+    status: "notSent",
+    reason: "CANCELLED",
+  });
+  expect(spawn).not.toHaveBeenCalled();
+});
 
 test.each([
   [

@@ -1,3 +1,4 @@
+import type { CommandArgument } from "../../contracts/command";
 import { readCommandRules } from "../../domain/read-command";
 import { checkReadCommand } from "../../domain/policy";
 import { commandCalls, parseCommandInput } from "../command-input";
@@ -13,6 +14,11 @@ const reused = { status: "denied", code: "ID_REUSED" } as const;
 const stale = { status: "denied", code: "STALE" } as const;
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe" | "subscribe">;
+
+export type PreparedCommand = Extract<
+  ReturnType<ReturnType<typeof createCommandTurn>>,
+  { status: "prepared" }
+>;
 
 /** The host owns this preparer for one turn. It binds commands without granting execution. */
 export function createCommandTurn(session: Session, catalog: Catalog, binding: Binding) {
@@ -59,12 +65,15 @@ export function createCommandTurn(session: Session, catalog: Catalog, binding: B
 
     const utilities = declarations();
     if (!Array.isArray(utilities)) return utilities;
-    const permissions: string[] = [];
+    const commands: Extract<
+      ReturnType<typeof checkReadCommand<readonly CommandArgument[]>>,
+      { ok: true }
+    >[] = [];
     for (const { utility, args, stdin } of utilities) {
       const checked = checkReadCommand(utility, args, stdin);
       if (!checked.ok)
         return { status: "denied", code: "INVALID", reason: checked.reason } as const;
-      permissions.push(checked.key);
+      commands.push(Object.freeze(checked));
     }
 
     const unchanged = () => {
@@ -74,7 +83,7 @@ export function createCommandTurn(session: Session, catalog: Catalog, binding: B
         current.every(
           ({ utility }, index) =>
             readCommandRules(utility.id, utility.executable, utility.allowedArgs)?.key ===
-            permissions[index],
+            commands[index]?.key,
         )
       );
     };
@@ -109,12 +118,13 @@ export function createCommandTurn(session: Session, catalog: Catalog, binding: B
       ...diagnosticCallKey(binding, callId),
       actionId: "command",
     });
-    return {
+    return Object.freeze({
       status: "prepared",
       scope,
       input: Object.freeze({ targetId, ...request }),
+      commands: Object.freeze(commands),
       key,
-      guard,
-    } as const;
+      guard: Object.freeze(guard),
+    } as const);
   };
 }
