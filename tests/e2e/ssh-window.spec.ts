@@ -233,14 +233,19 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         path: string,
         marker: string,
       ) {
-        script.turn(prompt, tool, { target, path }, (result) => {
-          assert.equal(result.status, "ok");
-          assert(
-            JSON.stringify(result).includes(marker),
-            "Missing marker in diagnostic tool result",
-          );
-          return `Ответ ${tool} ${marker}`;
-        });
+        script.turn(
+          prompt,
+          tool,
+          { target, args: tool === "ls" ? ["-1A", path] : [path] },
+          (result) => {
+            assert.equal(result.status, "ok");
+            assert(
+              JSON.stringify(result).includes(marker),
+              "Missing marker in diagnostic tool result",
+            );
+            return `Ответ ${tool} ${marker}`;
+          },
+        );
         await send(prompt);
         await answer(`Ответ ${tool} ${marker}`);
         await expect(page.getByRole("button", { name: "Выполнить", exact: true })).toHaveCount(0);
@@ -255,12 +260,8 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       const commands = terminal.locator(".terminal-dispatch");
       await expect(tab("test-prod")).toHaveAttribute("aria-pressed", "true");
       await expect(blocks).toHaveCount(2);
-      const listing = await blocks.nth(0).getByLabel("Стандартный вывод").textContent();
-      const encoded = listing?.split("\n")[1];
-      assert(encoded);
-      expect(JSON.parse(Buffer.from(encoded, "base64").toString("utf8"))).toEqual(
-        expect.arrayContaining([expect.objectContaining({ name: ".env" })]),
-      );
+      await expect(commands.nth(0)).toContainText("exec /usr/bin/ls");
+      await expect(blocks.nth(0).getByLabel("Стандартный вывод")).toContainText(".env");
       await expect(blocks.nth(1).getByLabel("Стандартный вывод")).toContainText(readMarker);
 
       await select("test-stage", true);

@@ -157,6 +157,7 @@ export async function sdkFixture(
   });
   const diffs: Awaited<ReturnType<typeof files.compare>>[] = [];
   const invokeTool = createToolInvoker(catalog, execute, {
+    session,
     compare: (owner, pair, request) =>
       files.invokeCompare(owner, pair, request, (diff) => {
         diffs.push(diff);

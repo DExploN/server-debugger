@@ -43,12 +43,13 @@ export interface FormPrompt {
 }
 
 export type SdkMessage =
-  | { op: "ssh" | "invoke"; toolId: string; args: Args }
+  | { op: "invoke"; toolId: string; args: Args }
+  | { op: "ssh"; toolId: string; revision: string; args: Record<string, unknown> }
   | { op: "proposeSsh"; target: string; command: string; purpose: string; details: string }
   | { op: "readFile"; target: string; path: string }
   | { op: "compare"; from: File; to: File }
   | { op: "writeFile"; diffId: string }
-  | { op: "runPipeline"; args: unknown }
+  | { op: "runPipeline"; revision: string; args: Record<string, unknown> }
   | { op: "form" | "editor"; schema: FormSpec }
   | { op: "table" | "read" | "save"; resultId: string }
   | { op: "filter"; resultId: string; pattern: string };
@@ -64,7 +65,7 @@ export type PluginFailure =
   | "FAILED";
 
 export type SdkReply =
-  | { readonly ok: false; readonly code: "INVALID" | "DENIED" | "DEPTH" | PluginFailure }
+  | { readonly ok: false; readonly code: "INVALID" | "DENIED" | "STALE" | "DEPTH" | PluginFailure }
   | {
       readonly ok: true;
       readonly status?: "ok" | "error" | "unknown" | "partial" | "notSent" | "withheld";

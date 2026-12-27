@@ -19,7 +19,8 @@ const definitions = {
     properties: { toolId: identifier },
   },
   execute_tool: {
-    description: "Request execution using the revision and parameters from describe_tool",
+    description:
+      "Request execution using the current revision and argument schema from describe_tool",
     properties: { toolId: identifier, revision: identifier, args },
   },
 };

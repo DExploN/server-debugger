@@ -5,48 +5,20 @@ import type { createCatalog } from "../plugins/catalog";
 import { compareId, sshExecId } from "../plugins/catalog";
 import { createResults } from "../results";
 import type { Session } from "../session";
-import { pipelineId, pipelineRevision } from "../../domain/pipeline";
+import { readCommandRules } from "../../domain/read-command";
+import { commandSchema } from "../command-input";
+import { commandPipelineRevision } from "../pipeline";
 import { createCommandTurn } from "./command-turn";
 import type { Binding, DiagnosticCatalog } from "./tools";
 
-function stageInput(toolId: string, argumentsSchema: Record<string, object>) {
-  return {
-    type: "object",
-    required: ["toolId", "revision", ...Object.keys(argumentsSchema)],
-    additionalProperties: false,
-    properties: { toolId: { const: toolId }, revision: { type: "string" }, ...argumentsSchema },
-  };
-}
-
-const lines = { type: "integer", minimum: 1, maximum: 1000 };
 const pipeline = {
-  id: pipelineId,
+  id: "_pipeline",
+  checkedCommand: true as const,
   name: "Read pipeline",
   description:
-    "Read a file on one selected SSH target with cat followed by head, grep, sort or tail. Use the current revision of each stage.",
-  revision: pipelineRevision,
-  input: {
-    type: "object" as const,
-    required: ["target", "stages"],
-    additionalProperties: false,
-    properties: {
-      target: { type: "string", minLength: 1, maxLength: 128 },
-      stages: {
-        type: "array",
-        minItems: 2,
-        maxItems: 8,
-        prefixItems: [stageInput("cat", { path: { type: "string" } })],
-        items: {
-          oneOf: [
-            stageInput("head", { lines }),
-            stageInput("grep", { pattern: { type: "string" } }),
-            stageInput("sort", { reverse: { type: "boolean" }, unique: { type: "boolean" } }),
-            stageInput("tail", { lines }),
-          ],
-        },
-      },
-    },
-  },
+    "_pipeline — Run two to eight compatible read utilities on one target, passing stdout to the next stage.",
+  revision: commandPipelineRevision,
+  input: commandSchema(true),
 };
 
 export function createDiagnosticCatalog({
@@ -65,6 +37,22 @@ export function createDiagnosticCatalog({
   prepareCommandTurn(binding: Binding): ReturnType<typeof createCommandTurn>;
 } {
   const { search, describe } = catalog;
+  const commandRule = (tool: NonNullable<ReturnType<typeof describe>>) =>
+    readCommandRules(tool.id, tool.templates[0]?.executable, tool.allowedArgs);
+  function describeTool(scope: Parameters<typeof describe>[0], id: string) {
+    if (id === pipeline.id) return pipeline;
+    const tool = describe(scope, id);
+    if (!tool) return;
+    const rule = commandRule(tool);
+    return rule
+      ? {
+          ...tool,
+          description: rule.description,
+          checkedCommand: true as const,
+          input: commandSchema(false),
+        }
+      : tool;
+  }
   const results = createResults(session);
   const capabilities = [
     "ssh",
@@ -78,10 +66,8 @@ export function createDiagnosticCatalog({
       const scope = session.actionScope(context);
       if (!scope) return;
       if (input.tool !== "execute_tool") return context;
-      if (input.toolId === pipelineId && typeof input.args.target === "string") {
-        return session.actionScope(context, [input.args.target]);
-      }
       const tool = describe(scope, input.toolId);
+      if (input.toolId === pipeline.id || tool?.allowedArgs) return scope;
       if (!tool || tool.program) return scope;
       const fields =
         tool.id === compareId
@@ -94,17 +80,22 @@ export function createDiagnosticCatalog({
     },
     selectedAliases: (scope) =>
       session.snapshot().targetImport ? session.selectedAliases(scope) : undefined,
+    commandInstructions(scope) {
+      return search(scope, "").flatMap(({ id }) => {
+        const tool = describe(scope, id);
+        const rule = tool && commandRule(tool);
+        return rule ? [rule.description] : [];
+      });
+    },
     search(scope, query) {
-      const tools = search(scope, query);
       const term = query.trim().toLowerCase();
-      const { id, name, description, revision } = pipeline;
-      return [id, name, description].some((text) => text.toLowerCase().includes(term))
-        ? [...tools, { id, name, description, revision }]
-        : tools;
+      return [...search(scope, "").map(({ id }) => describeTool(scope, id)!), pipeline]
+        .filter(({ id, name, description }) =>
+          [id, name, description].some((value) => value.toLowerCase().includes(term)),
+        )
+        .map(({ id, name, description, revision }) => ({ id, name, description, revision }));
     },
-    describe(scope, id) {
-      return id === pipelineId ? pipeline : describe(scope, id);
-    },
+    describe: describeTool,
     async invokeTool(scope, call, options) {
       const tool = describe(scope, call.toolId);
       if (!tool?.program)

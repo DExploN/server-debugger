@@ -12,6 +12,54 @@ const limits = {
   identifierBytes: 128,
 };
 
+const text = { type: "string", maxLength: limits.textBytes };
+const identifier = { type: "string", minLength: 1, maxLength: limits.identifierBytes };
+
+function object(properties: Record<string, unknown>) {
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: Object.keys(properties),
+    properties,
+  };
+}
+
+const raw = object({ _raw: { ...text, minLength: 1 } });
+const substitution = object({ _substitution: { $ref: "#/$defs/call" } });
+const part = { anyOf: [text, raw, substitution] };
+const words = {
+  type: "array",
+  maxItems: limits.items,
+  items: {
+    anyOf: [
+      part,
+      object({ _concat: { type: "array", minItems: 1, maxItems: limits.items, items: part } }),
+    ],
+  },
+};
+const stages = { type: "array", minItems: 2, maxItems: 8, items: { $ref: "#/$defs/utility" } };
+const definitions = {
+  utility: object({
+    toolId: { ...identifier, pattern: "^[^_]" },
+    revision: identifier,
+    args: words,
+  }),
+  call: {
+    anyOf: [
+      { $ref: "#/$defs/utility" },
+      object({ toolId: { const: "_pipeline" }, revision: identifier, args: stages }),
+    ],
+  },
+};
+
+export function commandSchema(pipeline: boolean) {
+  return {
+    ...object({ target: identifier, args: pipeline ? stages : words }),
+    type: "object" as const,
+    $defs: definitions,
+  };
+}
+
 export function parseCommandInput(input: unknown): CommandInput | undefined {
   if (!hasFields(input, "toolId", "revision", "args") || !hasFields(input.args, "target", "args"))
     return;

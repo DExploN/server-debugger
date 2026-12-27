@@ -1,10 +1,4 @@
-import {
-  isGrepPattern,
-  pipelineTemplate,
-  sshReadPath,
-  type PipelineLimits,
-  type Stage,
-} from "./pipeline";
+import { isGrepPattern, pipelineTemplate, sshReadPath } from "./pipeline";
 
 export type Effect = "read" | "write" | "unknown";
 
@@ -115,21 +109,6 @@ export function readUtilityArgs(
   }
 }
 
-export function readPageParameters(parameters: Readonly<Record<string, unknown>>) {
-  const { path, continuation, mask = "*" } = parameters;
-  if (
-    !sshReadPath(path) ||
-    Object.keys(parameters).some((key) => !["path", "mask", "continuation"].includes(key)) ||
-    typeof mask !== "string" ||
-    mask.includes("\0") ||
-    mask.includes("/") ||
-    (continuation !== undefined &&
-      (typeof continuation !== "string" || !/^[0-9a-f-]{36}$/.test(continuation)))
-  )
-    return;
-  return { path, mask, continuation };
-}
-
 export type TemplateKey = string;
 
 export function templateKey(template: Template): TemplateKey {
@@ -168,12 +147,7 @@ type FileResource<Access extends "read" | "write" = "read" | "write"> = {
 export type Resource = FileResource;
 
 type Command =
-  | {
-      readonly kind: "pipeline";
-      readonly target: string;
-      readonly stages: readonly Stage[];
-      readonly limits: PipelineLimits;
-    }
+  | { readonly kind: "checked"; readonly toolId: string; readonly identity: string }
   | {
       readonly kind: "template";
       readonly template: Template;

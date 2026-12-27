@@ -18,7 +18,7 @@ function commandPrompt(
   selectedAliases: () => readonly string[],
 ): CommandPrompt {
   const { action, id, targetIds, warning, effect } = prompt;
-  if (action.kind !== "ssh" || action.redirect || action.command.kind === "pipeline") {
+  if (action.kind !== "ssh" || action.redirect) {
     throw new Error("This operation has no approval card");
   }
   const { command, containerId } = action;

@@ -31,7 +31,8 @@ async function setup(atBarrier = false) {
   const raw: Record<string, unknown> = JSON.parse(
     await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
   );
-  expect(catalog.register({ ...raw, id: toolId })).toMatchObject({ code: "OK" });
+  const { allowedArgs: _allowedArgs, ...legacy } = raw;
+  expect(catalog.register({ ...legacy, id: toolId })).toMatchObject({ code: "OK" });
   const tool = catalog.describe(scope, toolId);
   if (!tool) throw new Error("Expected hostname fixture");
 

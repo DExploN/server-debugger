@@ -20,7 +20,7 @@ export async function prepareTrustServer(run) {
     commandPath,
     `#!/bin/sh
 set -eu
-test "\${SSH_ORIGINAL_COMMAND-}" = /usr/bin/hostname
+test "\${SSH_ORIGINAL_COMMAND-}" = "exec /usr/bin/hostname"
 test -z "\${SSH_TTY-}\${SSH_AUTH_SOCK-}\${DISPLAY-}"
 read -r marker < "${markerPath}"
 printf '%s\\n' "$marker" >> "${startsDir}/$marker"

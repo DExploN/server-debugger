@@ -77,7 +77,8 @@ async function fixture(directory: string, config: string) {
   const raw: Record<string, unknown> = JSON.parse(
     await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
   );
-  const registered = catalog.register({ ...raw, id: "hostname.legacy" });
+  const { allowedArgs: _allowedArgs, ...legacy } = raw;
+  const registered = catalog.register({ ...legacy, id: "hostname.legacy" });
   if (registered.code !== "OK") throw new Error(registered.message);
 
   const audit = await openAudit(directory, {

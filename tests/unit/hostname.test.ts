@@ -56,7 +56,8 @@ test("a legacy hostname alias keeps its reviewed template grant after a descript
     });
     function register(raw: unknown) {
       const catalog = createCatalog(parseManifest);
-      catalog.register({ ...(raw as Record<string, unknown>), id: "hostname.legacy" });
+      const { allowedArgs: _allowedArgs, ...legacy } = raw as Record<string, unknown>;
+      catalog.register({ ...legacy, id: "hostname.legacy" });
       const tool = catalog.describe(scope, "hostname.legacy");
       if (!tool) throw new Error("Hostname was not published");
       const execute = createExecution({

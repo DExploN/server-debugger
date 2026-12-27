@@ -1,5 +1,5 @@
 import { hasFields } from "./fields";
-import { isCatTemplate, isListTemplate } from "../domain/action";
+import { isCatTemplate } from "../domain/action";
 import type { Action, Plan } from "../domain/action";
 import { classify, truncateValue, utf8Size } from "../domain/disclosure";
 import { evaluate } from "../domain/policy";
@@ -360,34 +360,21 @@ export function createExecution(ports: ExecutionPorts) {
       const privateRead =
         diagnostic &&
         status === "ok" &&
-        ((command?.kind === "template" &&
-          (isCatTemplate(command.template) ||
-            isListTemplate(command.template) ||
-            command.template.utilityId === "grep" ||
-            command.template.utilityId === "printenv")) ||
-          command?.kind === "pipeline");
-      if (outcome.page && diagnostic) {
-        const stdout = responseText(outcome.stdout, privateRead, 128 * 1024);
-        return stdout === undefined
-          ? { status: "withheld" }
-          : {
-              ...reply,
-              page: outcome.page,
-              output: {
-                status,
-                stdout: stdout.text,
-                ...(outcome.code !== undefined && { code: outcome.code }),
-                ...(!outcome.page.end && { truncated: true }),
-              },
-            };
-      }
+        command?.kind === "template" &&
+        (isCatTemplate(command.template) ||
+          command.template.utilityId === "grep" ||
+          command.template.utilityId === "printenv");
       let remaining = 128 * 1024;
       const take = (field: DeliveredOutput["stdout"], allowPrivate = privateCommand) => {
         const selected = responseText(field, allowPrivate, diagnostic ? remaining : 4096);
         if (selected) remaining -= utf8Size(selected.text.value);
         return selected;
       };
-      const stdout = take(outcome.stdout, privateCommand || privateRead);
+      const checked = diagnostic && command?.kind === "checked";
+      const stdout = take(
+        outcome.stdout,
+        privateCommand || privateRead || (checked && status === "ok"),
+      );
       const stderr = take(outcome.stderr);
       const errorText = take(outcome.errorText);
       const code =
@@ -600,6 +587,7 @@ export function createExecution(ports: ExecutionPorts) {
               input,
               ...(guard && { guard }),
               ...(filePreview && { filePreview }),
+              ...(request.preparedCommand && { preparedCommand: request.preparedCommand }),
               ...(onPublished && { onPublished }),
               ...(onSettled && { onSettled }),
               ...(pluginRecipient && { pluginRecipient }),

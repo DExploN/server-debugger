@@ -242,7 +242,8 @@ test("reaps CPU exhaustion before admitting SDK work and preserves another chat"
     await f.sdk.handleSdk(other, {
       op: "ssh",
       toolId: "hostname",
-      args: { target: prod.alias },
+      revision: "1",
+      args: { target: prod.alias, args: [] },
     }),
   ).toMatchObject({ ok: true, stdout: publicRow });
   expect(f.sshStarts).toHaveBeenCalledTimes(1);
@@ -293,7 +294,7 @@ test("runs real compiled descendants at maxDepth and denies the next before star
   const leaf = await compile('export default () => "unexpected";');
   const atLimit = await compile(`
     import { request } from "@server-debugger/sdk";
-    export default () => request({ op: "ssh", toolId: "hostname", args: { target: ${JSON.stringify(prod.alias)} } });
+    export default () => request({ op: "ssh", toolId: "hostname", revision: "1", args: { target: ${JSON.stringify(prod.alias)}, args: [] } });
   `);
   const beyond = await compile(`
     import { request } from "@server-debugger/sdk";

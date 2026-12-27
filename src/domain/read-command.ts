@@ -2,20 +2,70 @@ import { utf8Size } from "./disclosure";
 import { sshReadPath } from "./pipeline";
 
 const rules = {
-  ls: { flags: "-a -A -l -h -d -t -S -r -i -n -1", values: "" },
-  cat: { flags: "-n -b -s -E -T -v", values: "" },
-  grep: { flags: "-E -F -i -v -w -x -o -n -c -l -H -h", values: "-m -A -B -C" },
-  head: { flags: "-q", values: "-n -c" },
-  tail: { flags: "-q", values: "-n -c" },
-  sort: { flags: "-r -u -n -h -f", values: "-k -t" },
-  hostname: { flags: "-s -f -I", values: "" },
-  ps: { flags: "-e --no-headers", values: "-p -u -C -o --sort" },
-  df: { flags: "-h -i -T -l", values: "-B --output" },
-  du: { flags: "-h -s -x --apparent-size", values: "-d -B" },
-  printenv: { flags: "", values: "" },
+  ls: {
+    description:
+      "List files or directories by absolute path. Hidden names depend on flags and masks.",
+    flags: "-a -A -l -h -d -t -S -r -i -n -1",
+    values: "",
+  },
+  cat: {
+    description: "Read one or more files by absolute path.",
+    flags: "-n -b -s -E -T -v",
+    values: "",
+  },
+  grep: {
+    description:
+      "Match a single-line pattern. Use -- before a pattern starting with a dash. File paths are required outside a pipeline.",
+    flags: "-E -F -i -v -w -x -o -n -c -l -H -h",
+    values: "-m -A -B -C",
+  },
+  head: {
+    description: "Keep up to 1000 lines or 131072 bytes. Supply paths outside a pipeline.",
+    flags: "-q",
+    values: "-n -c",
+  },
+  tail: {
+    description:
+      "Keep up to 1000 lines or 131072 bytes. Counts are unsigned. Supply paths outside a pipeline.",
+    flags: "-q",
+    values: "-n -c",
+  },
+  sort: {
+    description: "Sort the previous stage output. Use numeric field keys and a one-byte delimiter.",
+    flags: "-r -u -n -h -f",
+    values: "-k -t",
+  },
+  hostname: {
+    description:
+      "Read the hostname or addresses. No operands. Only name output is eligible for substitution by default.",
+    flags: "-s -f -I",
+    values: "",
+  },
+  ps: {
+    description:
+      "Inspect processes using supported selectors and columns. Full command lines and environments are excluded. No -- separator.",
+    flags: "-e --no-headers",
+    values: "-p -u -C -o --sort",
+  },
+  df: {
+    description:
+      "Report filesystem usage. Paths are optional. Use supported, unique output columns.",
+    flags: "-h -i -T -l",
+    values: "-B --output",
+  },
+  du: {
+    description: "Report directory sizes for absolute paths with -x and either -s or -d.",
+    flags: "-h -s -x --apparent-size",
+    values: "-d -B",
+  },
+  printenv: { description: "Read one exported variable by literal name.", flags: "", values: "" },
 };
 
 type Utility = keyof typeof rules;
+
+export function isReadCommandId(id: string): id is Utility {
+  return Object.hasOwn(rules, id);
+}
 type Part = string | { readonly _raw: string } | { readonly _substitution: unknown };
 export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
@@ -28,8 +78,8 @@ export function readCommandRules(
   executable: string | undefined,
   allowedArgs: readonly string[] | undefined,
 ) {
-  if (!Object.hasOwn(rules, toolId) || executable !== `/usr/bin/${toolId}` || !allowedArgs) return;
-  const id = toolId as Utility;
+  if (!isReadCommandId(toolId) || executable !== `/usr/bin/${toolId}` || !allowedArgs) return;
+  const id = toolId;
   const rule = rules[id];
   const flags = new Set(rule.flags.split(" ").filter(Boolean));
   const values = new Set(rule.values.split(" ").filter(Boolean));
@@ -44,6 +94,7 @@ export function readCommandRules(
     executable,
     values,
     flags,
+    description: `${id} — ${rule.description} ${options.length ? `Options: ${options.join(" ")}.` : "No options."}`,
     key: JSON.stringify([rulesVersion, id, executable, options]),
   };
 }

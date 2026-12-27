@@ -1,35 +1,20 @@
 import { samePlan, snapshotPlan } from "../../application/approval";
 import type { Outcome } from "../../application/audit-types";
 import { createContainers, type ContainerEngine } from "../../application/containers";
-import { catId, lsId } from "../../application/plugins/catalog";
 import { createToolPreparation } from "../../application/plugins/invoke";
 import type { ExecutionPorts } from "../../application/ports";
 import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
 import { containerRestartId, nginxLogsId } from "../../domain/container";
-import {
-  readUtilityAction,
-  isCatTemplate,
-  isHostnameTemplate,
-  isListTemplate,
-  readPageParameters,
-} from "../../domain/action";
-import type { Plan } from "../../domain/action";
+import { isHostnameTemplate, type Plan } from "../../domain/action";
+import { classify } from "../../domain/disclosure";
 import { agentSshWarning, evaluate } from "../../domain/policy";
-import { pipelineTemplate } from "../../domain/pipeline";
 import { permits } from "../../domain/resource";
 import type { ResourceBoundary, ResourceProof } from "../../domain/resource";
 import { prepareSshDiagnostics, type SshSpawn } from "./client";
-import { catCommand, startCommand } from "./command";
-import {
-  quoteWord,
-  resolveResource,
-  resourceFingerprint,
-  startResourcePage,
-  startResourceRead,
-} from "./resource";
+import { startCommand, startReadCommand } from "./command";
+import { resolveResource, resourceFingerprint, startResourceRead } from "./resource";
 import { createTargetResolver } from "./target";
-import { createResourcePages } from "./pages";
 
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
   readonly session: Pick<
@@ -91,7 +76,6 @@ function createSshAdapter(
   const targets = ports.profile && parseTargets(ports.profile.targets);
   const resolve = createTargetResolver(ports);
   const running = new WeakMap<Scope, Set<Promise<Outcome>>>();
-  const pages = createResourcePages();
   const prepare = createToolPreparation(ports.catalog, {
     resolveTarget(alias) {
       if (targets) return targets.find((target) => target.alias === alias);
@@ -116,7 +100,6 @@ function createSshAdapter(
       if (action.kind !== "ssh") throw new Error("Unsupported SSH action");
       const { command } = action;
       const [id] = action.targetIds;
-      let pipeline: NonNullable<Parameters<typeof startCommand>[2]>["pipeline"];
       if (
         action.containerId !== undefined &&
         command.kind === "template" &&
@@ -124,28 +107,12 @@ function createSshAdapter(
       )
         return prepared;
       let path: string | undefined;
-      let page: ReturnType<typeof pages.open> | undefined;
-      if (command.kind === "pipeline") {
-        if (!allowText) throw new Error("Unsupported SSH action");
-        if (!id || evaluate(prepared.plan, prepared.facts) === "deny") return prepared;
-        pipeline = {
-          commands: command.stages.map((stage) => {
-            if (stage.toolId === "cat") return catCommand(stage.path);
-            const { executable, args } = pipelineTemplate(stage.toolId);
-            if (stage.toolId === "sort") {
-              return [
-                "exec",
-                executable,
-                ...(stage.reverse ? ["-r"] : []),
-                ...(stage.unique ? ["-u"] : []),
-              ].join(" ");
-            }
-            const value = stage.toolId === "grep" ? quoteWord(stage.pattern) : String(stage.lines);
-            return ["exec", executable, ...args, value].join(" ");
-          }),
-          names: command.stages.map(({ toolId }) => toolId),
-          allowPrivateStdout: request.diagnostic === true && request.pluginRecipient === undefined,
-        };
+      if (command.kind === "checked") {
+        if (
+          (!allowText && command.toolId !== "hostname") ||
+          request.preparedCommand?.scope !== scope
+        )
+          throw new Error("Unavailable checked command");
       } else if (command.kind === "text") {
         if (!allowText) throw new Error("Unsupported SSH action");
         if (
@@ -156,27 +123,7 @@ function createSshAdapter(
           path = manualCat.exec(command.text)?.[1];
           if (!path || command.stdin !== undefined) throw new Error("Unsupported cat command");
         }
-      } else if (
-        allowText &&
-        command.template.utilityId === lsId &&
-        isListTemplate(command.template)
-      ) {
-        const selection = readPageParameters(command.parameters);
-        if (!selection || !request.diagnostic || !id)
-          throw new Error("Invalid directory selection");
-        const revision = ports.catalog.describe(scope, lsId)?.revision;
-        if (!revision) throw new Error("Unavailable file utility");
-        page = pages.open(scope, selection, revision, id);
-      } else if (
-        !isHostnameTemplate(command.template) &&
-        !(
-          allowText &&
-          ((command.template.utilityId === catId && isCatTemplate(command.template)) ||
-            (readUtilityAction(action) &&
-              (command.template.utilityId !== "printenv" ||
-                (request.diagnostic && !request.pluginRecipient))))
-        )
-      ) {
+      } else if (!isHostnameTemplate(command.template)) {
         throw new Error("Unsupported SSH action");
       }
 
@@ -236,9 +183,7 @@ function createSshAdapter(
           throw new Error("SSH route changed");
         const transport = transportFingerprint === undefined ? {} : { transportFingerprint };
         let proof: ResourceProof | undefined;
-        let routeFingerprint = pipeline
-          ? JSON.stringify([target.fingerprint, pipeline.commands])
-          : target.fingerprint;
+        let routeFingerprint = target.fingerprint;
         if (resource) {
           if (!permitted(ports.facts(scope))) throw new Error("SSH file read is not granted");
           const trustedRoot = boundary ? undefined : ports.trustedRoot?.(id);
@@ -253,9 +198,8 @@ function createSshAdapter(
           if (!identity || !permits(proof, operation)) throw new Error("SSH file read is unproven");
           routeFingerprint = JSON.stringify([target.fingerprint, proof.boundary, identity]);
         }
-        page?.checkRoute(routeFingerprint);
         if (final) {
-          diagnostics = await prepareSshDiagnostics(target);
+          if (command.kind !== "checked") diagnostics = await prepareSshDiagnostics(target);
           if (target.refresh && !(await target.refresh())) throw new Error("SSH route changed");
         }
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");
@@ -282,7 +226,7 @@ function createSshAdapter(
           ...transport,
           local: {
             start(approved): Promise<Outcome> {
-              if (!diagnostics || !samePlan(approved, plan)) {
+              if ((!diagnostics && command.kind !== "checked") || !samePlan(approved, plan)) {
                 throw new Error("SSH executor requires the prepared plan");
               }
               if (scope.signal.revoked || !ports.session.current(scope)) {
@@ -308,8 +252,7 @@ function createSshAdapter(
               const channel = diagnostics;
               diagnostics = undefined;
               const options = {
-                diagnostics: channel,
-                ...(pipeline && { pipeline }),
+                ...(channel && { diagnostics: channel }),
                 ...(ports.spawn && { spawn: ports.spawn }),
                 ...(ports.classifyOutput && { classifyOutput: ports.classifyOutput }),
                 ...(ports.classifyExit && { classifyExit: ports.classifyExit }),
@@ -317,20 +260,67 @@ function createSshAdapter(
                   ports.reportRefusal?.({ callId: plan.callId, code }),
               };
               const readOptions = { ...options, signal: scope.signal };
-              const attempt = page
-                ? startResourcePage(target, page.args, readOptions).then(
-                    (result) =>
-                      page.outcome(
-                        result,
-                        routeFingerprint,
-                        options.classifyOutput?.(plan, "stdout") ?? ["private"],
-                      ) ?? resourceOutcome(result, plan, options),
-                  )
-                : proof
-                  ? startResourceRead(target, proof, readOptions).then((result) =>
-                      resourceOutcome(result, plan, options),
+              const attempt =
+                command.kind === "checked" && request.preparedCommand
+                  ? startReadCommand(target, request.preparedCommand, options).then(
+                      (result): Outcome => {
+                        if (result.status === "notSent" || result.status === "unknown")
+                          return result;
+                        const reason =
+                          result.code !== undefined && result.status === "error"
+                            ? options.classifyExit?.(plan, result.code)
+                            : undefined;
+                        const root = request.preparedCommand!.input.command;
+                        const publicMetadata =
+                          root.kind === "utility" &&
+                          !request.preparedCommand?.composition.composed &&
+                          ["hostname", "df", "du", "ps"].includes(root.toolId);
+                        const sources =
+                          options.classifyOutput?.(plan, "stdout") ??
+                          (publicMetadata ? ["public"] : ["private"]);
+                        const stdout = result.stdout && {
+                          value: result.stdout.value,
+                          sources: request.diagnostic ? ["private" as const] : sources,
+                        };
+                        const secret =
+                          classify(sources) === "secret" ||
+                          classify(options.classifyOutput?.(plan, "stderr") ?? ["private"]) ===
+                            "secret";
+                        if (secret) return { status: "withheld" };
+                        if (
+                          root.kind === "pipeline" &&
+                          !request.diagnostic &&
+                          classify(sources) !== "public"
+                        ) {
+                          return {
+                            status: "withheld",
+                            operatorTable: {
+                              columns: [
+                                { id: 0, heading: "status" },
+                                { id: 1, heading: "stdout" },
+                                { id: 2, heading: "stderr" },
+                              ],
+                              rows: [
+                                {
+                                  id: 0,
+                                  cells: [
+                                    result.status,
+                                    result.stdout?.value ?? "",
+                                    result.stderr?.value ?? "",
+                                  ].map((value) => ({ value, sources: ["private"] as const })),
+                                },
+                              ],
+                            },
+                          };
+                        }
+                        return { ...result, ...(stdout && { stdout }), ...(reason && { reason }) };
+                      },
                     )
-                  : startCommand(target, plan, options);
+                  : proof
+                    ? startResourceRead(target, proof, readOptions).then((result) =>
+                        resourceOutcome(result, plan, options),
+                      )
+                    : startCommand(target, plan, options);
               const process = attempt
                 .then((result) =>
                   !allowText && result.status === "unknown"

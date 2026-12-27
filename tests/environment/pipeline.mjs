@@ -8,7 +8,7 @@ export async function runPipelineCases(run, test) {
   await run.exec(prod, [
     "sh",
     "-ec",
-    `umask 077; printf "PRIVATE_INTERMEDIATE\\none earlier\\none\\n" > "$1"; /usr/bin/perl -e 'print "match | > first\\nmiss\\nmatch | > third\\n", "match | > outside\\n" x 20000' > "$2"; printf "3 CRITICAL third\\n1 CRITICAL first\\n3 CRITICAL third\\n2 CRITICAL second\\n4 INFO ignored\\n" > "$3"`,
+    `umask 077; printf "PRIVATE_INTERMEDIATE\\none earlier\\none\\n" > "$1"; /usr/bin/perl -e 'print "match | > first\\nmiss\\nmatch | > third\\n", "match | > outside\\n" x 2000' > "$2"; printf "3 CRITICAL third\\n1 CRITICAL first\\n3 CRITICAL third\\n2 CRITICAL second\\n4 INFO ignored\\n" > "$3"`,
     "sh",
     `${fixtures}/pipeline-one`,
     `${fixtures}/input ' ;.env`,

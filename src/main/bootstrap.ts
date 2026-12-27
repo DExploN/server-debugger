@@ -104,7 +104,7 @@ async function startDesktop() {
           ? { ...details, text: { value: command.template.executable, sources: ["public"] } }
           : details;
       }
-      if (command.kind === "pipeline") return details;
+      if (command.kind !== "text") return details;
       const publicCommand = ["hostname", "whoami", "/usr/bin/hostname", "/usr/bin/whoami"].includes(
         command.text,
       );

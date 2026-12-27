@@ -52,7 +52,7 @@ it("projects scoped wire notifications and interrupts the original active turn",
   expect(id).toBe(turn.id);
   expect(peer.requests.find(({ method }) => method === "thread/start")).toMatchObject({
     params: {
-      baseInstructions: `${systemPrompt}\nSelected SSH aliases: ["Stage"].`,
+      baseInstructions: `${systemPrompt([])}\nSelected SSH aliases: ["Stage"].`,
     },
   });
   const params = { threadId: "thread", turnId: id, itemId: "item", delta: "text" };

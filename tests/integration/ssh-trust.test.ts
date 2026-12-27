@@ -139,7 +139,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
         assert.equal(file, "/usr/bin/ssh");
         assert.equal(options?.shell, false);
         assert.ok(args.includes("StrictHostKeyChecking=yes"));
-        assert.deepEqual(args.slice(-2), [target.alias, "/usr/bin/hostname"]);
+        assert.deepEqual(args.slice(-2), [target.alias, "exec /usr/bin/hostname"]);
         const child = spawn(file, [...args], options);
         attempts++;
         return child;
@@ -161,7 +161,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       authorizeReplay: (caller, key) =>
         caller.sessionId === key.sessionId && caller.chatId === key.chatId,
     });
-    const invokeTool = createToolInvoker(catalog, execute);
+    const invokeTool = createToolInvoker(catalog, execute, { session });
     const reply = await invokeTool(scope, {
       key: {
         profileId: "ssh-trust",
@@ -173,7 +173,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       },
       toolId: registered.tool.id,
       revision: registered.tool.revision,
-      args: { target: target.alias },
+      args: { target: target.alias, args: [] },
     });
 
     assert.equal(attempts, 1, "expected one SSH process for the selected profile");

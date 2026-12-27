@@ -8,7 +8,6 @@ import {
 import type { Scope } from "../../application/session";
 import { openSsh, prepareSshDiagnostics, type SshResult, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
-import { pageScript, resourcePageBytes } from "./page-script";
 
 type ResourceOptions = {
   readonly spawn?: SshSpawn;
@@ -339,32 +338,6 @@ export async function startResourceRead(
     const result = await openSsh(request, channel, spawn, signal);
     if (result.status !== "exited") return result;
     return { ...result, stdout: result.code === 0 ? result.stdout : "", stderr: "" };
-  } finally {
-    await diagnostics?.close();
-  }
-}
-
-export async function startResourcePage(
-  target: PinnedTarget,
-  args: { path: string; stamp: string; offset: number; mask: string },
-  { diagnostics, spawn, signal }: ReadOptions = {},
-): Promise<SshResult> {
-  try {
-    if (signal?.revoked) return { status: "notStarted", code: "CANCELLED" };
-    const request = Object.freeze({
-      target,
-      command: command(pageScript, args.path, args.stamp, String(args.offset), args.mask),
-    });
-    diagnostics ??= await prepareSshDiagnostics(target);
-    const channel = diagnostics;
-    diagnostics = undefined;
-    return await openSsh(
-      request,
-      channel,
-      spawn,
-      signal,
-      Math.ceil(resourcePageBytes / 3) * 4 + 256,
-    );
   } finally {
     await diagnostics?.close();
   }

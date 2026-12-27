@@ -1,11 +1,13 @@
 import type { ResultId, ResultView } from "../contracts/results";
 import type { SdkComparison } from "../contracts/sdk";
 import type { Plan } from "../domain/action";
-import type { Facts } from "../domain/policy";
+import type { checkReadCommand, Facts } from "../domain/policy";
 import type { ActionGuard, createApproval } from "./approval";
 import type { FilePreview } from "../contracts/files";
-import type { Audit, DiagnosticPage, Outcome } from "./audit-types";
+import type { Audit, Outcome } from "./audit-types";
 import type { createResults } from "./results";
+import type { CommandArgument, CommandCall, CommandInput, UtilityCall } from "../contracts/command";
+import type { PipelineLimits } from "../domain/pipeline";
 import type { Scope, Session } from "./session";
 
 export interface ActionKey {
@@ -22,6 +24,22 @@ export interface PluginRecipient {
   readonly owner: object;
 }
 
+export interface PreparedCommand {
+  readonly status: "prepared";
+  readonly scope: Scope;
+  readonly input: CommandInput & { readonly targetId: string };
+  readonly key: ActionKey;
+  readonly guard: ActionGuard;
+  readonly composition: {
+    readonly composed: boolean;
+    command(
+      call: UtilityCall,
+    ): Extract<ReturnType<typeof checkReadCommand<readonly CommandArgument[]>>, { ok: true }>;
+    limits(call: CommandCall): PipelineLimits;
+  };
+  claim(): boolean;
+}
+
 export interface ToolInvocationOptions {
   readonly guard?: ActionGuard;
   readonly pluginRecipient?: PluginRecipient;
@@ -34,6 +52,7 @@ export interface ActionRequest extends ToolInvocationOptions {
   readonly key: ActionKey;
   readonly utilityVersion: string;
   readonly input: unknown;
+  readonly preparedCommand?: PreparedCommand;
   readonly filePreview?: FilePreview;
   onPublished?(this: void): void;
   onSettled?(this: void, reply: ActionReply): void;
@@ -64,6 +83,7 @@ export type ActionReply =
         | "SOURCE_CHANGED"
         | "UNAVAILABLE"
         | "DENIED";
+      readonly reason?: string;
     }
   | {
       readonly status: Outcome["status"];
@@ -71,7 +91,6 @@ export type ActionReply =
       readonly reason?: NonNullable<Outcome["reason"]>;
       readonly truncated?: true;
       readonly output?: DeliveredOutput;
-      readonly page?: DiagnosticPage;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;
       readonly comparison?: SdkComparison;

@@ -1,7 +1,7 @@
 {
   "id": "df",
   "name": "Read filesystem usage",
-  "description": "Report space in bytes and inode usage for the filesystem containing an absolute path. Pass the server alias as target and the absolute path as path.",
+  "description": "Report filesystem usage with optional absolute paths.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": ["-h", "-i", "-T", "-l", "-B", "--output"],

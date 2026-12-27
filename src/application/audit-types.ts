@@ -8,12 +8,6 @@ interface ClassifiedText {
   readonly sources: readonly DataClass[];
 }
 
-export type DiagnosticPage = {
-  readonly format: "utf8" | "base64" | "json";
-  readonly end: boolean;
-  readonly continuation?: string;
-};
-
 export type Outcome =
   | { readonly status: "notSent"; readonly reason?: "SPAWN" | "CANCELLED" | "PERMISSION" }
   | {
@@ -26,7 +20,6 @@ export type Outcome =
       readonly error?: unknown;
       readonly errorText?: ClassifiedText;
       readonly code?: number;
-      readonly page?: DiagnosticPage;
       readonly table?: Table;
       readonly operatorTable?: Table;
     };

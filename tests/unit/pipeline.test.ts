@@ -5,7 +5,6 @@ import { parseManifest } from "../../src/contracts/plugin";
 import { createCatalog } from "../../src/application/plugins/catalog";
 import { createResults } from "../../src/application/results";
 import { createSession } from "../../src/application/session";
-import { parsePipeline } from "../../src/domain/pipeline";
 import headManifest from "../../plugins/head/plugin.json";
 import tailManifest from "../../plugins/tail/plugin.json";
 
@@ -34,43 +33,13 @@ test("a program cannot claim the head filter ID", () => {
   expect(() => parseManifest(program)).toThrow("id");
 });
 
-test("the entire pipeline must have compatible known stages", () => {
-  const cat = {
-    toolId: "cat",
-    revision: "cat-1",
-    path: "/var/log/nginx/access.log",
-  };
-  const grep = { toolId: "grep", revision: "grep-1", pattern: " 502 " };
-  const tail = { toolId: "tail", revision: "tail-1", lines: 1 };
-  const target = "test-prod";
-  expect(parsePipeline({ target, stages: [cat, grep, tail] })).toEqual({
-    target,
-    stages: [cat, grep, tail],
-  });
-  for (const stages of [
-    [grep],
-    [cat, cat],
-    [cat, { ...grep, target: "closed" }],
-    [cat, { ...grep, toolId: "psql" }],
-    [cat, { ...grep, operator: "&&" }],
-    [cat, { toolId: "sort", revision: "sort-1", reverse: "-r", unique: true }],
-  ]) {
-    expect(parsePipeline({ target, stages })).toBeUndefined();
-  }
-});
-
 test("pipeline rejects writes before execution", async ({ onTestFinished }) => {
   const session = createSession([]);
   onTestFinished(() => session.close());
   const scope = session.scope(session.openChat("Pipeline"));
   const execute = vi.fn<Parameters<typeof createToolInvoker>[1]>();
-  const invoke = createToolInvoker(createCatalog(parseManifest), execute);
+  const invoke = createToolInvoker(createCatalog(parseManifest), execute, { session });
   const target = "test-prod";
-  const stages = [
-    { toolId: "cat", revision: "cat-1", path: "/fixture/file" },
-    { toolId: "head", revision: "head-1", lines: 1 },
-  ];
-  const sink = { mode: "replace", target, path: "/fixture/destination" };
   const key = {
     profileId: "fixture",
     sessionId: scope.sessionId,
@@ -80,25 +49,20 @@ test("pipeline rejects writes before execution", async ({ onTestFinished }) => {
     callId: "write",
   };
   expect(
-    await invoke(scope, {
-      key,
-      toolId: "pipeline",
-      revision: "1",
-      args: {
-        stages: stages.map((stage) => ({ ...stage, target })),
-        sink,
-      },
-    }),
-  ).toEqual({ status: "denied", code: "STALE" });
+    await invoke(scope, { key, toolId: "pipeline", revision: "2", args: { target, stages: [] } }),
+  ).toEqual({ status: "denied", code: "UNAVAILABLE" });
   expect(
     await invoke(scope, {
       key,
-      toolId: "pipeline",
-      revision: "2",
+      toolId: "_pipeline",
+      revision: "1",
       args: {
         target,
-        stages,
-        sink,
+        args: [
+          { toolId: "cat", revision: "1", args: ["/fixture/file"] },
+          { toolId: "head", revision: "2", args: ["-n", "1"] },
+        ],
+        sink: { mode: "replace", target, path: "/fixture/destination" },
       },
     }),
   ).toEqual({ status: "denied", code: "INVALID" });

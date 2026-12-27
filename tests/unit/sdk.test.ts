@@ -4,7 +4,12 @@ import { prod, stage } from "../fixtures/session";
 const privateRow = "synthetic-private-row";
 const secretRow = "synthetic-secret-row";
 
-const ssh = { op: "ssh", toolId: "hostname", args: { target: prod.alias } };
+const ssh = {
+  op: "ssh",
+  toolId: "hostname",
+  revision: "1",
+  args: { target: prod.alias, args: [] },
+};
 const child = (toolId = "child") => ({ op: "invoke", toolId, args: {} });
 const invalid = { ok: false, code: "INVALID" };
 const denied = { ok: false, code: "DENIED" };
@@ -15,7 +20,9 @@ test("nested call cannot grant itself access", async () => {
   });
   const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
 
-  const valid = await handle(ssh);
+  const longCall = f.sdk.begin(f.scope, { ...f.key, callId: "x".repeat(120) }, "root", "v1");
+  expect(longCall).toBeDefined();
+  const valid = await f.sdk.handleSdk(longCall!, ssh);
   expect(valid).toMatchObject({ ok: true, stdout: publicRow });
   const validCount = f.sshStarts.mock.calls.length;
   const startsSinceControl = () => f.sshStarts.mock.calls.length - validCount;
@@ -58,7 +65,8 @@ test("nested call cannot grant itself access", async () => {
     await handle({
       op: "ssh",
       toolId: "sql-exec",
-      args: { connectionId: "db:1", sql: "SELECT 1" },
+      revision: "1",
+      args: { target: prod.alias, args: [] },
     }),
   ).toEqual(denied);
   const nestedDeniedStarts = startsSinceControl();
@@ -164,22 +172,23 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   const readStage = {
     toolId: "cat",
     revision: f.catalog.describe(f.scope, "cat")?.revision,
-    path: source.path,
+    args: [source.path],
   };
   const tailStage = {
     toolId: "tail",
     revision: f.catalog.describe(f.scope, "tail")?.revision,
-    lines: 1,
+    args: ["-n", "1"],
   };
   const pipeline = {
     op: "runPipeline",
-    args: { target: prod.alias, stages: [readStage, tailStage] },
+    revision: "1",
+    args: { target: prod.alias, args: [readStage, tailStage] },
   };
   expect(await handle(pipeline)).toMatchObject({ ok: true, stdout: publicRow });
   expect(
     await handle({
       ...pipeline,
-      args: { target: prod.alias, stages: [readStage, { ...tailStage, lines: 0 }] },
+      args: { target: prod.alias, args: [readStage, { ...tailStage, args: ["-n", "0"] }] },
     }),
   ).toEqual(invalid);
   f.declare("child", ["pipeline"]);
@@ -254,7 +263,7 @@ test("parallel duplicates for one recipient receive the output and later replay 
     toolId: tool.id,
     revision: tool.revision,
     key: f.key,
-    args: { target: prod.alias },
+    args: { target: prod.alias, args: [] },
   };
   const first = f.ports.invokeTool(f.scope, call);
   const duplicate = f.ports.invokeTool(f.scope, call);

@@ -466,7 +466,8 @@ export async function openAgent(
           ephemeral: true,
           isolatedDynamicTools: true,
           baseInstructions:
-            systemPrompt + (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
+            systemPrompt(diagnostic?.tools.commandInstructions?.(diagnostic.scope) ?? []) +
+            (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
           developerInstructions: "",
           environments: [],
           dynamicTools: diagnosticTools(),

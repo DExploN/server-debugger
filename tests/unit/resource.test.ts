@@ -141,7 +141,7 @@ async function withFileRead(
       authorizeReplay: (caller, key) =>
         caller.sessionId === key.sessionId && caller.chatId === key.chatId,
     });
-    const invoke = createToolInvoker(catalog, execute);
+    const invoke = createToolInvoker(catalog, execute, { session });
     const call = (tool: { id: string; revision: string }, args: unknown) =>
       invoke(scope, {
         key: {
@@ -164,7 +164,7 @@ async function withFileRead(
           purpose: "Read fixture",
           details: "cat prints the file",
         }),
-      typed: () => call(cat, { target: target.alias, path: "/outside/it's ; $(literal) | >" }),
+      typed: () => call(cat, { target: target.alias, args: ["/outside/it's ; $(literal) | >"] }),
       readAudit: () =>
         readFile(join(directory, "logs", scope.sessionId, chat, `${target.id}.jsonl`), "utf8"),
     });

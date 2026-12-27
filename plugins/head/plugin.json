@@ -1,7 +1,7 @@
 {
   "id": "head",
   "name": "Head",
-  "description": "Pipeline wrapper for the standard head -n command. Use head as a stage after cat to keep the first lines of a remote file. Set lines to the number of lines to keep.",
+  "description": "Read the first lines or bytes from files or a pipeline stream.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": ["-n", "-c", "-q"],
@@ -19,25 +19,18 @@
       "max": 1000
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
       "id": "head",
       "target": "target",
       "executable": "/usr/bin/head",
-      "args": [
-        "-n"
-      ]
+      "args": ["-n"]
     }
   ],
   "result": {
     "type": "text",
     "maxBytes": 65536
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }

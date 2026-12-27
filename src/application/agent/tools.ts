@@ -1,11 +1,11 @@
 import type { ToolCall, ToolSpec, ToolSummary } from "../../contracts/plugin.js";
-import { pipelineId } from "../../domain/pipeline.js";
 import { truncateValue } from "../../domain/disclosure.js";
 import type { ActionGuard, ActionReply, ToolInvocationOptions } from "../ports.js";
 import type { Scope } from "../session.js";
 
 export interface DiagnosticCatalog {
   actionScope?(context: Scope, input: DiagnosticInput): Scope | undefined;
+  commandInstructions?(scope: Scope): readonly string[];
   selectedAliases?(scope: Scope): readonly string[] | undefined;
   search(scope: Scope, query: string): readonly ToolSummary[];
   describe(
@@ -13,6 +13,7 @@ export interface DiagnosticCatalog {
     id: string,
   ):
     | (ToolSummary & {
+        checkedCommand?: true;
         input: ToolSpec["input"] | { type: "object"; properties: Record<string, unknown> };
       })
     | undefined;
@@ -86,13 +87,13 @@ export async function handleToolCall(
         { guard },
       );
       const success = reply.status === "ok" && !reply.code;
-      const fullOutput =
-        input.toolId === "ssh-exec" ||
-        input.toolId === "cat" ||
-        input.toolId === pipelineId ||
-        (reply.status !== "denied" && reply.page);
+      const fullOutput = tool.checkedCommand || input.toolId === "ssh-exec";
       return {
-        response: toolResponse(success, reply, fullOutput ? 800_000 : undefined),
+        response: toolResponse(
+          success,
+          reply.code === "STALE" ? { ...reply, message: "Call describe_tool again" } : reply,
+          fullOutput ? 800_000 : undefined,
+        ),
         ...(reply.code === "OPERATOR_DECLINED" &&
           reply.reason !== undefined && {
             singleResponse: true as const,

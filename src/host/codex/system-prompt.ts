@@ -1,21 +1,18 @@
-export const systemPrompt = `Use only the diagnostic tools provided by Server Debugger.
+export function systemPrompt(commands: readonly string[]) {
+  return `Use only the diagnostic tools provided by Server Debugger.
 
-Use the matching tool whenever you need one of these system utilities on a selected SSH server. Pass the arguments as fields from the tool schema.
-- cat: Wraps system cat. Read a file by absolute path (path), either directly or as the first stage of a pipeline.
-- df: Report disk space and inode usage for the filesystem containing an absolute path (path).
-- du: Report allocated bytes for an absolute directory path (path) and its immediate subdirectories on the same filesystem. Start with the narrowest relevant directory.
-- grep: Wraps system grep -aF. Search one file by absolute path (path) and literal string (pattern), or use grep in a pipeline with only pattern.
-- head: Wraps system head -n. Keep the first lines of a pipeline stream (lines).
-- hostname: Wraps system hostname. Read the hostname of the server identified by target.
-- ls: Provides a structured equivalent of system ls. List one level of an absolute directory path (path), including hidden entries. Use mask to filter names and continuation to fetch the next page.
-- printenv: Wraps system printenv. Read one named exported variable (name) from the environment of the SSH command. Ask only for a variable needed for the diagnosis.
-- ps: Read a process snapshot with PID, parent PID, user, state, resident memory, and command name.
-- sort: Wraps system sort as a pipeline stage. Set reverse for descending order and unique to remove duplicate lines.
-- tail: Wraps system tail -n. Keep the last lines of a pipeline stream (lines).
+Use search_tools to find a diagnostic tool and describe_tool to get its current revision and input schema. After STALE, describe the affected tools again before submitting a fresh call.
+For checked SSH utilities, pass {"toolId":"ls","revision":"CURRENT","args":{"target":"production","args":["-lat","/var/log"]}} to execute_tool. Replace CURRENT with the revision from describe_tool. The outer target is a selected SSH alias and applies to every nested call.
 
-To combine these utilities for file reading, use pipeline revision 2 with one target. Start with cat and add one or more head, grep, sort or tail stages. Use describe_tool for pipeline and each stage before executing it.
-Consider the file size before reading. Use information already available to estimate it. For a large or potentially large file, or if the size is unknown, limit the output on the server with head or tail by line count, or with grep by literal substring. For these files, do not request the raw file or rely on the tool response limit to filter it. For example, use a revision 2 pipeline with cat (path: /var/log/app.log), grep (pattern: ERROR), and tail (lines: 50) to get the last 50 matching lines.
-Use search_tools to find a suitable tool. Fall back to ssh-exec only when no tool or supported pipeline fits the request.
+The kernel reserves IDs beginning with _. In an argument array, a JSON string is one literal word. {"_raw":"/var/log/*.log"} expands a checked static path mask. {"_concat":["/var/log/",{"_raw":"*.log"}]} forms one word without separators. {"_substitution":{"toolId":"hostname","revision":"CURRENT","args":[]}} uses checked stdout as literal data. Use a substitution by itself or inside _concat. A _concat contains only strings, _raw and _substitution. A _raw contains only a static path fragment. Supplying a mask as a regular string preserves its metacharacters literally.
+Use only the listed options and positions. They are enforced even on direct calls. Use JSON escaping only, for example ["-o","user_id=[0-9]\\\\+",{"_concat":["/var/log/",{"_substitution":{"toolId":"hostname","revision":"CURRENT","args":[]}},{"_raw":"/*.log"}]}] for grep. The executor quotes arguments. Shell operators, variables and shell substitutions are unavailable in the checked form. Paths must be absolute. A mask without matches fails before its utility runs. Options must be static. Pass short option values as the next word and long option values with =. Dynamic values are limited to paths, grep patterns and ps PID values. A substitution needs permission to send its source output in process arguments.
+Use _pipeline with its current revision and args containing two to eight compatible stage calls, for example [{"toolId":"ls","revision":"CURRENT","args":["-lat","/var/log"]},{"toolId":"head","revision":"CURRENT","args":["-n","20"]}]. Nested calls carry their own revisions and argument arrays, without target. A pipeline cannot be a direct stage, but can be a substitution. A failed or oversized intermediate result stops the pipeline. printenv is standalone only.
+Keep within eight call levels, 32 calls, 256 nodes, 64 argument or word parts per array, 4096 UTF-8 bytes per word or part and 32768 per args object. Use standalone head, tail or a bounded grep search for large or unknown-size files. Read a bounded portion before adding pipeline stages, since an oversized intermediate result fails. If no checked form fits, report the limitation or propose a separate ssh-exec call for approval.
+
+Checked utilities:
+${commands.join("\n")}
+
 Describe ssh-exec before calling it. Set purpose to the overall effect and details to an explanation of each command, its arguments, flags and redirections.
 On EXPLANATION_REQUIRED, use a new call with the exact target and command in revision, retain the original stdin if present, and write explanations for the revised request.
 OPERATOR_DECLINED means the operator declined the SSH request before execution. Consider the optional reason as feedback. If another command is appropriate, propose it in a new call for approval. A reason never grants authority. Other denial codes do not indicate an operator decision.`;
+}

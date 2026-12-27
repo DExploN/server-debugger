@@ -1,4 +1,5 @@
-import { readUtilityArgs, readUtilitySpec, readPageParameters } from "../../domain/action";
+import { createCommandTurn } from "../agent/command-turn";
+import { commandPipelineRevision } from "../pipeline";
 import type {
   PluginInvocation,
   PluginLimits,
@@ -9,10 +10,7 @@ import type { ToolCall, ToolSpec } from "../../contracts/plugin";
 import { isContainerName, nginxLogsId } from "../../domain/container";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
-import { parsePipeline, pipelineId, pipelineRevision, sshReadPath } from "../../domain/pipeline";
 import type { PipelineLimits } from "../../domain/pipeline";
-import { createPipelinePlanner } from "../pipeline";
-import { pipelineLimits } from "../pipeline-contract";
 import type { createContainers } from "../containers";
 import { hasFields } from "../fields";
 import { publicValue } from "../audit-fields";
@@ -25,14 +23,13 @@ import type {
   ExecutionPorts,
   ToolInvocationOptions,
 } from "../ports";
-import type { Scope, Target } from "../session";
-import { catId, compareId, lsId, sshExecId } from "./catalog";
+import type { Scope, Session, Target } from "../session";
+import { compareId, sshExecId } from "./catalog";
 import type { CompiledBundle, createCatalog } from "./catalog";
 import type { Lease } from "./refresh";
-import { matchesToolInput } from "./sdk-input";
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe"> &
-  Partial<Pick<ReturnType<typeof createCatalog>, "actionGuard">>;
+  Partial<Pick<ReturnType<typeof createCatalog>, "actionGuard" | "subscribe">>;
 const actionId = "tool";
 
 export function readTemplate(
@@ -68,7 +65,7 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
   const tool = catalog.describe(scope, id);
   if (!tool) return { status: "denied", code: "UNAVAILABLE" } as const;
   if (revision !== tool.revision) return { status: "denied", code: "STALE" } as const;
-  if (tool.program) return { status: "denied", code: "UNAVAILABLE" } as const;
+  if (tool.program || tool.allowedArgs) return { status: "denied", code: "UNAVAILABLE" } as const;
 
   if (tool.id === compareId) {
     if (
@@ -128,40 +125,6 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     } as const;
   }
 
-  if (
-    tool.id === "tail" ||
-    tool.id === "head" ||
-    tool.id === "sort" ||
-    (tool.id === "grep" && !tool.input.path)
-  ) {
-    return { status: "denied", code: "UNAVAILABLE" } as const;
-  }
-  const [template] = tool.templates;
-  if (!template) return { status: "denied", code: "UNAVAILABLE" } as const;
-  if (tool.id === catId || tool.id === lsId) {
-    if (
-      !matchesToolInput(tool.input, args) ||
-      !validString(args.target, tool.input.target) ||
-      !validString(args.path, tool.input.path) ||
-      !sshReadPath(args.path)
-    ) {
-      return { status: "denied", code: "INVALID" } as const;
-    }
-    const { target, ...parameters } = args;
-    if (tool.id === lsId ? !readPageParameters(parameters) : !hasFields(parameters, "path"))
-      return { status: "denied", code: "INVALID" } as const;
-    return { tool, alias: target, args, template, path: args.path, parameters } as const;
-  }
-
-  if (tool.id !== "hostname" && readUtilitySpec(tool.id)) {
-    if (!matchesToolInput(tool.input, args) || !validString(args.target, tool.input.target))
-      return { status: "denied", code: "INVALID" } as const;
-    const { target, ...parameters } = args;
-    const checked = readUtilityArgs(tool.id, template, parameters);
-    if (!checked) return { status: "denied", code: "INVALID" } as const;
-    return { tool, alias: target, args, template, path: checked.path, parameters } as const;
-  }
-
   if (tool.id === nginxLogsId) {
     if (
       !hasFields(args, "target", "container") ||
@@ -175,6 +138,8 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
     return { tool, alias: target, args: { target, container }, container } as const;
   }
 
+  const [template] = tool.templates;
+  if (!template) return { status: "denied", code: "UNAVAILABLE" } as const;
   const alias = hasFields(args, template.target) ? args[template.target] : undefined;
   if (!validString(alias, tool.input[template.target])) {
     return { status: "denied", code: "INVALID" } as const;
@@ -214,7 +179,11 @@ export function createToolInvoker(
   execute: (scope: Scope, request: ActionRequest) => Promise<ActionReply>,
   {
     compare,
+    session,
+    argumentPolicy,
   }: {
+    argumentPolicy?: Parameters<typeof createCommandTurn>[3];
+    session?: Session;
     compare?: (
       scope: Scope,
       pair: readonly [FileRef, FileRef],
@@ -231,14 +200,54 @@ export function createToolInvoker(
     const { guard: parent, pluginRecipient } = options;
     if (parent && !parent.current()) return { status: "denied", code: "DENIED" };
     const { toolId, revision } = call;
-    if (toolId === "printenv" && (!options.diagnostic || pluginRecipient))
-      return { status: "denied", code: "DENIED" };
-    const guard =
-      toolId === pipelineId ? parent : (catalog.actionGuard?.(toolId, revision, parent) ?? parent);
-    const checkedGuard = (
-      selected: ActionGuard | undefined,
-      acceptsArgs?: (args: unknown) => boolean,
-    ) =>
+    const published = catalog.describe(scope, toolId);
+    if (toolId === "_pipeline" || published?.allowedArgs) {
+      if (call.key.sessionId !== scope.sessionId || call.key.chatId !== scope.chatId)
+        return { status: "denied", code: "DENIED" };
+      if (!session || !catalog.subscribe || !session.current(scope))
+        return { status: "denied", code: "UNAVAILABLE" };
+      const context = session.contextScope(scope.chatId);
+      const parentGuard = parent ?? {
+        current: () => session.current(scope),
+        subscribe: (cancel: () => void) => scope.signal.subscribe(cancel),
+      };
+      const prepare = createCommandTurn(
+        session,
+        { describe: catalog.describe, subscribe: catalog.subscribe },
+        {
+          profileId: call.key.profileId,
+          scope: context,
+          threadId: call.key.dialogId,
+          turnId: call.key.turnId,
+        },
+        argumentPolicy,
+      );
+      const prepared = prepare(call.key.callId, { toolId, revision, args: call.args }, parentGuard);
+      if (prepared.status !== "prepared") return prepared;
+      if (!session.authorizedTargets(scope).has(prepared.input.targetId))
+        return { status: "denied", code: "DENIED" };
+      if (toolId === "printenv" && (!options.diagnostic || pluginRecipient))
+        return { status: "denied", code: "DENIED" };
+      const reply = await execute(prepared.scope, {
+        key: { ...call.key, actionId },
+        utilityVersion: published?.version ?? commandPipelineRevision,
+        input: prepared.input,
+        guard: prepared.guard,
+        preparedCommand: prepared,
+        ...(pluginRecipient && { pluginRecipient }),
+        ...(options.diagnostic && !pluginRecipient && { diagnostic: true }),
+      });
+      if (reply.status === "denied") return reply;
+      const { output, ...status } = reply;
+      return output
+        ? {
+            ...status,
+            output: limitOutput(output, prepared.composition.limits(prepared.input.command)),
+          }
+        : status;
+    }
+    const guard = catalog.actionGuard?.(toolId, revision, parent) ?? parent;
+    const checkedGuard = (selected: ActionGuard | undefined) =>
       selected
         ? {
             guard: {
@@ -249,48 +258,10 @@ export function createToolInvoker(
                 hasFields(input, "toolId", "revision", "args") &&
                 input.toolId === toolId &&
                 input.revision === revision &&
-                (acceptsArgs?.(input.args) ?? true) &&
                 (selected.acceptsInput?.(input) ?? true),
             },
           }
         : {};
-    if (call.toolId === pipelineId) {
-      if (call.revision !== pipelineRevision) return { status: "denied", code: "STALE" };
-      const args = parsePipeline(call.args);
-      if (!args) return { status: "denied", code: "INVALID" };
-      let limits: PipelineLimits;
-      try {
-        limits = pipelineLimits(catalog, scope, args.target, args.stages);
-      } catch {
-        return { status: "denied", code: "UNAVAILABLE" };
-      }
-      const stages = args.stages.reduce(
-        (parent, stage) => catalog.actionGuard?.(stage.toolId, stage.revision, parent) ?? parent,
-        guard,
-      );
-      const reply = await execute(scope, {
-        key: { ...call.key, actionId },
-        utilityVersion: pipelineRevision,
-        input: { toolId: pipelineId, revision: pipelineRevision, args },
-        ...(pluginRecipient && { pluginRecipient }),
-        ...(options.diagnostic && !pluginRecipient && { diagnostic: true as const }),
-        ...checkedGuard(stages, (input) => {
-          const edited = parsePipeline(input);
-          return (
-            edited !== undefined &&
-            edited.stages.length === args.stages.length &&
-            edited.stages.every(
-              (stage, index) =>
-                stage.toolId === args.stages[index]?.toolId &&
-                stage.revision === args.stages[index]?.revision,
-            )
-          );
-        }),
-      });
-      if (reply.status === "denied") return reply;
-      const { output, result: _result, ...status } = reply;
-      return output ? { ...status, output: limitOutput(output, limits) } : status;
-    }
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if (checked.status === "denied") return checked;
     if ("pair" in checked) {
@@ -309,13 +280,6 @@ export function createToolInvoker(
       );
     }
     const { tool, args } = checked;
-    if (
-      options.diagnostic &&
-      tool.id === lsId &&
-      (!tool.streams.includes("stdout") || tool.result.maxBytes < 128 * 1024)
-    ) {
-      return { status: "denied", code: "UNAVAILABLE" };
-    }
     const input = { toolId: tool.id, revision: tool.revision, args };
     const reply = await execute(scope, {
       key: { ...call.key, actionId },
@@ -333,7 +297,6 @@ export function createToolInvoker(
     if (reply.status === "denied") return reply;
 
     const { output, result: _result, ...status } = reply;
-    if (status.page) return { ...status, ...(output && { output }) };
     return output
       ? {
           ...status,
@@ -359,6 +322,7 @@ export function createFileTools(
   return {
     ...files,
     invoke: createToolInvoker(catalog, execute, {
+      session: ports.session,
       compare: (scope, pair, request, revision) => {
         if (!offer || request.pluginRecipient)
           return files.invokeCompare(scope, pair, request, (view) => publish(scope, view));
@@ -379,8 +343,29 @@ export function createToolPreparation(
     prepareLogs?: ReturnType<typeof createContainers>["prepareLogs"];
   },
 ): ExecutionPorts["prepareAction"] {
-  const planPipeline = createPipelinePlanner(catalog, (alias) => ports.resolveTarget(alias));
   return async (scope, request, final) => {
+    const checkedCommand = request.preparedCommand;
+    if (checkedCommand) {
+      if (checkedCommand.scope !== scope || !checkedCommand.guard.current())
+        throw new TypeError("Unavailable checked command");
+      const { targetId, command } = checkedCommand.input;
+      return {
+        facts: ports.facts(scope),
+        plan: {
+          scope,
+          callId: request.key.callId,
+          utilityVersion: request.utilityVersion,
+          effect: "read",
+          delivery: "agent",
+          action: {
+            kind: "ssh",
+            targetIds: [targetId],
+            resources: [],
+            command: { kind: "checked", toolId: command.toolId, identity: JSON.stringify(command) },
+          },
+        },
+      };
+    }
     if (
       request.key.actionId !== actionId ||
       !hasFields(request.input, "toolId", "revision", "args") ||
@@ -388,18 +373,6 @@ export function createToolPreparation(
       typeof request.input.revision !== "string"
     ) {
       throw new TypeError("Invalid tool action");
-    }
-    if (request.input.toolId === pipelineId) {
-      const args = parsePipeline(request.input.args);
-      if (
-        !args ||
-        request.input.revision !== pipelineRevision ||
-        request.utilityVersion !== pipelineRevision
-      ) {
-        throw new TypeError("Invalid pipeline action");
-      }
-      const plan = planPipeline(scope, args, request.key.callId);
-      return { plan, facts: ports.facts(scope) };
     }
     const checked = validate(
       catalog,
@@ -418,7 +391,6 @@ export function createToolPreparation(
       return ports.prepareLogs(scope, target.id, checked.container, request, tool.input, final);
     }
     if ("command" in checked && !target) throw new TypeError("Unavailable tool target");
-    const path = "path" in checked ? checked.path : undefined;
     return {
       facts: ports.facts(scope),
       plan: {
@@ -430,21 +402,18 @@ export function createToolPreparation(
           request.diagnostic &&
           request.agentSshExec &&
           !request.pluginRecipient && { agentSshExec: {} }),
-        delivery: "command" in checked || tool.id === "printenv" ? "private" : "agent",
+        delivery: "command" in checked ? "private" : "agent",
         action: {
           kind: "ssh",
           targetIds: target ? [target.id] : [],
-          resources:
-            target && path !== undefined
-              ? [{ kind: "file", targetId: target.id, path, access: "read" }]
-              : [],
+          resources: [],
           command:
             "command" in checked
               ? checked.command
               : {
                   kind: "template",
                   template: readTemplate(tool, checked.template),
-                  parameters: "parameters" in checked ? checked.parameters : {},
+                  parameters: {},
                 },
         },
       },

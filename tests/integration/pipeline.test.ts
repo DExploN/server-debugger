@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { test } from "node:test";
+import type { ActionReply } from "../../src/application/ports";
 import type { Session } from "../../src/application/session";
 import type { TerminalPage, TerminalStream } from "../../src/contracts/terminal";
 import type { Facts } from "../../src/domain/policy";
@@ -29,9 +30,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     { openAudit },
     { createSshCommands },
     { observeSshAliases },
-    { createCommandTurn },
-    { createTargetResolver },
-    { startReadCommand },
+    { handleToolCall },
   ] = await Promise.all([
     import("../../src/application/session"),
     import("../../src/application/results"),
@@ -45,9 +44,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/import"),
-    import("../../src/application/agent/command-turn"),
-    import("../../src/host/ssh/target"),
-    import("../../src/host/ssh/command"),
+    import("../../src/application/agent/tools"),
   ]).finally(() => hook.deregister());
   const directory = await mkdtemp("/tmp/pipeline-test-");
   const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
@@ -79,21 +76,83 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     assert.equal(registered.code, "OK");
     revisions.set(id, registered.tool.revision);
   }
-  if (testCase === "checked") {
-    const context = session.contextScope(chat);
-    const other = session.openChat("Other chat");
-    session.setServers(other, [target.id], session.snapshot().revision);
-    const pinned = await createTargetResolver({
-      system: { aliases },
-      sshPath: "/usr/bin/ssh",
+  const audit = await openAudit(directory, {
+    sessionId: scope.sessionId,
+    now: Date.now,
+    maxValueBytes: 4096,
+    describe: () => ({ chat: "Pipeline", target: target.alias }),
+  });
+  const facts = (): Facts => ({
+    targetIds: new Set([target.id]),
+    grants: { serverIds: new Set([target.id]), containerDecisions: new Map() },
+    resourceAccess: () => "deny",
+    isTemplateAllowed: () => false,
+  });
+  const dispatched: string[] = [];
+  const approval = createApproval({
+    current: (caller) => session.current(caller),
+    binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
+    evaluate: (plan) => evaluate(plan, facts()),
+    revise: () => undefined,
+    publish: () => assert.fail("Trusted reading must not ask for permission"),
+    maxPending: 1,
+    timeoutMs: 5000,
+  });
+  const privateRead = testCase === "private-match";
+  const privateHead = testCase === "private-head";
+  const privateGrepTail = testCase === "private-grep-tail";
+  const grepFile = testCase === "grep-file";
+  const sortLines = testCase === "sort-lines";
+  assert.ok(
+    testCase === "checked" ||
+      privateRead ||
+      privateHead ||
+      privateGrepTail ||
+      grepFile ||
+      sortLines ||
+      testCase === "read" ||
+      testCase === "limited",
+  );
+  const results = createResults(session);
+  const operatorIds: string[] = [];
+  const ssh = createSshCommands({
+    system: { aliases },
+    sshPath: "/usr/bin/ssh",
+    session,
+    catalog,
+    facts,
+    ...(testCase !== "checked" &&
+      !privateHead &&
+      !grepFile &&
+      !sortLines &&
+      !privateGrepTail && {
+        classifyOutput: (plan) =>
+          plan.effect === "read" && !privateRead ? ["public"] : ["private"],
+      }),
+    spawn(file, args, options) {
+      assert.equal(options.shell, false);
+      dispatched.push(args.at(-1)!);
+      return spawn(file, [...args], options);
+    },
+  });
+  const invoke = createToolInvoker(
+    catalog,
+    createExecution({
+      ...ssh,
       session,
-    })(scope, target.id);
-    t.after(() => pinned.release());
-    const prepare = createCommandTurn(
+      results,
+      publishOperatorResult: (owner, id) => {
+        assert.equal(owner, scope);
+        operatorIds.push(id);
+      },
+      audit,
+      approval,
+      maxPending: 1,
+      authorizeReplay: (current, key) => current === scope && current.chatId === key.chatId,
+    }),
+    {
       session,
-      catalog,
-      { profileId: "pipeline", scope: context, threadId: "checked", turnId: "turn" },
-      {
+      argumentPolicy: {
         classify: (_scope, source) => {
           if (source.toolId === "hostname") return "public";
           const first = source.kind === "pipeline" ? source.args[0] : source;
@@ -107,11 +166,36 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
         },
         subscribe: () => () => {},
       },
+    },
+  );
+  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: invoke });
+  const binding = { profileId: "pipeline", scope, threadId: "dialog", turnId: "turn" };
+  const guard = { current: () => true, subscribe: () => () => {} };
+  async function executePublic(
+    callId: string,
+    input: {
+      toolId: string;
+      revision: string;
+      args: Record<string, unknown>;
+    },
+  ) {
+    const result = await handleToolCall(
+      diagnostic,
+      binding,
+      callId,
+      { tool: "execute_tool", ...input },
+      guard,
     );
-    const guard = { current: () => true, subscribe: () => () => {} };
+    return JSON.parse(
+      ("response" in result ? result.response : result).contentItems[0]!.text,
+    ) as ActionReply;
+  }
+  if (testCase === "checked") {
+    const other = session.openChat("Other chat");
+    session.setServers(other, [target.id], session.snapshot().revision);
     const call = (toolId: string, args: readonly unknown[]) => ({
       toolId,
-      revision: toolId === "_pipeline" ? "1" : revisions.get(toolId),
+      revision: toolId === "_pipeline" ? "1" : revisions.get(toolId)!,
       args,
     });
     const input = ({ toolId, revision, args }: ReturnType<typeof call>) => ({
@@ -196,24 +280,13 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       },
     ];
     for (const { name, request, stdout, stderr, code } of commands) {
-      const prepared = prepare(name, input(request), guard);
-      assert.equal(prepared.status, "prepared", JSON.stringify(prepared));
-      const dispatched: string[] = [];
-      const result = await startReadCommand(pinned, prepared, {
-        spawn(file, args, options) {
-          dispatched.push(args.at(-1)!);
-          return spawn(file, [...args], options);
-        },
-      });
-      assert.equal(dispatched.length, 1);
+      const before = dispatched.length;
+      const result = await executePublic(name, input(request));
+      assert.equal(dispatched.length, before + 1);
       assert.equal(result.status, stdout ? "ok" : "error", JSON.stringify(result));
-      if (code !== undefined) assert.equal(result.code, code);
-      if (stdout) {
-        assert.match(result.stdout?.value ?? "", stdout);
-        assert.deepEqual(result.stdout?.sources, ["private"]);
-      } else {
-        assert.equal(result.stdout, undefined);
-      }
+      if (code !== undefined) assert.equal(result.output?.code, code);
+      if (stdout) assert.match(result.output?.stdout?.value ?? "", stdout);
+      else assert.equal(result.output?.stdout, undefined);
       const journal = (chatId: string): TerminalPage | undefined =>
         session.terminal.read({
           sessionId: scope.sessionId,
@@ -225,7 +298,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       const entries = journal(chat)?.entries ?? [];
       const sent = entries.findLast(({ event }) => event.kind === "sent");
       assert.ok(sent?.event.kind === "sent" && sent.event.dispatch.kind === "ssh");
-      assert.equal(sent.event.dispatch.command, dispatched[0]);
+      assert.equal(sent.event.dispatch.command, dispatched.at(-1));
       assert.equal(journal(other)?.entries.length ?? 0, 0);
       const stream = (name: TerminalStream): string =>
         entries
@@ -241,106 +314,35 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       }
     }
     assert.match(
-      JSON.stringify(prepare("private", input(pid("secret-pid")), guard)),
+      JSON.stringify(await executePublic("private", input(pid("secret-pid")))),
       /process arguments/,
     );
     const environment = call("grep", ["-F", { _substitution: call("printenv", ["SECRET"]) }, log]);
     assert.match(
-      JSON.stringify(prepare("environment", input(environment), guard)),
+      JSON.stringify(await executePublic("environment", input(environment))),
       /Environment values are forbidden/,
     );
+    assert.equal(dispatched.length, commands.length);
+    assert.equal((await audit.entries({})).length, commands.length);
     return;
   }
-  const audit = await openAudit(directory, {
-    sessionId: scope.sessionId,
-    now: Date.now,
-    maxValueBytes: 4096,
-    describe: () => ({ chat: "Pipeline", target: target.alias }),
-  });
-  const facts = (): Facts => ({
-    targetIds: new Set([target.id]),
-    grants: { serverIds: new Set([target.id]), containerDecisions: new Map() },
-    resourceAccess: () => "deny",
-    isTemplateAllowed: () => false,
-  });
-  let starts = 0;
-  const approval = createApproval({
-    current: (caller) => session.current(caller),
-    binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
-    evaluate: (plan) => evaluate(plan, facts()),
-    revise: () => undefined,
-    publish: () => assert.fail("Trusted reading must not ask for permission"),
-    maxPending: 1,
-    timeoutMs: 5000,
-  });
-  const privateRead = testCase === "private-match";
-  const privateHead = testCase === "private-head";
-  const privateGrepTail = testCase === "private-grep-tail";
-  const grepFile = testCase === "grep-file";
-  const sortLines = testCase === "sort-lines";
-  assert.ok(
-    privateRead ||
-      privateHead ||
-      privateGrepTail ||
-      grepFile ||
-      sortLines ||
-      testCase === "read" ||
-      testCase === "limited",
-  );
-  const results = createResults(session);
-  const operatorIds: string[] = [];
-  const ssh = createSshCommands({
-    system: { aliases },
-    sshPath: "/usr/bin/ssh",
-    session,
-    catalog,
-    facts,
-    ...(!privateHead &&
-      !grepFile &&
-      !sortLines &&
-      !privateGrepTail && {
-        classifyOutput: (plan) =>
-          plan.effect === "read" && !privateRead ? ["public"] : ["private"],
-      }),
-    spawn(file, args, options) {
-      assert.equal(options.shell, false);
-      starts++;
-      return spawn(file, [...args], options);
-    },
-  });
-  const invoke = createToolInvoker(
-    catalog,
-    createExecution({
-      ...ssh,
-      session,
-      results,
-      publishOperatorResult: (owner, id) => {
-        assert.equal(owner, scope);
-        operatorIds.push(id);
-      },
-      audit,
-      approval,
-      maxPending: 1,
-      authorizeReplay: (current, key) => current === scope && current.chatId === key.chatId,
-    }),
-  );
   const stage = (toolId: string) => ({ toolId, revision: revisions.get(toolId)! });
   const path = privateRead || privateGrepTail ? `${fixtures}/pipeline-one` : log;
   const stages = privateHead
     ? [
-        { ...stage("cat"), path: `${fixtures}/input ' ;.env` },
-        { ...stage("head"), lines: 10 },
+        { ...stage("cat"), args: [`${fixtures}/input ' ;.env`] },
+        { ...stage("head"), args: ["-n", "10"] },
       ]
     : testCase === "read"
       ? [
-          { ...stage("cat"), path: `${fixtures}/input ' ;.env` },
-          { ...stage("head"), lines: 3 },
-          { ...stage("grep"), pattern: "match | >" },
+          { ...stage("cat"), args: [`${fixtures}/input ' ;.env`] },
+          { ...stage("head"), args: ["-n", "3"] },
+          { ...stage("grep"), args: ["-F", "match | >"] },
         ]
       : [
-          { ...stage("cat"), path },
-          { ...stage("grep"), pattern: privateRead || privateGrepTail ? "one" : " 502 " },
-          { ...stage("tail"), lines: 1 },
+          { ...stage("cat"), args: [path] },
+          { ...stage("grep"), args: ["-F", privateRead || privateGrepTail ? "one" : " 502 "] },
+          { ...stage("tail"), args: ["-n", "1"] },
         ];
   const key = {
     profileId: "pipeline",
@@ -354,37 +356,29 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     ? {
         key,
         ...stage("grep"),
-        args: { target: target.alias, path: `${fixtures}/pipeline-one`, pattern: "one" },
+        args: { target: target.alias, args: ["-F", "one", `${fixtures}/pipeline-one`] },
       }
     : {
         key,
-        toolId: "pipeline",
-        revision: "2",
+        toolId: "_pipeline",
+        revision: "1",
         args: {
           target: target.alias,
-          stages: sortLines
+          args: sortLines
             ? [
-                { ...stage("cat"), path: `${fixtures}/pipeline-sort` },
-                { ...stage("grep"), pattern: "CRITICAL" },
-                { ...stage("sort"), reverse: true, unique: true },
-                { ...stage("head"), lines: 2 },
+                { ...stage("cat"), args: [`${fixtures}/pipeline-sort`] },
+                { ...stage("grep"), args: ["-F", "CRITICAL"] },
+                { ...stage("sort"), args: ["-ru"] },
+                { ...stage("head"), args: ["-n", "2"] },
               ]
             : stages,
         },
       };
-  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: invoke });
-  const input = { tool: "execute_tool" as const, ...call };
-  const owner = diagnostic.actionScope?.(session.contextScope(chat), input);
-  assert.equal(owner, scope);
-  assert.ok(diagnostic.search(scope, "pipeline").some(({ id }) => id === "pipeline"));
-  assert.equal(diagnostic.describe(scope, "pipeline")?.revision, "2");
-  const reply = privateRead
-    ? await invoke(scope, call)
-    : await diagnostic.invokeTool(scope, call, {});
+  const reply = privateRead ? await invoke(scope, call) : await executePublic(testCase, call);
   assert.equal(reply.status, privateRead ? "withheld" : "ok");
-  assert.equal(starts, 1);
+  assert.equal(dispatched.length, 1);
   const entries = await audit.entries({});
-  assert.equal(entries.length, starts);
+  assert.equal(entries.length, dispatched.length);
   assert.equal(JSON.stringify([reply, entries]).includes("PRIVATE_INTERMEDIATE"), false);
   assert.notEqual(reply.status, "denied");
   if (reply.status === "withheld") {
@@ -416,7 +410,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     const values = Object.fromEntries(
       operator.columns.map(({ heading }, index) => [heading, operator.rows[0]?.cells[index]]),
     );
-    assert.equal(values.stderr, "cat=0 grep=0 tail=0");
+    assert.match(String(values.stderr), /cat=0 grep=0 tail=0/);
     return;
   }
   const output = "output" in reply ? reply.output : undefined;
@@ -441,7 +435,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     assert.equal(operatorIds.length, 0);
   } else if (testCase === "read") {
     assert.equal(output?.stdout?.value, "match | > first\nmatch | > third\n");
-    assert.match(output?.stderr?.value ?? "", /^cat=(0|141) head=0 grep=0$/);
+    assert.equal(output?.stderr, undefined);
     assert.equal(output?.code, 0);
     const entry = entries[0];
     assert.ok(entry?.type === "SSH");
@@ -454,15 +448,15 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
         key,
         ...stage("cat"),
         revision: revisions.get("cat")!,
-        args: { target: target.alias, path: log },
+        args: { target: target.alias, args: [log] },
       }),
       { status: "denied", code: "ID_REUSED" },
     );
-    assert.equal(starts, 1);
+    assert.equal(dispatched.length, 1);
     assert.equal((await audit.entries({})).length, 1);
   } else if (testCase === "limited") {
     assert.equal(output?.stdout?.value, "G");
-    assert.equal(output?.stderr?.value, "");
+    assert.equal(output?.stderr, undefined);
     assert.equal(output?.truncated, true);
     assert.equal(entries[0]?.stdout, undefined);
     assert.equal(entries[0]?.stderr, undefined);

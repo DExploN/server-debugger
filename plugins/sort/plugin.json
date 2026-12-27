@@ -1,7 +1,7 @@
 {
   "id": "sort",
   "name": "Sort lines",
-  "description": "Pipeline wrapper for system sort. Sort lines from the previous stage. Set reverse to true for descending order and unique to true to remove duplicate lines.",
+  "description": "Sort the previous pipeline stage output with system sort.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": ["-r", "-u", "-n", "-h", "-f", "-k", "-t"],
@@ -11,9 +11,7 @@
     "unique": { "type": "boolean", "required": true }
   },
   "capabilities": ["ssh"],
-  "templates": [
-    { "id": "sort", "target": "target", "executable": "/usr/bin/sort", "args": [] }
-  ],
+  "templates": [{ "id": "sort", "target": "target", "executable": "/usr/bin/sort", "args": [] }],
   "result": { "type": "text", "maxBytes": 65536 },
   "streams": ["stdout", "stderr"]
 }

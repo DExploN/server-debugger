@@ -1,4 +1,4 @@
-import type { PreparedCommand } from "../../application/agent/command-turn";
+import type { PreparedCommand } from "../../application/ports";
 import { commandParts } from "../../application/command-input";
 import type { CommandCall, UtilityCall } from "../../contracts/command";
 import { quoteWord } from "./resource";

@@ -10,7 +10,7 @@ import {
 } from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
 import { isNginxLogsTemplate, nginxLogsId } from "../../domain/container";
-import { readCommandRules } from "../../domain/read-command";
+import { isReadCommandId, readCommandRules } from "../../domain/read-command";
 import type { Scope } from "../session";
 
 export const sshExecId = "ssh-exec";
@@ -49,7 +49,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       const spec = parseManifest(raw);
       const [template] = spec.templates;
       if (
-        spec.allowedArgs !== undefined &&
+        (spec.allowedArgs !== undefined || isReadCommandId(spec.id)) &&
         (spec.program || !readCommandRules(spec.id, template?.executable, spec.allowedArgs))
       ) {
         return { code: "UNSUPPORTED", message: "Untrusted allowedArgs declaration" } as const;

@@ -1,11 +1,10 @@
 import type { CommandArgument, CommandCall, UtilityCall } from "../contracts/command";
-import type { Plan } from "../domain/action";
 import type { DataClass } from "../domain/disclosure";
-import { parsePipeline, pipelineRevision, type PipelineLimits } from "../domain/pipeline";
+import type { PipelineLimits } from "../domain/pipeline";
 import { checkReadCommand } from "../domain/policy";
 import { commandCalls, commandParts } from "./command-input";
-import { limitPipelineOutput, pipelineLimits } from "./pipeline-contract";
-import type { Scope, Target } from "./session";
+import { limitPipelineOutput } from "./pipeline-contract";
+import type { Scope } from "./session";
 import type { createCatalog } from "./plugins/catalog";
 
 export const commandPipelineRevision = "1";
@@ -98,35 +97,4 @@ export function planReadCommand(
         (call) => catalog.describe(scope, call.toolId)?.revision === call.revision,
       ) && sources.every(argumentAllowed),
   } as const;
-}
-
-export function createPipelinePlanner(
-  catalog: Pick<ReturnType<typeof createCatalog>, "describe">,
-  resolveTarget: (alias: string) => Target | undefined,
-) {
-  return function planPipeline(scope: Scope, input: unknown, callId: string): Plan {
-    const parsed = parsePipeline(input);
-    const source = parsed?.stages[0];
-    if (!parsed || source?.toolId !== "cat") throw new TypeError("Invalid pipeline");
-    const target = resolveTarget(parsed.target);
-    if (!target) throw new TypeError("Unavailable pipeline target");
-
-    return {
-      scope,
-      callId,
-      utilityVersion: pipelineRevision,
-      delivery: "agent",
-      effect: "read",
-      action: {
-        kind: "ssh",
-        command: {
-          kind: "pipeline",
-          ...parsed,
-          limits: pipelineLimits(catalog, scope, parsed.target, parsed.stages),
-        },
-        targetIds: [target.id],
-        resources: [{ kind: "file", targetId: target.id, path: source.path, access: "read" }],
-      },
-    };
-  };
 }

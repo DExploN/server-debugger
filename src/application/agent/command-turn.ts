@@ -1,7 +1,7 @@
 import { parseCommandInput } from "../command-input";
 import { planReadCommand, type ClassifyArgumentSource } from "../pipeline";
 import type { createCatalog } from "../plugins/catalog";
-import type { ActionGuard, ActionKey } from "../ports";
+import type { ActionGuard, ActionKey, PreparedCommand } from "../ports";
 import type { Session } from "../session";
 import { diagnosticCallKey, type Binding } from "./tools";
 
@@ -16,11 +16,6 @@ const reused = { status: "denied", code: "ID_REUSED" } as const;
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe" | "subscribe">;
 
-export type PreparedCommand = Extract<
-  ReturnType<ReturnType<typeof createCommandTurn>>,
-  { status: "prepared" }
->;
-
 /** The host owns this preparer for one turn. It binds commands without granting execution. */
 export function createCommandTurn(
   session: Session,
@@ -31,7 +26,7 @@ export function createCommandTurn(
   const seen = new Map<string, { identity: string; targetId: string; started: boolean }>();
 
   return function prepare(callId: string, input: unknown, parent: ActionGuard) {
-    if (!parent.current() || !callId || callId.length > 128) return denied;
+    if (!parent.current() || !callId) return denied;
     const request = parseCommandInput(input);
     if (!request) return { status: "denied", code: "INVALID" } as const;
     const identity = JSON.stringify(request);
@@ -95,6 +90,6 @@ export function createCommandTurn(
       },
       key,
       guard: Object.freeze(guard),
-    } as const);
+    } as const satisfies PreparedCommand);
   };
 }

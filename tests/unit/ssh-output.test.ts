@@ -16,13 +16,14 @@ import printenv from "../../plugins/printenv/plugin.json";
 import ps from "../../plugins/ps/plugin.json";
 import sort from "../../plugins/sort/plugin.json";
 import tailUtility from "../../plugins/tail/plugin.json";
-import { createCommandTurn, type PreparedCommand } from "../../src/application/agent/command-turn";
+import { createCommandTurn } from "../../src/application/agent/command-turn";
+import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
+import { handleToolCall } from "../../src/application/agent/tools";
 import { createCatalog } from "../../src/application/plugins/catalog";
-import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
+import { createToolInvoker } from "../../src/application/plugins/invoke";
 import { createSession } from "../../src/application/session";
 import { parseManifest } from "../../src/contracts/plugin";
 import type { Plan } from "../../src/domain/action";
-import { evaluate, type Facts } from "../../src/domain/policy";
 import { openSsh, prepareSshDiagnostics, type SshSpawn } from "../../src/host/ssh/client";
 import { startCommand, startReadCommand } from "../../src/host/ssh/command";
 import type { PinnedTarget } from "../../src/host/ssh/target";
@@ -175,11 +176,13 @@ function commandFixture(manifest: unknown, ...children: unknown[]) {
   );
   const call = (toolId: string, args: readonly unknown[]) => ({
     toolId,
-    revision: toolId === "_pipeline" ? "1" : revisions.get(toolId),
+    revision: toolId === "_pipeline" ? "1" : revisions.get(toolId)!,
     args,
   });
   return {
     session,
+    scope,
+    catalog,
     call,
     prepareCall: ({ toolId, revision, args }: ReturnType<typeof call>, callId = "call") =>
       prepare(
@@ -332,7 +335,7 @@ test.each([
 
 function assertPrepared(
   result: ReturnType<ReturnType<typeof createCommandTurn>>,
-): asserts result is PreparedCommand {
+): asserts result is Extract<typeof result, { status: "prepared" }> {
   if (result.status !== "prepared") throw new Error(JSON.stringify(result));
 }
 
@@ -340,7 +343,15 @@ test("maps checked compositions to exact SSH commands", async () => {
   const expected = (await readFile(new URL("../fixtures/checked-ssh.txt", import.meta.url), "utf8"))
     .trimEnd()
     .split("\n===\n");
-  const { session, call, prepareCall } = commandFixture(ls, cat, head, sort, hostname, grep, ps);
+  const { session, scope, catalog, call, prepareCall } = commandFixture(
+    ls,
+    cat,
+    head,
+    sort,
+    hostname,
+    grep,
+    ps,
+  );
   onTestFinished(() => session.close());
   const listing = call("ls", ["-lat", "/var/log"]);
   const host = { _substitution: call("hostname", []) };
@@ -369,6 +380,35 @@ test("maps checked compositions to exact SSH commands", async () => {
     "",
     "pipeline call2 start\npipeline call2 end 0 cat=0 head=0\n",
   ];
+  async function executePublic(index: string, request: ReturnType<typeof call>, spawn: SshSpawn) {
+    const invokeTool = createToolInvoker(
+      catalog,
+      async (_scope, action) => {
+        expect(action.preparedCommand).toBeDefined();
+        return {
+          status: (await startReadCommand(target, action.preparedCommand!, { spawn })).status,
+        };
+      },
+      { session },
+    );
+    const tools = createDiagnosticCatalog({ session, catalog, invokeTool });
+    const { toolId, revision, args } = request;
+    const result = await handleToolCall(
+      tools,
+      {
+        profileId: "fixture",
+        scope: session.scope(scope.chatId),
+        threadId: "thread",
+        turnId: "turn",
+      },
+      index,
+      { tool: "execute_tool", toolId, revision, args: { target: target.alias, args } },
+      { current: () => true, subscribe: () => () => {} },
+    );
+    return JSON.parse(
+      ("response" in result ? result.response : result).contentItems[0]!.text,
+    ) as object;
+  }
   for (const [index, request] of requests.entries()) {
     const prepared = prepareCall(request, String(index));
     assertPrepared(prepared);
@@ -380,7 +420,11 @@ test("maps checked compositions to exact SSH commands", async () => {
       });
       return child;
     });
-    expect(await startReadCommand(target, prepared, { spawn })).toMatchObject({ status: "ok" });
+    const result =
+      index === 1
+        ? await executePublic(String(index), request, spawn)
+        : await startReadCommand(target, prepared, { spawn });
+    expect(result).toMatchObject({ status: "ok" });
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn.mock.calls[0]?.[1].at(-1)).toBe(expected[index]);
   }
@@ -404,15 +448,12 @@ test("maps checked compositions to exact SSH commands", async () => {
     });
   }
 
-  const forbidden = prepareCall(
+  const { spawn } = transport();
+  const forbidden = await executePublic(
+    "forbidden",
     call("grep", ["-F", { _substitution: call("hostname", ["-z"]) }, "/var/log/app.log"]),
+    spawn,
   );
-  const { child, spawn } = transport();
-  spawn.mockImplementation(() => {
-    queueMicrotask(() => child.emit("close", 0, null));
-    return child;
-  });
-  if (forbidden.status === "prepared") await startReadCommand(target, forbidden, { spawn });
   expect(forbidden).toMatchObject({
     status: "denied",
     code: "INVALID",
@@ -443,97 +484,6 @@ test("a checked command cannot start after the chat revokes its target", async (
   });
   expect(spawn).not.toHaveBeenCalled();
 });
-
-test.each([
-  [
-    "grep",
-    grep,
-    { path: "/path with space", pattern: "-x | >" },
-    "exec /usr/bin/grep -aF -- '-x | >' '/path with space'",
-    "auto",
-  ],
-  ["printenv", printenv, { name: "LANG" }, "exec /usr/bin/printenv -- 'LANG'", "auto"],
-  ["ps", ps, {}, "exec /usr/bin/ps -eo pid,ppid,user,stat,rss,comm", "auto"],
-  [
-    "df",
-    df,
-    { path: "/path with space" },
-    "exec /usr/bin/df -B1 --output=source,size,used,avail,pcent,itotal,iused,iavail,ipcent,target -- '/path with space'",
-    "auto",
-  ],
-  [
-    "du",
-    du,
-    { path: "/path; echo test" },
-    "exec /usr/bin/du -x -B1 --max-depth=1 -- '/path; echo test'",
-    "auto",
-  ],
-] as const)(
-  "maps %s model input to a fixed SSH command",
-  async (_id, manifest, parameters, command, verdict) => {
-    const catalog = createCatalog(parseManifest);
-    const tool = catalog.registerStock(manifest, "fixture");
-    const scope = validTail.scope;
-    const facts: Facts = {
-      targetIds: new Set([target.id]),
-      grants: { serverIds: new Set([target.id]), containerDecisions: new Map() },
-      resourceAccess: () => "deny",
-      isTemplateAllowed: () => true,
-    };
-    const prepare = createToolPreparation(catalog, {
-      resolveTarget: (alias) => (alias === target.alias ? target : undefined),
-      facts: () => facts,
-    });
-    const { child, spawn } = transport();
-    const execute = vi.fn<Parameters<typeof createToolInvoker>[1]>(async (owner, request) => {
-      const { plan } = await prepare(owner, request, false);
-      expect(evaluate(plan, facts)).toBe(verdict);
-      const diagnostics = await prepareSshDiagnostics();
-      const result = startCommand(target, plan, { spawn, diagnostics });
-      child.stdout.end(manifest.id === "grep" ? "" : "sample\n");
-      child.stderr.end();
-      child.emit("close", manifest.id === "grep" ? 1 : 0, null);
-      const outcome = await result;
-      expect(outcome.status).toBe("ok");
-      if (outcome.status === "ok") {
-        expect(outcome.stdout?.sources).toEqual([
-          manifest.id === "printenv" || manifest.id === "grep" ? "private" : "public",
-        ]);
-      }
-      return { status: "ok" };
-    });
-    const invoke = createToolInvoker(catalog, execute);
-    const call = {
-      key: { ...scope, profileId: "fixture", dialogId: "dialog", turnId: "turn", callId: "call" },
-      toolId: tool.id,
-      revision: tool.revision,
-      args: { target: target.alias, ...parameters },
-    };
-    if (manifest.id === "printenv") {
-      expect(await invoke(scope, call)).toMatchObject({ code: "DENIED" });
-      expect(
-        await invoke(
-          scope,
-          {
-            ...call,
-            args: { target: target.alias, name: "--help" },
-          },
-          { diagnostic: true },
-        ),
-      ).toMatchObject({ code: "INVALID" });
-      expect(execute).not.toHaveBeenCalled();
-    }
-    if (manifest.id === "grep") {
-      expect(
-        await invoke(scope, { ...call, args: { ...call.args, path: "relative.log" } }),
-      ).toMatchObject({ code: "INVALID" });
-      expect(execute).not.toHaveBeenCalled();
-    }
-    expect(await invoke(scope, call, { diagnostic: true })).toEqual({ status: "ok" });
-    expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls[0]?.[1].at(-1)).toBe(command);
-  },
-);
 
 test.each<{ name: string; plan: Plan }>([
   { name: "another target", plan: { ...tail, action: { ...action, targetIds: ["server-2"] } } },

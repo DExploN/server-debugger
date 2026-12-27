@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import type { PreparedCommand } from "../../application/agent/command-turn";
+import type { PreparedCommand } from "../../application/ports";
 import type { Outcome } from "../../application/audit-types";
 import {
   readUtilityAction,
@@ -9,7 +9,7 @@ import {
   type Plan,
 } from "../../domain/action";
 import { sshReadPath } from "../../domain/pipeline";
-import { classify, truncateValue, utf8Size } from "../../domain/disclosure";
+import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { DataClass } from "../../domain/disclosure";
 import { quoteWord } from "./resource";
 import { openSsh, prepareSshDiagnostics, type SshResult, type SshSpawn } from "./client";
@@ -17,11 +17,6 @@ import type { PinnedTarget } from "./target";
 import { checkedCommand, completePipelines } from "./checked-command";
 
 interface CommandOptions {
-  readonly pipeline?: {
-    readonly commands: readonly string[];
-    readonly names: readonly string[];
-    readonly allowPrivateStdout?: boolean;
-  };
   readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
   readonly spawn?: SshSpawn;
   readonly classifyOutput?: (plan: Plan, stream: "stdout" | "stderr") => readonly DataClass[];
@@ -71,7 +66,7 @@ export async function startReadCommand(
     get revoked() {
       return !guard.current();
     },
-    subscribe: guard.subscribe,
+    subscribe: (cancel: () => void) => guard.subscribe(cancel),
   };
   let diagnostics: CommandOptions["diagnostics"] = await prepareSshDiagnostics(target);
   let result: SshResult;
@@ -142,55 +137,20 @@ export async function startReadCommand(
   };
 }
 
-function pipelineExitCodes(names: readonly string[]) {
-  const lastHead = names.lastIndexOf("head");
-  // Upstream utilities can receive SIGPIPE after head has collected all requested lines.
-  return names.map((name, index) => [
-    0,
-    ...(name === "grep" ? [1] : []),
-    ...(index < lastHead ? [141] : []),
-  ]);
-}
-
-function remoteCommand(target: PinnedTarget, plan: Plan, pipeline: CommandOptions["pipeline"]) {
+function remoteCommand(target: PinnedTarget, plan: Plan) {
   const { action } = plan;
   if (
     action.kind !== "ssh" ||
     action.targetIds.length !== 1 ||
     action.targetIds[0] !== target.id ||
-    (plan.routeFingerprint !== undefined &&
-      plan.routeFingerprint !==
-        (pipeline
-          ? JSON.stringify([target.fingerprint, pipeline.commands])
-          : target.fingerprint)) ||
+    (plan.routeFingerprint !== undefined && plan.routeFingerprint !== target.fingerprint) ||
     action.containerId !== undefined
   ) {
     return undefined;
   }
 
   const { command } = action;
-  if (command.kind === "pipeline") {
-    if (!pipeline || action.redirect !== undefined || plan.effect !== "read") return undefined;
-    const program = `
-${pipeline.commands.map((stage) => `( ${stage} ) 2>/dev/null`).join(" | ")}
-statuses=("\${PIPESTATUS[@]}")
-failed=0
-`;
-    const checks = pipelineExitCodes(pipeline.names)
-      .map((accepted, index) => {
-        const status = `\${statuses[${index}]}`;
-        return `case ${status} in ${accepted.join("|")}) ;; *) failed=1 ;; esac`;
-      })
-      .join("\n");
-    const finish = `
-printf '%s\\n' "\${statuses[*]}" >&2
-exit "$failed"
-`;
-    return {
-      text: `exec /usr/bin/env -i LC_ALL=C /usr/bin/bash -c ${quoteWord(program + checks + finish)}`,
-      hostname: false,
-    };
-  }
+  if (command.kind === "checked") return undefined;
   if (action.redirect !== undefined) return undefined;
   if (command.kind === "text") {
     return command.text.trim() && !command.text.includes("\0")
@@ -278,18 +238,11 @@ exit "$failed"
 export async function startCommand(
   target: PinnedTarget,
   plan: Plan,
-  {
-    diagnostics,
-    spawn,
-    reportRefusal,
-    classifyOutput,
-    classifyExit,
-    pipeline,
-  }: CommandOptions = {},
+  { diagnostics, spawn, reportRefusal, classifyOutput, classifyExit }: CommandOptions = {},
 ): Promise<Outcome> {
   const { signal } = plan.scope;
   try {
-    const command = remoteCommand(target, plan, pipeline);
+    const command = remoteCommand(target, plan);
     if (!command) return { status: "notSent" };
     const request = Object.freeze({
       target,
@@ -301,19 +254,7 @@ export async function startCommand(
 
     const channel = diagnostics;
     diagnostics = undefined;
-    const pipelineLimits =
-      plan.action.kind === "ssh" && plan.action.command.kind === "pipeline"
-        ? plan.action.command.limits
-        : undefined;
-    // Keep the status frame available even when the last stage exceeds the stdout budget.
-    const result = await openSsh(
-      request,
-      channel,
-      spawn,
-      signal,
-      pipelineLimits?.maxBytes,
-      pipelineLimits && 64,
-    );
+    const result = await openSsh(request, channel, spawn, signal);
     if (result.status !== "exited") return commandFailure(result, reportRefusal);
     const source = plan.delivery === "agent" ? "public" : "private";
     const reason = result.code === 0 ? undefined : classifyExit?.(plan, result.code);
@@ -328,63 +269,6 @@ export async function startCommand(
         /^[A-Za-z0-9_.-]{1,253}\r?\n?$/.test(result.stdout)
         ? { status: "ok", ...exit, stdout: { value: result.stdout, sources: [source] } }
         : { status: "error", ...exit };
-    }
-    if (pipeline && plan.action.kind === "ssh" && plan.action.command.kind === "pipeline") {
-      const classification = classify([
-        source,
-        classify(classifyOutput?.(plan, "stdout") ?? ["private"]),
-        classify(classifyOutput?.(plan, "stderr") ?? ["private"]),
-      ]);
-      if (classification === "secret") return { status: "withheld" };
-      const frame = /^([0-9]{1,3}(?: [0-9]{1,3})*)\n(?![\s\S])/.exec(result.stderr);
-      const codes = frame?.[1]?.split(" ").map(Number);
-      const accepted = pipelineExitCodes(pipeline.names);
-      const failed = codes?.some((code, index) => !accepted[index]?.includes(code));
-      const complete =
-        codes &&
-        codes.length === pipeline.names.length &&
-        codes.every((code) => code <= 255) &&
-        result.code === (failed ? 1 : 0);
-      const status = !complete ? "partial" : result.code === 0 ? "ok" : "error";
-      const stageStatus =
-        complete && pipeline.names.map((name, index) => `${name}=${codes[index]}`).join(" ");
-      const limits = plan.action.command.limits;
-      let remaining = limits.maxBytes;
-      let truncated = !complete || (limits.streams.includes("stdout") && result.truncated);
-      function stream(name: "stdout" | "stderr", value: string | undefined) {
-        if (value === undefined || !limits.streams.includes(name)) return;
-        const clipped = truncateValue(value, remaining);
-        truncated ||= clipped.truncated;
-        remaining -= utf8Size(clipped.value);
-        return { value: clipped.value, sources: [classification] };
-      }
-
-      const stdout = stream("stdout", status === "ok" ? result.stdout : undefined);
-      const stderr = stream("stderr", stageStatus || undefined);
-      if (classification === "public" || (pipeline.allowPrivateStdout && stdout)) {
-        return {
-          status,
-          code: result.code,
-          ...(reason !== undefined && { reason }),
-          ...(stdout && { stdout }),
-          ...(stderr && { stderr }),
-          ...(truncated && { truncated: true as const }),
-        };
-      }
-      const fields: [string, string][] = [
-        ["status", status],
-        ["code", String(result.code)],
-        ["truncated", String(truncated)],
-      ];
-      if (stdout) fields.push(["stdout", stdout.value]);
-      if (stderr) fields.push(["stderr", stderr.value]);
-      const operatorTable = {
-        columns: fields.map(([heading], id) => ({ id, heading })),
-        rows: [
-          { id: 0, cells: fields.map(([, value]) => ({ value, sources: ["private"] as const })) },
-        ],
-      };
-      return { status: "withheld", operatorTable };
     }
     const action = plan.action.kind === "ssh" ? plan.action.command : undefined;
     const utilityId = action?.kind === "template" ? action.template.utilityId : undefined;

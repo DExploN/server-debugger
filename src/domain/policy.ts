@@ -1,4 +1,4 @@
-import { parsePipeline, sshReadPath } from "./pipeline";
+import { sshReadPath } from "./pipeline";
 import type { Grants } from "./access";
 import {
   readUtilityAction,
@@ -6,7 +6,6 @@ import {
   isCatTemplate,
   isHostnameTemplate,
   isListTemplate,
-  readPageParameters,
   templateKey,
 } from "./action";
 import { containerOperation, containerRestartId, nginxLogsId } from "./container";
@@ -248,12 +247,17 @@ function assessTrustedRead(
   effect: Effect,
 ): Verdict | undefined {
   const { command } = action;
+  if (command.kind === "checked") {
+    return effect === "read" &&
+      action.targetIds.length === 1 &&
+      action.containerId === undefined &&
+      action.redirect === undefined &&
+      action.resources.length === 0
+      ? "auto"
+      : "deny";
+  }
   let path: unknown;
-  if (command.kind === "pipeline") {
-    const source = parsePipeline({ target: command.target, stages: command.stages })?.stages[0];
-    if (source?.toolId !== "cat") return "deny";
-    path = source.path;
-  } else if (command.kind === "template") {
+  if (command.kind === "template") {
     const { template, parameters } = command;
     if (template.effect !== "read") return;
     switch (template.utilityId) {
@@ -264,11 +268,6 @@ function assessTrustedRead(
         if (!isCatTemplate(template) || Reflect.ownKeys(parameters).length !== 1) return "deny";
         path = parameters.path;
         if (!sshReadPath(path)) return "deny";
-        break;
-      case "ls":
-        if (!isListTemplate(template)) return "deny";
-        path = readPageParameters(parameters)?.path;
-        if (path === undefined) return "deny";
         break;
       default:
         if (readUtilitySpec(template.utilityId)) {

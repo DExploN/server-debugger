@@ -1,5 +1,6 @@
 import type { ToolSpec } from "../../contracts/plugin";
 import type { FormField, FormSpec, Scalar, SdkMessage } from "../../contracts/sdk";
+import { parseCommandInput } from "../command-input";
 import { hasFields } from "../fields";
 
 type File = Extract<SdkMessage, { op: "compare" }>["from"];
@@ -93,8 +94,12 @@ function form(value: unknown): value is FormSpec {
 // Snapshot data descriptors only. Bound the entire message before a port sees any fields.
 function messageData(value: unknown): unknown {
   let remaining = 524288;
+  const op =
+    typeof value === "object" && value && Object.getOwnPropertyDescriptor(value, "op")?.value;
+  // A command level can include a call, its words, a concat, its parts and a substitution.
+  const maxDepth = op === "ssh" || op === "runPipeline" ? 42 : 8;
   function copy(input: unknown, depth: number): unknown {
-    if (depth > 8 || --remaining < 0) throw new TypeError();
+    if (depth > maxDepth || --remaining < 0) throw new TypeError();
     if (typeof input === "string") {
       remaining -= input.length * 3;
       if (remaining < 0 || !bounded(input, 65536)) throw new TypeError();
@@ -141,6 +146,15 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
   if (!data || typeof data !== "object" || !("op" in data)) return;
   switch (data.op) {
     case "ssh":
+      if (
+        hasFields(data, "op", "toolId", "revision", "args") &&
+        sdkIdentifier(data.toolId) &&
+        typeof data.revision === "string" &&
+        hasFields(data.args, "target", "args") &&
+        parseCommandInput({ toolId: data.toolId, revision: data.revision, args: data.args })
+      )
+        return { op: data.op, toolId: data.toolId, revision: data.revision, args: data.args };
+      return;
     case "invoke":
       if (hasFields(data, "op", "toolId", "args") && sdkIdentifier(data.toolId) && args(data.args))
         return { op: data.op, toolId: data.toolId, args: data.args };
@@ -174,7 +188,13 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
         return { op: data.op, diffId: data.diffId };
       return;
     case "runPipeline":
-      if (hasFields(data, "op", "args")) return { op: data.op, args: data.args };
+      if (
+        hasFields(data, "op", "revision", "args") &&
+        typeof data.revision === "string" &&
+        hasFields(data.args, "target", "args") &&
+        parseCommandInput({ toolId: "_pipeline", revision: data.revision, args: data.args })
+      )
+        return { op: data.op, revision: data.revision, args: data.args };
       return;
     case "form":
     case "editor":

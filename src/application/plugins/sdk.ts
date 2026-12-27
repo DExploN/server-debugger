@@ -8,7 +8,6 @@ import type {
   SdkMessage,
   SdkReply,
 } from "../../contracts/sdk";
-import { parsePipeline, pipelineId, pipelineRevision } from "../../domain/pipeline";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import { publicValue } from "../audit-fields";
 import type { createFiles } from "../files";
@@ -21,6 +20,7 @@ import type { createCatalog } from "./catalog";
 import { createForms } from "./forms";
 import type { FormPorts } from "./forms";
 import type { createToolInvoker } from "./invoke";
+import { commandCalls, parseCommandInput } from "../command-input";
 import { matchesToolInput, parseSdk } from "./sdk-input";
 
 type CallKey = ToolCall["key"];
@@ -101,7 +101,10 @@ const capabilities = {
 } satisfies Record<SdkMessage["op"], SdkCapability>;
 
 function actionReply(reply: ActionReply): SdkReply {
-  if (reply.status === "denied") return reply.code === "INVALID" ? invalid : denied;
+  if (reply.status === "denied") {
+    const { code } = reply;
+    return code === "INVALID" || code === "STALE" ? { ok: false, code } : denied;
+  }
   let budget = 32768;
   let truncated = reply.output?.truncated === true;
   function take(field: DeliveredOutput["stdout"]) {
@@ -314,25 +317,15 @@ export function createSdk(ports: SdkPorts) {
       }
       case "ssh": {
         const tool = ports.catalog.describe(scope, message.toolId);
-        if (
-          tool?.templates.length !== 1 ||
-          !tool.capabilities.includes("ssh") ||
-          tool.id === catId ||
-          tool.id === "grep" ||
-          tool.id === "head" ||
-          tool.id === "sort" ||
-          tool.id === "tail"
-        )
-          return denied;
-        if (!matchesToolInput(tool.input, message.args)) return invalid;
-        return invoke(tool.id, message.args, tool.revision);
+        if (!tool?.allowedArgs || !tool.capabilities.includes("ssh")) return denied;
+        return invoke(tool.id, message.args, message.revision);
       }
       case "proposeSsh": {
         const { target, command, purpose, details } = message;
         return invoke(sshExecId, { target, command, purpose, details });
       }
       case "readFile":
-        return invoke(catId, { target: message.target, path: message.path });
+        return invoke(catId, { target: message.target, args: [message.path] });
       case "compare":
         return invoke(compareId, {
           from_server_id: message.from.serverId,
@@ -348,7 +341,7 @@ export function createSdk(ports: SdkPorts) {
           }),
         );
       case "runPipeline":
-        return invoke(pipelineId, message.args, pipelineRevision);
+        return invoke("_pipeline", message.args, message.revision);
       case "editor":
       case "form": {
         const form = await forms.requestForm(
@@ -428,8 +421,6 @@ export function createSdk(ports: SdkPorts) {
     if (!state?.active || !state.requestsOpen) return denied;
     const message = parseSdk(raw);
     if (!message) return issue(state, invalid);
-    const pipeline = message.op === "runPipeline" ? parsePipeline(message.args) : undefined;
-    if (message.op === "runPipeline" && !pipeline) return issue(state, invalid);
     if (
       message.op === "invoke" &&
       (state.path.length >= ports.maxDepth ||
@@ -437,7 +428,21 @@ export function createSdk(ports: SdkPorts) {
     )
       return issue(state, { ok: false, code: "DEPTH" });
     const required = [capabilities[message.op]];
-    if (message.op === "runPipeline") required.push("files");
+    if (
+      message.op === "runPipeline" ||
+      (message.op === "ssh" &&
+        ["cat", "ls", "grep", "head", "tail", "sort"].includes(message.toolId))
+    )
+      required.push("files");
+    if (message.op === "ssh") {
+      const command = parseCommandInput({
+        toolId: message.toolId,
+        revision: message.revision,
+        args: message.args,
+      });
+      if (command && [...commandCalls(command.command)].length > 1)
+        required.push("pipeline", "files");
+    }
     const guard = guardFor(state, required);
     if (!guard.current()) return issue(state, denied);
     if (state.tree.used >= ports.maxCalls) return issue(state, { ok: false, code: "BUDGET" });

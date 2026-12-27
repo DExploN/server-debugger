@@ -1,7 +1,6 @@
 import type { ToolSpec } from "../contracts/plugin";
 import { pipelineTemplate } from "../domain/pipeline";
 import type { PipelineLimits, Stage } from "../domain/pipeline";
-import type { Scope } from "./session";
 
 export function limitPipelineOutput(limits: PipelineLimits, stage: PipelineLimits): PipelineLimits {
   return {
@@ -9,10 +8,6 @@ export function limitPipelineOutput(limits: PipelineLimits, stage: PipelineLimit
     streams: limits.streams.filter((stream) => stage.streams.includes(stream)),
   };
 }
-
-type Catalog = {
-  describe(scope: Scope, id: string): (ToolSpec & { readonly revision: string }) | undefined;
-};
 
 export function pipelineInput(tool: ToolSpec, id: Stage["toolId"]) {
   const name =
@@ -41,41 +36,4 @@ export function pipelineInput(tool: ToolSpec, id: Stage["toolId"]) {
   )
     return;
   return { target, argument };
-}
-
-export function pipelineLimits(
-  catalog: Catalog,
-  scope: Scope,
-  alias: string,
-  stages: readonly Stage[],
-): PipelineLimits {
-  let limits: PipelineLimits = { maxBytes: 4096, streams: ["stdout", "stderr"] };
-  for (const stage of stages) {
-    const tool = catalog.describe(scope, stage.toolId);
-    const input = tool && pipelineInput(tool, stage.toolId);
-    if (!tool || !input || tool.revision !== stage.revision)
-      throw new TypeError("Unavailable pipeline template");
-    const { argument, target } = input;
-    const value =
-      stage.toolId === "cat"
-        ? stage.path
-        : stage.toolId === "grep"
-          ? stage.pattern
-          : stage.toolId === "sort"
-            ? stage.reverse
-            : stage.lines;
-    const valid =
-      typeof value === "string"
-        ? argument.type === "string" &&
-          value.length >= argument.minLength &&
-          value.length <= argument.maxLength
-        : typeof value === "number"
-          ? argument.type === "number" && value >= argument.min && value <= argument.max
-          : argument.type === "boolean";
-    if (!valid || alias.length < target.minLength || alias.length > target.maxLength) {
-      throw new TypeError("Pipeline argument exceeds template limits");
-    }
-    limits = limitPipelineOutput(limits, { maxBytes: tool.result.maxBytes, streams: tool.streams });
-  }
-  return limits;
 }

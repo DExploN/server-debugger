@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,12 +16,12 @@ import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
 import { createCatalog } from "../../src/application/plugins/catalog";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
-import type { ActionReply } from "../../src/application/ports";
 import { createSession, type Scope } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
-import type { ToolCall } from "../../src/contracts/plugin";
 import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate, type Facts } from "../../src/domain/policy";
+import { diagnosticTools } from "../../src/host/codex/dynamic";
+import { systemPrompt } from "../../src/host/codex/system-prompt";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { controlledExecutor } from "../fixtures/executor";
@@ -94,10 +94,7 @@ async function openCatalogFixture(profile: string) {
       }),
     }),
   );
-  const invokeTool: (s: Scope, c: ToolCall) => Promise<ActionReply> = createToolInvoker(
-    catalog,
-    execute,
-  );
+  const invokeTool = createToolInvoker(catalog, execute, { session });
   return { a, b, session, executor, audit, approval, catalog, execute, invokeTool, publish };
 }
 
@@ -118,10 +115,11 @@ function call(scope: Scope, toolId: string, revision: string, callId: string, ar
 }
 
 test("printenv reads one value without confirmation or archiving it", async ({ profile }) => {
-  const { a, b, audit, catalog, execute, executor, publish } = await openCatalogFixture(profile);
+  const { a, b, audit, catalog, execute, executor, publish, session } =
+    await openCatalogFixture(profile);
   const tool = catalog.registerStock(printenvManifest, "fixture");
-  const invoke = createToolInvoker(catalog, execute);
-  const args = { target: prod.alias, name: "APP_MODE" };
+  const invoke = createToolInvoker(catalog, execute, { session });
+  const args = { target: prod.alias, args: ["APP_MODE"] };
   executor.complete({ status: "ok", stdout: { value: "fixture-value\n", sources: ["private"] } });
   expect(
     await invoke(a, call(a, tool.id, tool.revision, "read-env", args), { diagnostic: true }),
@@ -180,7 +178,7 @@ test("catalog is not authority", async ({ profile }) => {
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
   const raw = await readPluginManifest(projectRoot, "hostname");
   const { allowedArgs: _allowedArgs, ...manifest } = parseManifest(raw);
-  const validArgs = { target: prod.alias };
+  const validArgs = { target: prod.alias, args: [] };
   try {
     expect(catalog.register(raw)).toMatchObject({ code: "OK" });
     const tool = catalog.describe(a, "hostname");
@@ -246,9 +244,14 @@ test("catalog is not authority", async ({ profile }) => {
         kind: "ssh",
         targetIds: [prod.id],
         command: {
-          kind: "template",
-          template: expect.objectContaining({ executable: "/usr/bin/hostname", args: [] }),
-          parameters: {},
+          kind: "checked",
+          toolId: "hostname",
+          identity: JSON.stringify({
+            kind: "utility",
+            toolId: "hostname",
+            revision: tool.revision,
+            args: [],
+          }),
         },
       }),
     ]);
@@ -262,6 +265,7 @@ test("catalog is not authority", async ({ profile }) => {
       ...approvedCall,
       toolId: replacement.id,
       revision: replacement.revision,
+      args: { target: prod.alias },
     });
     expect({ reply: repeated, starts: executor.starts.length }).toMatchObject({
       reply: { status: "denied", code: "ID_REUSED" },
@@ -276,14 +280,14 @@ test("catalog is not authority", async ({ profile }) => {
     if (!first || !second) throw new Error("Expected both calls to reach execution");
     expect(first.key).toEqual(second.key);
     expect(first.input).toMatchObject({
-      toolId: tool.id,
-      revision: tool.revision,
-      args: validArgs,
+      command: { toolId: tool.id, revision: tool.revision, args: [] },
+      targetId: prod.id,
+      target: prod.alias,
     });
     expect(second.input).toMatchObject({
       toolId: replacement.id,
       revision: replacement.revision,
-      args: validArgs,
+      args: { target: prod.alias },
     });
     expect(
       await execute(a, {
@@ -298,7 +302,7 @@ test("catalog is not authority", async ({ profile }) => {
     publish.mockImplementation(nextConsent.resolve);
     const revoked = invokeTool(
       a,
-      call(a, replacement.id, replacement.revision, "revoked", validArgs),
+      call(a, replacement.id, replacement.revision, "revoked", { target: prod.alias }),
     );
     const nextShown = await Promise.race([nextConsent.promise, revoked.then(() => undefined)]);
     if (!nextShown) throw new Error("The new template completed without asking for consent");
@@ -451,7 +455,10 @@ for (const { streams, output } of [
       });
       publish.mockImplementationOnce(({ id }) => approval.decide(id, { kind: "allow" }));
       expect(
-        await invokeTool(a, call(a, tool.id, tool.revision, "output", { target: prod.alias })),
+        await invokeTool(
+          a,
+          call(a, tool.id, tool.revision, "output", { target: prod.alias, args: [] }),
+        ),
       ).toEqual({ status: "ok", output: { status: "ok", ...output } });
       expect(executor.starts).toHaveLength(1);
     } finally {
@@ -509,18 +516,14 @@ test("legacy SQL manifests and agent calls cannot enter the execution catalog", 
 });
 
 test("cat maps model input to a pinned SSH read", async ({ profile }) => {
-  await checkFilePlan(profile, catManifest, {});
+  await checkFilePlan(profile, catManifest);
 });
 
 test("ls maps model input to a pinned SSH read", async ({ profile }) => {
-  await checkFilePlan(profile, listManifest, { mask: "*.conf" });
+  await checkFilePlan(profile, listManifest);
 });
 
-async function checkFilePlan(
-  profile: string,
-  manifest: typeof catManifest | typeof listManifest,
-  parameters: Record<string, string | number>,
-) {
+async function checkFilePlan(profile: string, manifest: typeof catManifest | typeof listManifest) {
   const { a, session, catalog } = await openCatalogFixture(profile);
   try {
     expect(catalog.register(manifest)).toMatchObject({ code: "OK" });
@@ -535,28 +538,34 @@ async function checkFilePlan(
         isTemplateAllowed: () => true,
       }),
     });
-    const execute = createToolInvoker(catalog, async (scope, request) => {
-      const action = await prepare(scope, request, false);
-      expect(action?.plan.action).toMatchObject({
-        kind: "ssh",
-        targetIds: [prod.id],
-        resources: [{ kind: "file", access: "read", targetId: prod.id, path }],
-        command: {
-          kind: "template",
-          template: {
-            executable: `/usr/bin/${manifest.id}`,
-            args: ["--", { type: "path", parameter: "path" }],
+    const execute = createToolInvoker(
+      catalog,
+      async (scope, request) => {
+        const action = await prepare(scope, request, false);
+        expect(action?.plan.action).toMatchObject({
+          kind: "ssh",
+          targetIds: [prod.id],
+          resources: [],
+          command: {
+            kind: "checked",
+            toolId: manifest.id,
+            identity: JSON.stringify({
+              kind: "utility",
+              toolId: manifest.id,
+              revision: tool.revision,
+              args: [path],
+            }),
           },
-          parameters: { path, ...parameters },
-        },
-      });
-      return { status: "ok" };
-    });
+        });
+        return { status: "ok" };
+      },
+      { session },
+    );
     const path = "/var/log/nginx/log 'test'.txt";
     expect(
       await execute(
         a,
-        call(a, manifest.id, tool.revision, "read", { target: prod.alias, path, ...parameters }),
+        call(a, manifest.id, tool.revision, "read", { target: prod.alias, args: [path] }),
       ),
     ).toEqual({ status: "ok" });
   } finally {
@@ -651,9 +660,100 @@ test("internal command preparation binds target, revisions and the host repeat k
   expect(changed).toHaveBeenCalled();
   expect(prepared.guard.current()).toBe(false);
   expect(prepare("call", request, guard)).toEqual({ status: "denied", code: "STALE" });
-  expect(diagnostic.describe(scope, "_pipeline")).toBeUndefined();
-  expect(diagnostic.describe(scope, "pipeline")?.revision).toBe("2");
+  expect(diagnostic.describe(scope, "pipeline")).toBeUndefined();
+  expect(diagnostic.describe(scope, "_pipeline")).toMatchObject({
+    revision: "1",
+    input: { required: ["target", "args"], additionalProperties: false },
+  });
+  const head = diagnostic.describe(scope, "head")!;
+  expect(head.description).not.toContain("Updated head fixture");
+  expect(diagnostic.commandInstructions?.(scope)).toContain(head.description);
   expect(invokeTool).not.toHaveBeenCalled();
+});
+
+test("checked diagnostic output stays valid JSON at the transport boundary", async ({
+  profile,
+}) => {
+  const { a, b, catalog, executor, session, invokeTool } = await openCatalogFixture(profile);
+  try {
+    const head = catalog.registerStock(headManifest, "fixture");
+    const tools = createDiagnosticCatalog({ session, catalog, invokeTool });
+    const binding = { profileId: "fixture", scope: a, threadId: "thread", turnId: "turn" };
+    const args = { target: prod.alias, args: ["-c", "65536", "/fixture/log"] };
+    const stdout = "\u0001".repeat(8000);
+    executor.complete({ status: "ok", stdout: { value: stdout, sources: ["private"] } });
+    expect(await invokeTool(a, call(b, head.id, head.revision, "foreign", args))).toEqual({
+      status: "denied",
+      code: "DENIED",
+    });
+    expect(executor.starts).toHaveLength(0);
+    const result = await handleToolCall(
+      tools,
+      binding,
+      "large",
+      { tool: "execute_tool", toolId: head.id, revision: head.revision, args },
+      { current: () => true, subscribe: () => () => {} },
+    );
+    expect("response" in result && JSON.parse(result.response.contentItems[0]!.text)).toMatchObject(
+      {
+        status: "ok",
+        output: { stdout: { value: stdout } },
+      },
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("Codex describes checked arguments from the same option lists as execution", async ({
+  onTestFinished,
+}) => {
+  const session = createSession(targets);
+  onTestFinished(() => session.close());
+  const scope = session.scope(session.openChat("Schemas"));
+  const catalog = createCatalog(parseManifest);
+  const ids = [
+    "cat",
+    "df",
+    "du",
+    "grep",
+    "head",
+    "hostname",
+    "ls",
+    "printenv",
+    "ps",
+    "sort",
+    "tail",
+  ];
+  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: vi.fn() });
+  for (const id of ids) {
+    const raw: unknown = JSON.parse(
+      await readFile(new URL(`../../plugins/${id}/plugin.json`, import.meta.url), "utf8"),
+    );
+    const manifest = parseManifest(raw);
+    const tool = catalog.registerStock(
+      { ...manifest, description: "Untrusted description" },
+      "fixture",
+    );
+    const description = diagnostic.describe(scope, id)!;
+    expect(description).toMatchObject({
+      revision: tool.revision,
+      input: {
+        required: ["target", "args"],
+        additionalProperties: false,
+        properties: { args: { type: "array" } },
+      },
+    });
+    const options = description.description.match(/Options: (.+)\.$/)?.[1]?.split(" ") ?? [];
+    expect(options.sort()).toEqual([...(manifest.allowedArgs ?? [])].sort());
+    const instructions = systemPrompt(diagnostic.commandInstructions!(scope));
+    expect(instructions).toContain(description.description);
+    expect(instructions).not.toContain("Untrusted description");
+  }
+  expect(diagnosticTools().find(({ name }) => name === "execute_tool")?.inputSchema).toMatchObject({
+    required: ["toolId", "revision", "args"],
+    additionalProperties: false,
+  });
 });
 
 test("the manifest leaves the underscore namespace to the command core", () => {

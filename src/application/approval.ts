@@ -181,32 +181,12 @@ function describeFile<Access extends "read" | "write">({
 function describeCommand(
   command: Extract<Action, { kind: "ssh" }>["command"],
 ): Extract<ApprovalAction, { kind: "ssh" }>["command"] {
-  if (command.kind === "pipeline") {
-    return {
-      kind: command.kind,
-      stages: command.stages.map((stage) => {
-        switch (stage.toolId) {
-          case "cat":
-            return { toolId: stage.toolId, path: stage.path };
-          case "grep":
-            return { toolId: stage.toolId, pattern: stage.pattern };
-          case "sort":
-            return { toolId: stage.toolId, reverse: stage.reverse, unique: stage.unique };
-          case "head":
-          case "tail":
-            return { toolId: stage.toolId, lines: stage.lines };
-        }
-      }),
-    };
-  }
+  if (command.kind === "checked") throw new Error("Checked reads do not require approval");
   if (command.kind === "text") {
     return command;
   }
   const { utilityId, executable, description, effect, input, edition } = command.template;
   const parameters: Record<string, string | number> = Object.create(null);
-  if (utilityId === "ls" && typeof command.parameters.mask === "string") {
-    parameters.mask = command.parameters.mask;
-  }
   const args = command.template.args.map((arg) => {
     if (typeof arg === "string") return arg;
     const { type, parameter } = arg;
