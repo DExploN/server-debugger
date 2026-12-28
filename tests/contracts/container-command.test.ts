@@ -33,7 +33,7 @@ test("command builder rejects service-wide, file, socket and arbitrary invocatio
   }
   expect(() => containerCommand({ ...ref, id: "nginx" }, restart)).toThrow();
   expect(containerCommand({ ...ref, project: "other" }, restart)).toBe(
-    `/usr/bin/docker --host=unix:///var/run/docker.sock container restart -- ${ref.id}`,
+    `/usr/bin/docker container restart -- ${ref.id}`,
   );
 });
 

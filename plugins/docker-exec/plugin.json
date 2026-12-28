@@ -19,7 +19,7 @@
       "id": "docker-exec",
       "target": "target",
       "executable": "docker",
-      "args": ["--host=unix:///var/run/docker.sock", "exec"]
+      "args": ["exec"]
     }
   ],
   "result": {

@@ -24,7 +24,6 @@
       "target": "target",
       "executable": "docker",
       "args": [
-        "--host=unix:///var/run/docker.sock",
         "ps"
       ]
     }

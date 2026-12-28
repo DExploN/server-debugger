@@ -12,7 +12,7 @@ my $app = "/srv/Symfony's app";
 my $log = "$app/var/log/prod.log";
 
 sub accepts {
-    return join("\0", @ARGV) eq join("\0", '--host=unix:///var/run/docker.sock', @_);
+    return join("\0", @ARGV) eq join("\0", @_);
 }
 
 if (accepts('ps', '-a')) {

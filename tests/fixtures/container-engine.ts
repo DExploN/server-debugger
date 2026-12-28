@@ -19,7 +19,7 @@ export function createContainerEngine() {
   const fingerprints = new Map<string, string>();
   const restarts: string[] = [];
   const bad = new Set<string>();
-  const executable = "/usr/bin/docker --host=unix:///var/run/docker.sock container";
+  const executable = "/usr/bin/docker container";
   const engine = remoteEngine(
     (_scope, id) => {
       const target: PinnedTarget = {

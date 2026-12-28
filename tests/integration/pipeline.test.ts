@@ -234,7 +234,6 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
 
     let after = 0;
     let calls = 0;
-    const docker = "docker --host=unix:///var/run/docker.sock";
     const app = "/srv/Symfony's app";
     const log = `${app}/var/log/prod.log`;
     const quotedApp = "'/srv/Symfony'\\''s app";
@@ -289,7 +288,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       assert.equal(journal(chat, stageId)?.entries.length ?? 0, 0);
       return stdout;
     };
-    const ps = `exec ${docker} ps '-a'`;
+    const ps = `exec docker ps '-a'`;
     const firstList = await checked(list, ps);
     assert.match(firstList, new RegExp(`^${php.slice(0, 12)}\\tsymfony-php\\tUp\\tphp$`, "m"));
     assert.match(
@@ -299,7 +298,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     async function inspect(name: string, id: string, status: string, exitCode: number) {
       const stdout = await checked(
         request(call("docker-inspect", [name])),
-        `exec ${docker} container inspect -- '${name}'`,
+        `exec docker container inspect -- '${name}'`,
       );
       const [container] = JSON.parse(stdout) as { Id: string }[];
       assert.deepEqual(container, {
@@ -313,7 +312,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     const workerId = await inspect("worker", worker, "exited", 1);
     const inside = (toolId: string, args: string[]) =>
       call("docker-exec", [phpId, call(toolId, args)]);
-    const exec = `${docker} exec -- '${phpId}'`;
+    const exec = `docker exec -- '${phpId}'`;
     const listing = await checked(
       request(inside("ls", ["-1", `${app}/var/log`])),
       `exec ${exec} ls '-1' -- ${quotedApp}/var/log'`,
@@ -340,7 +339,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       },
     );
     const logs = (id: string) => request(call("docker-logs", ["--since=24h", "--tail=500", id]));
-    const logCommand = (id: string) => `exec ${docker} logs '--since=24h' '--tail=500' -- '${id}'`;
+    const logCommand = (id: string) => `exec docker logs '--since=24h' '--tail=500' -- '${id}'`;
     await checked(logs(workerId), logCommand(workerId), {
       stdout: "",
       stderr: "Symfony worker: synthetic queue failure\n" + "x".repeat(128 * 1024) + "\n",

@@ -255,7 +255,7 @@ test("catalog is not authority", async ({ profile }) => {
           toolId: "hostname",
           identity: JSON.stringify([
             { kind: "utility", toolId: "hostname", revision: tool.revision, args: [] },
-            [JSON.stringify(["6", "hostname", "hostname", ["-I", "-f", "-s"]])],
+            [JSON.stringify(["7", "hostname", "hostname", ["-I", "-f", "-s"]])],
           ]),
         },
       }),
@@ -556,7 +556,7 @@ async function checkFilePlan(profile: string, manifest: typeof catManifest | typ
             toolId: manifest.id,
             identity: JSON.stringify([
               { kind: "utility", toolId: manifest.id, revision: tool.revision, args: [path] },
-              [JSON.stringify(["6", manifest.id, manifest.id, manifest.allowedArgs.toSorted()])],
+              [JSON.stringify(["7", manifest.id, manifest.id, manifest.allowedArgs.toSorted()])],
             ]),
           },
         });
@@ -862,7 +862,7 @@ test("the manifest leaves the underscore namespace to the command core", () => {
   expect(catalog.register({ ...listManifest, id: "_pipeline" })).toMatchObject({ code: "INVALID" });
 });
 
-test("Docker read tools pin the local engine, argument boundaries and current chat", async ({
+test("Docker read tools use the SSH account context and preserve argument and chat boundaries", async ({
   onTestFinished,
 }) => {
   const session = createSession(targets);
@@ -893,7 +893,7 @@ test("Docker read tools pin the local engine, argument boundaries and current ch
     target = prod.alias,
   ) => prepare(id, { toolId: tool.id, revision: tool.revision, args: { target, args } }, guard);
 
-  const docker = "exec docker --host=unix:///var/run/docker.sock";
+  const docker = "exec docker";
   const containerId = "a".repeat(64);
   const read = {
     toolId: cat.id,
@@ -928,7 +928,7 @@ test("Docker read tools pin the local engine, argument boundaries and current ch
   ]);
   if (external.status !== "prepared") throw new Error("Expected prepared Docker pipeline");
   expect(checkedCommand(external)).toBe(
-    `docker --host=unix:///var/run/docker.sock ${dockerReadWords} 2>/dev/null | grep -- '500' 2>/dev/null | head '-n' '20' 2>/dev/null`,
+    `docker ${dockerReadWords} 2>/dev/null | grep -- '500' 2>/dev/null | head '-n' '20' 2>/dev/null`,
   );
   expect(external.composition.limits(external.input.command).maxBytes).toBe(4096);
 
@@ -963,7 +963,7 @@ test("Docker read tools pin the local engine, argument boundaries and current ch
   const [template] = dockerLogsManifest.templates;
   for (const change of [
     { templates: [{ ...template, executable: "podman" }] },
-    { templates: [{ ...template, args: [template!.args[0], "ps"] }] },
+    { templates: [{ ...template, args: ["ps"] }] },
     { templates: [{ ...template, args: ["--host=unix:///tmp/docker.sock", "logs"] }] },
     { allowedArgs: [...dockerLogsManifest.allowedArgs, "--follow"] },
   ]) {
@@ -979,6 +979,8 @@ test("Docker read tools pin the local engine, argument boundaries and current ch
     [inspect, [{ _concat: ["work", "er"] }]],
     [logs, ["--follow", "worker"]],
     [logs, ["--host=unix:///tmp/docker.sock", "worker"]],
+    [logs, ["--context=alternate", "worker"]],
+    [exec, ["--context=alternate", read]],
     [logs, ["worker", "--tail=1"]],
     [logs, ["--tail=-1", "worker"]],
     [logs, ["--since=now", "worker"]],

@@ -11,7 +11,7 @@ import { openSsh, prepareSshDiagnostics } from "./client";
 import type { SshResult, SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
 
-const docker = `${dockerExecutable} --host=unix:///var/run/docker.sock container`;
+const docker = `${dockerExecutable} container`;
 const fields = [
   "{{json .Id}}",
   "{{json .Name}}",

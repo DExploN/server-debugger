@@ -40,7 +40,7 @@ test("three different decisions", () => {
     id: "restart",
     targetIds: ["stage"],
     containerId: container.containerId,
-    text: `/usr/bin/docker --host=unix:///var/run/docker.sock container restart -- ${container.containerId}`,
+    text: `/usr/bin/docker container restart -- ${container.containerId}`,
     stdin: null,
     purpose: "Перезапустить указанный экземпляр",
     effect: "write",

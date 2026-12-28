@@ -7,7 +7,7 @@ export type ContainerOp = { readonly kind: "restart" };
 
 export function containerCommandText(id: string, op: ContainerOp): string {
   if (!isContainerId(id) || !isContainerOp(op)) throw new Error("Invalid container command");
-  return `${dockerExecutable} --host=unix:///var/run/docker.sock container restart -- ${id}`;
+  return `${dockerExecutable} container restart -- ${id}`;
 }
 
 export interface ContainerInstance {

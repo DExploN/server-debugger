@@ -15,7 +15,6 @@ const dfFields = new Set(
   "source fstype size used avail pcent itotal iused iavail ipcent target".split(" "),
 );
 
-const dockerHost = "--host=unix:///var/run/docker.sock";
 const dockerSubcommands = {
   "docker-ps": ["ps"],
   "docker-inspect": ["container", "inspect"],
@@ -129,7 +128,7 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-export const readCommandRevision = "6";
+export const readCommandRevision = "7";
 export const rawPathPattern = "^[A-Za-z0-9_./+-]+(?![\\s\\S])";
 const rawPathPart = new RegExp(rawPathPattern);
 
@@ -141,7 +140,7 @@ export function readCommandRules(
 ) {
   if (!isReadCommandId(toolId) || !allowedArgs || executable === undefined) return;
   const id = toolId;
-  const prefix = isDockerReadId(id) ? [dockerHost, ...dockerSubcommands[id]] : undefined;
+  const prefix = isDockerReadId(id) ? dockerSubcommands[id] : undefined;
   if (
     prefix
       ? executable !== "docker" ||

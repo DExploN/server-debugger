@@ -91,7 +91,7 @@ test("container restart needs chat-local access and exact-ID approval", async ({
   await start(a, "restart-a");
   await expect(access).toContainText("1".repeat(64));
   await button("Разрешить доступ").click();
-  const exact = "/usr/bin/docker --host=unix:///var/run/docker.sock container restart -- ";
+  const exact = "/usr/bin/docker container restart -- ";
   await expect(command.getByLabel("Проверенная команда")).toHaveText(exact + "1".repeat(64));
   await button("Отмена").click();
   await settled("restart-a").toBe("denied");
