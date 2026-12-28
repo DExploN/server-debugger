@@ -8,7 +8,7 @@
 
 ## Рабочее окно и диагностика
 
-[Модель и effort в чате](application/chats.md#chat-effort) · [Начальная модель и параметры хода](application/codex.md#turn-effort) · [Сценарии макета](application/chats.md#в-макете)
+[Поле сообщения и Markdown в ответах агента](application/chats.md#chat-formatting) · [Модель и effort в чате](application/chats.md#chat-effort) · [Начальная модель и параметры хода](application/codex.md#turn-effort) · [Сценарии макета](application/chats.md#в-макете)
 
 [Терминал сервера в чате](application/terminal.md) показывает поток SSH из журнала в памяти. Оператор может вручную [выгрузить снимок в TXT](application/terminal.md#export). [Постоянный аудит](application/console.md) хранит служебные сведения.
 

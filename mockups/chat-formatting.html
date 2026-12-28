@@ -1,0 +1,668 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server Debugger · Макет чата</title>
+<style>
+
+:root {
+  --ink: #242528;
+  --muted: #75787f;
+  --secondary: #676c75;
+  --line: #e6e6e4;
+  --soft: #f7f7f6;
+  --blue: #285ce6;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background: #fff;
+  font:
+    14px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Arial,
+    sans-serif;
+  letter-spacing: -0.08px;
+  overflow: hidden;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: #efefed;
+}
+
+button:disabled {
+  cursor: default;
+  color: var(--muted);
+}
+
+.primary-action:not(:disabled) {
+  color: white;
+  background: var(--blue);
+  font-weight: 550;
+  box-shadow:
+    0 1px 2px #001c621c,
+    inset 0 0 0 1px #1448cd;
+}
+
+.primary-action:hover:not(:disabled) {
+  background: #194cdb;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+code,
+pre {
+  font: 13px/1.55 var(--mono);
+}
+
+svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.clip {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workbench {
+  display: flex;
+  height: 100dvh;
+}
+
+#sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: clamp(232px, 19.5vw, 274px);
+  padding: 0 13px 16px;
+  border-right: 1px solid var(--line);
+  background: #f7f7f5;
+}
+
+.brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  height: 65px;
+  margin-inline: 10px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+}
+
+.workbench-logo {
+  color: var(--blue);
+  width: 27px;
+  height: 27px;
+}
+
+.icon-button {
+  padding: 7px;
+  color: #636870;
+  flex: none;
+}
+
+.drawer-close {
+  margin-left: auto;
+}
+
+.new-chat {
+  justify-content: flex-start;
+  padding: 10px 12px;
+  margin: 11px 0 5px;
+  border: 1px solid #dedfdf;
+  background: #fff;
+  box-shadow: 0 1px 2px #00000006;
+}
+
+.create-chat-feedback {
+  margin: 4px 12px 8px;
+  font-size: 13px;
+}
+
+.sidebar-item {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 9px 11px;
+  gap: 10px;
+  color: #41444a;
+  font-weight: 400;
+  font-size: 13.5px;
+}
+
+.sidebar-item.active {
+  color: #194abb;
+  background: #e6edff;
+  font-weight: 550;
+}
+
+.sidebar-item.active:hover {
+  background: #dce6ff;
+}
+
+.sidebar-item kbd {
+  margin-left: auto;
+  color: var(--secondary);
+  font: inherit;
+  font-size: 12px;
+}
+
+.chat-section {
+  margin: 26px 7px 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--secondary);
+}
+
+#chats {
+  flex: 1;
+  overflow: auto;
+  padding-inline: 4px;
+  margin-inline: -4px;
+}
+
+#diagnostics {
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.thread-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  min-height: 64px;
+  padding: 0 26px 0 20px;
+  border-bottom: 1px solid #efefee;
+}
+
+#title {
+  margin-left: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+}
+
+#thread {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.thread-width {
+  width: min(760px, calc(100cqw - 76px));
+  margin-inline-start: max(38px, calc((100cqw - 760px) / 2));
+}
+
+#messages :is(button, summary) {
+  scroll-margin-block: 4px;
+}
+
+#messages {
+  padding: clamp(24px, 5vh, 68px) 0 21px;
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.thread-footer {
+  padding: 7px 0 clamp(18px, 4vh, 48px);
+}
+
+.composer {
+  padding: 13px 12px 11px;
+  border: 1px solid #d8dade;
+  border-radius: 19px;
+  box-shadow:
+    0 3px 12px #17274809,
+    0 1px 2px #17274806;
+}
+
+.composer:focus-within {
+  border-color: #93aff9;
+  box-shadow: 0 0 0 3px #285ce610;
+}
+
+#draft {
+  display: block;
+  resize: none;
+  width: 100%;
+  min-height: 42px;
+  max-height: 110px;
+  padding: 1px 6px 8px;
+  border: 0;
+  background: #fff;
+  font-size: 15px;
+}
+
+.compose-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px;
+}
+
+.compose-actions .results {
+  padding: 7px 9px;
+  background: #f1f5ff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.compose-actions .results:not(:disabled) {
+  color: var(--blue);
+}
+
+.model-picker {
+  position: relative;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.model-trigger {
+  max-width: 100%;
+  font-size: 13px;
+  background: var(--soft);
+  border-radius: 20px;
+}
+
+.model-trigger span {
+  color: var(--secondary);
+}
+
+.model-picker + .send {
+  margin-left: 4px;
+}
+
+.model-menu {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: min(240px, 70vw);
+  max-height: min(260px, 55vh);
+  overflow: auto;
+  padding: 12px 16px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 8px 24px #171d2a22;
+}
+
+.model-menu p {
+  margin: 4px 8px;
+  font-size: 13px;
+}
+
+.effort-controls {
+  display: grid;
+  gap: 6px;
+  text-align: center;
+}
+
+.effort-controls output {
+  color: var(--blue);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.effort-controls select {
+  max-width: 100%;
+  margin: auto;
+  padding: 3px 8px;
+  font: inherit;
+  color: var(--secondary);
+  border: none;
+  border-radius: 8px;
+  background: var(--soft);
+}
+
+.effort-controls input {
+  width: 100%;
+  margin: 6px 0 0;
+  accent-color: var(--blue);
+}
+
+.effort-controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--secondary);
+  font-size: 11px;
+}
+
+.send {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  padding: 0;
+  margin-left: auto;
+}
+
+.send:disabled {
+  background: #e7e9ed;
+  color: #73777e;
+}
+@media (max-height: 760px) {
+  .dialog-title {
+    padding-block: 11px 8px;
+  }
+
+  #messages {
+    padding-block: 23px 12px;
+  }
+
+  .composer {
+    padding-block: 10px;
+  }
+
+  #draft {
+    min-height: 36px;
+  }
+
+  .thread-footer {
+    padding-bottom: 16px;
+  }
+
+  .thread-header,
+  .brand {
+    min-height: 55px;
+    height: 55px;
+  }
+
+  .chat-section {
+    margin-top: 18px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .thread-width {
+    width: calc(100cqw - 48px);
+    margin-inline-start: 24px;
+  }
+}
+
+@media (max-width: 800px) {
+  #sidebar {
+    position: absolute;
+    z-index: 2;
+    height: 100%;
+    max-width: 100%;
+    box-shadow: 0 4px 34px #16182922;
+  }
+
+  .sidebar-backdrop,
+  .sidebar-backdrop:hover:not(:disabled) {
+    position: absolute;
+    inset: 0;
+    background: #171d2a44;
+    border-radius: 0;
+    z-index: 1;
+  }
+
+  .thread-width {
+    width: calc(100cqw - 28px);
+    margin-inline-start: 14px;
+  }
+
+  .thread-header {
+    padding-inline: 9px;
+  }
+}
+
+.servers {
+  flex: none;
+  margin-left: auto;
+  padding: 3px 8px;
+  font-size: 13px;
+}
+
+.server-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.chat-waiting {
+  margin-left: auto;
+  color: #194abb;
+  font-size: 10px;
+}
+
+.chat-message {
+  white-space: pre-wrap;
+  margin: 0 0 16px;
+}
+
+.chat-message.user {
+  width: fit-content;
+  max-width: 83%;
+  margin-left: auto;
+  padding: 8px 13px;
+  border-radius: 16px;
+  background: #eef3ff;
+}
+
+.brand b{background:#285ce6;color:white;padding:1px 5px;border-radius:6px;font: bold 15px/22px var(--mono)}
+#sidebar{width:232px}
+aside small{margin:auto 8px 4px;color:#626779}
+.thread-header{padding-inline:16px;gap:8px;font-size:13px}
+.thread-header strong{margin-right:auto;font-size:15px}
+.switch{display:flex;padding:3px;background:#f2f3f6;border-radius:10px}
+.switch button{padding:4px 12px;border-radius:7px}
+button[aria-pressed=true]{background:white;color:#214db8;box-shadow:0 1px 4px #11224421}
+#messages{padding-top:20px}
+.thread-width{width:min(760px,100cqw - 36px);margin-inline:auto}
+.thread-footer{padding-bottom:18px}
+.compose-actions{margin-top:10px}
+.before .compose-actions{margin-top:0}
+#draft:focus-visible{outline-color:#285ce6}
+section{padding-bottom:10px;scroll-margin-top:18px}
+.answer p{margin:0 0 12px}
+.answer :not(pre)>code{background:#f0f2f6;color:#283955;border:1px solid #e5e8ef;border-radius:5px;padding:2px 5px;font-size:13px;box-decoration-break:clone}
+figure,.grid{margin:0 0 14px;border:1px solid #dfe3ea;border-radius:12px;overflow:hidden}
+figure{background:#f7f8fb}
+figcaption{display:flex;align-items:center;justify-content:space-between;padding:5px 8px 5px 15px;color:#525f75;border-bottom:1px solid #e5e8ef;font:12px var(--mono)}
+figcaption button{font:12px Arial;padding:6px 8px}
+figcaption svg{width:14px;height:14px}
+pre{margin:0;padding:14px 16px;overflow:auto;color:#202c41;line-height:1.65}
+.comment{color:#62748b}.cmd{color:#6f38b1}.arg{color:#09664f}
+.grid{overflow:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.45;text-align:left;font-variant-numeric:tabular-nums}
+th,td{padding:10px 13px;border-bottom:1px solid #e7e9ef;white-space:nowrap}
+th{background:#f4f6fa;font-weight:600;color:#3c475a}
+td:nth-child(2),td:nth-child(3),th:nth-child(2),th:nth-child(3){text-align:right}
+td:last-child{white-space:normal;min-width:190px;overflow-wrap:normal}
+tr:last-child td{border:0}tbody tr:hover{background:#f8faff}
+#log{width:32vw;flex:none;background:#181b21;color:#e2e7ef;overflow:auto}
+#log header{height:64px;background:#20242d;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid #363c48}
+#log header span{border-bottom:2px solid #88aaff;line-height:62px}
+#log pre{color:inherit;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+#log b{color:#7fe1c7;font-weight:400}
+#split{cursor:col-resize;width:6px;flex:none;touch-action:none;padding:0;border-radius:0}
+#split:hover,#split:focus-visible{background:#7194f2}
+#mobile{display:none}
+@media(max-width:1040px){#sidebar{display:none}#mobile{display:block;max-width:120px} .thread-header strong{display:none}.switch{margin-right:auto}}
+@media(max-width:700px){#log,#split,#toggle{display:none}.thread-header{padding:6px;flex-wrap:wrap}#mobile{max-width:96px}.thread-width{width:calc(100cqw - 28px)}}
+</style>
+<div class="workbench">
+<aside id="sidebar"><div class="brand"><b>&gt;_</b> Server Debugger</div>
+<div class="chat-section">Примеры ответов</div>
+<nav id="examples"></nav>
+<small>Интерактивный макет<br>Все данные локальные. Команды не выполняются.</small></aside>
+<main id="diagnostics">
+<header class="thread-header"><strong class="clip">Диагностика sd-local</strong>
+<select id="mobile" aria-label="Пример"></select>
+<div class="switch"><button id="old" aria-pressed="false">До</button><button id="fresh" aria-pressed="true">После</button></div>
+<button id="play">▷ Поток</button><button id="toggle" aria-expanded="true">Терминал</button></header>
+<div id="thread"><div class="thread-width" id="messages"></div></div>
+<footer class="thread-footer thread-width"><form class="composer">
+<textarea id="draft" rows="1" aria-label="Сообщение" placeholder="Напишите сообщение…" autofocus></textarea>
+<div class="compose-actions"><div class="model-picker"><button type="button" class="model-trigger" aria-expanded="false">GPT-6.2 Sol <span>medium</span></button>
+<div class="model-menu effort-controls" hidden>
+<select aria-label="Модель" id="model"><option>GPT-6.2 Sol</option><option>GPT-6.3 Astra</option></select>
+<label>Уровень усилия <select id="effort"><option>low</option><option selected>medium</option><option>high</option></select></label>
+<button type="button" id="done">Готово</button></div></div>
+<button class="send primary-action" aria-label="Отправить" disabled><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 18V2M3 9l7-7 7 7"/></svg></button></div></form></footer>
+</main>
+<button id="split" aria-label="Изменить ширину терминала стрелками" title="Потяните для изменения ширины"></button>
+<div id="log"><header><span>sd-local</span><small>Демонстрация</small></header>
+<pre><b>sd-local:~$</b> exec printenv -- 'HOME'
+/home/tester
+
+<b>sd-local:~$</b> exec ls '-l' -- '/home/tester'
+-rwxr-xr-x 1 tester tester 25 Dec 26 17:11 hello.sh
+
+<b>sd-local:~$</b> exec cat -- '/home/tester/hello.sh' 2&gt;/dev/null | head '-n' '10' 2&gt;/dev/null
+#!/bin/sh
+date +%H:%M:%S
+
+<b>sd-local:~$</b> exec ps '-e' '-o' 'pid,ppid,user,stat,pcpu,pmem,etime,comm' '--sort=pid'
+<span id="output"></span></pre></div>
+</div>
+<script>
+const $=s=>document.querySelector(s), field=$('#draft'), feed=$('#messages'), pane=$('#log')
+const ps=` PID  PPID  USER    STAT  %CPU  %MEM   ELAPSED  COMMAND
+   1     0  tester  Ss     0.0   0.0  04:42:03  docker-init
+   7     1  tester  S      0.0   0.0  04:42:03  sleep
+  14     1  tester  Ss     0.0   0.0  04:42:02  sshd
+  60    14  tester  Ss     0.0   0.0     00:00  sshd
+  62    60  tester  S      0.0   0.0     00:00  sshd
+  63    62  tester  Rs     0.0   0.0     00:00  ps`
+$('#output').textContent=ps
+const headers=['Процесс','PID','Время работы','Состояние','Роль']
+const rows=[
+['docker-init','1','4:42:03','Ожидает','Главный процесс контейнера'],
+['sleep','7','4:42:03','Ожидает','Пауза по таймеру'],
+['sshd','14','4:42:02','Ожидает','Основной процесс SSH-сервера'],
+['sshd','60, 62','0:00','Ожидают','Дочерние процессы SSH-сеанса'],
+['ps','63','0:00','Выполняется','Собирает этот снимок процессов']]
+const samples=[
+['Файл и команда','Найди первый попавшийся файл','Первый файл в списке — `/home/tester/hello.sh`. Команда `cat /home/tester/hello.sh | head -n 10` вывела обе строки файла:','sh','#!/bin/sh\ndate +%H:%M:%S'],
+['Вывод ps','Пришли таблицу текущих процессов','Снимок процессов на `sd-local`, отсортированный по PID:','text',ps],
+['Сравнение процессов','Составь таблицу сравнения','Сравнение процессов `sd-local` по последнему снимку:','table',[headers,['---','---:','---:','---','---'],...rows.map(([name,...rest])=>['`'+name+'`',...rest])].map(r=>'| '+r.join(' | ')+' |').join('\n')]]
+let index=0,before=false,timer,active
+function paint(el,i,n=Infinity){
+ const [,,intro,type,content]=samples[i], table=type==='table'
+ const body=content.split('\n').slice(0,n).join('\n')
+ if(before){el.className='chat-message';el.textContent=intro+'\n\n'+(table?body:'```'+type+'\n'+body+(n>=content.split('\n').length?'\n```':''));return}
+ el.className='answer'
+ el.innerHTML='<p>'+intro.replace(/`([^`]+)`/g,'<code>$1</code>')+'</p>'
+ if(table){
+ el.innerHTML+='<div tabindex="0" class="grid"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.slice(0,Math.max(0,n-2)).map(([name,...rest])=>'<tr><td><code>'+name+'</code></td>'+rest.map(t=>'<td>'+t+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+ }else{
+ el.innerHTML+='<figure><figcaption>'+type+'<button><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="9" height="10" rx="2"/><path d="M3 11H2V2h9v1"/></svg>Копировать</button></figcaption><pre tabindex="0"><code></code></pre></figure>'
+ const code=el.querySelector('pre code')
+ if(type==='text')code.textContent=body
+ else code.innerHTML='<span class="comment">#!/bin/sh</span>'+(n>1?'\n<span class="cmd">date</span> <span class="arg">+%H:%M:%S</span>':'')
+ const btn=el.querySelector('button'),label=btn.innerHTML
+ btn.onclick=async()=>{try{await navigator.clipboard.writeText(body);btn.textContent='Скопировано'}catch{window.getSelection().selectAllChildren(code);btn.textContent='Нажмите Ctrl+C'}setTimeout(()=>btn.innerHTML=label,1600)}
+ }
+}
+function stop(){clearInterval(timer);timer=null;$('#play').textContent='▷ Поток'}
+function turn(i,q){
+ const section=document.createElement('section')
+ section.innerHTML='<div class="chat-message user"></div><div></div>'
+ section.firstChild.textContent=q
+ section.dataset.i=i;feed.append(section);return section.lastChild
+}
+function jump(i){
+ stop();index=i;active=feed.children[i];$('#mobile').value=i
+ Array.from($('#examples').children).forEach((b,k)=>b.classList.toggle('active',i===k))
+ active.scrollIntoView({block:'start'})
+}
+samples.forEach(([name,q],i)=>{
+ paint(turn(i,q),i)
+ const b=document.createElement('button');b.className='sidebar-item';b.textContent=name;b.onclick=()=>{refresh();jump(i)};$('#examples').append(b)
+ $('#mobile').add(new Option(name,i))
+})
+function refresh(){stop();for(const s of feed.children)paint(s.lastChild,+s.dataset.i)}
+$('#mobile').onchange=e=>{refresh();jump(+e.target.value)}
+function mode(old){
+ before=old;document.body.classList.toggle('before',old)
+ $('#old').setAttribute('aria-pressed',old);$('#fresh').setAttribute('aria-pressed',!old)
+ refresh();active.scrollIntoView({block:'start'});field.focus()
+}
+$('#old').onclick=()=>mode(true);$('#fresh').onclick=()=>mode(false)
+function stream(){
+ if(timer){stop();return}
+ let n=0;$('#play').textContent='Ⅱ Стоп'
+ const tick=()=>{paint(active.lastChild,index,++n);active.scrollIntoView({block:'nearest'});if(n>=samples[index][4].split('\n').length)stop()}
+ timer=setInterval(tick,480);tick()
+}
+$('#play').onclick=stream
+function grow(){field.style.height='auto';field.style.height=field.scrollHeight+'px';$('.send').disabled=!field.value.trim()}
+field.oninput=grow
+field.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!e.repeat&&field.value.trim())$('form').requestSubmit()}}
+$('form').onsubmit=e=>{e.preventDefault();if(!field.value.trim())return;refresh()
+ const q=field.value;const i=/сравн/i.test(q)?2:/процесс|\bps\b/i.test(q)?1:/файл|hello/i.test(q)?0:index
+ jump(i);active=turn(i,q).parentNode;field.value='';grow();field.focus();stream()}
+const menu=$('.model-menu'),trigger=$('.model-trigger')
+function picker(show){menu.hidden=!show;trigger.setAttribute('aria-expanded',show)}
+trigger.onclick=()=>picker(menu.hidden)
+$('#done').onclick=()=>{picker(false);field.focus()}
+document.addEventListener('click',e=>{if(!e.target.closest('.model-picker'))picker(false)})
+document.onkeydown=e=>{if(e.key==='Escape'&&!menu.hidden){picker(false);trigger.focus()}}
+$('#model').onchange=()=>{const level=$('#effort');level.length=3;if($('#model').selectedIndex)level.add(new Option('xhigh','xhigh'));level.onchange()}
+$('#effort').onchange=()=>{trigger.firstChild.textContent=$('#model').value+' ';trigger.lastChild.textContent=$('#effort').value}
+const split=$('#split')
+$('#toggle').onclick=()=>{pane.hidden=split.hidden=!pane.hidden;$('#toggle').setAttribute('aria-expanded',!pane.hidden);grow()}
+function resize(w){pane.style.width=Math.min(Math.max(w,210),innerWidth-$('#sidebar').offsetWidth-366)+'px';grow()}
+split.onpointerdown=e=>split.setPointerCapture(e.pointerId)
+split.onpointermove=e=>{if(split.hasPointerCapture(e.pointerId))resize(innerWidth-e.clientX)}
+split.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key))resize(pane.offsetWidth+(e.key==='ArrowLeft'?24:-24))}
+window.onresize=()=>resize(pane.offsetWidth||innerWidth*.32)
+grow();jump(0)
+</script></html>
