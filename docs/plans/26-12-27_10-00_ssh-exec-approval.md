@@ -1,6 +1,6 @@
 # Разовое согласование ssh-exec
 
-[↑ Планы](README.md) · [Спецификация](../specs/operations/approval.md#agent-ssh) · [Макет отказа](../../mockups/index.html)
+[↑ Планы](README.md) · [Спецификация](../specs/operations/approval.md#agent-ssh) · [Макет отказа](../../mockups/chat.html)
 
 27 декабря 2026, 10:00 МСК. Продолжение [S03 и S04](26-12-25_21-20_ssh-executor.md#s03) и [терминала чата](26-12-26_23-09_chat-terminal.md). Прежние задачи завершены.
 

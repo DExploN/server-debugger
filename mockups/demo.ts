@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { sudoEnabled } from "./Servers";
 import { Shell } from "../src/renderer/workbench/Shell";
 import { createTerminalJournal } from "../src/application/terminal";
 import { maxAgentTurns, type AgentTurn } from "../src/contracts/agent";
@@ -82,6 +83,8 @@ function agent(chat: DemoChat) {
 function ssh(chat: DemoChat, target: string, command: string, stdin?: string) {
   const output = new Map([
     ["hostname", target],
+    ["exec ps '-e'", "  PID TTY          TIME CMD\n    1 ?        00:00:02 systemd"],
+    ["exec docker ps", "NAMES      STATUS\nnginx      Up 2 days"],
     ["docker ps -a", "NAMES      STATUS\nnginx      Up 2 days\nworker     Exited (0)"],
     ["bash -s", target + "\nup 14 days, 3:12"],
     ["whoami", "operator"],
@@ -90,7 +93,7 @@ function ssh(chat: DemoChat, target: string, command: string, stdin?: string) {
       "docker compose -p shop logs --since=2m --tail=50 nginx",
       '2026/12/26 10:15:34 [error] upstream timed out while reading response header from upstream, request: "POST /api/orders HTTP/1.1"',
     ],
-  ]).get(command.trim());
+  ]).get(command.trim().replace(/^exec sudo -n -k -- /, "exec "));
   const error = output === undefined ? "Для этой команды нет демонстрационного вывода." : "";
   const run = terminal.begin({ chatId: chat.id }, target, "ssh");
   run?.sent({ kind: "ssh", command });
@@ -236,7 +239,15 @@ window.ide = {
     const target = chat.serverIds.find((id) => text.includes(id)) ?? chat.serverIds[0]!;
     const exec = text.match(/^выполни\s+(.+?)(?:\s+на\s+(?:prod|stage)-web)?$/iu);
     let answer = "Подготовил команду. Проверьте её перед выполнением.";
-    if (/обоих/iu.test(text)) {
+    if (/^проверь sudo\s*$/iu.test(text)) {
+      for (const server of chat.serverIds) {
+        for (const [group, tool] of [["system", "ps '-e'"], ["docker", "docker ps"]] as const) {
+          const prefix = sudoEnabled(server, group) ? "sudo -n -k -- " : "";
+          ssh(chat, server, "exec " + prefix + tool);
+        }
+      }
+      answer = "Проверил процессы и контейнеры. Команды видны в терминале каждого выбранного сервера.";
+    } else if (/обоих/iu.test(text)) {
       answer = "Проверьте команды для выбранных серверов.";
       chat.prompts = [
         ...chat.serverIds.map((target) => command(chat, target, "nginx -t")),
