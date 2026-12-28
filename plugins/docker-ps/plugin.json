@@ -1,0 +1,40 @@
+{
+  "id": "docker-ps",
+  "name": "List Docker containers",
+  "description": "List running containers or include stopped containers with -a.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": [
+    "-a"
+  ],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "docker-ps",
+      "target": "target",
+      "executable": "docker",
+      "args": [
+        "--host=unix:///var/run/docker.sock",
+        "ps"
+      ]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

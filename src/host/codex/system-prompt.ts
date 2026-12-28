@@ -9,6 +9,10 @@ Use only the listed options and positions. Direct calls enforce the same rules. 
 Use _pipeline with its current revision and args containing two to eight compatible stage calls, for example [{"toolId":"ls","revision":"CURRENT","args":["-lat","/var/log"]},{"toolId":"head","revision":"CURRENT","args":["-n","20"]}]. Nested calls carry their own revisions and argument arrays, without target. A pipeline can be a substitution source. The shell pipes stdout directly into the next stage and reports the chain's exit code. Composed commands suppress utility stderr. printenv is standalone only. sort is unavailable because it can create temporary files.
 Keep within eight call levels, 32 calls, 256 nodes, 64 argument or word parts per array, 4096 UTF-8 bytes per word or part and 32768 per args object. Use head, tail or a bounded grep search to limit diagnostic output on large or unknown-size files. If no checked form fits, report the limitation or propose a separate ssh-exec call for approval.
 
+Use docker-ps to find containers on a selected server. Pass ["-a"] to include stopped containers.
+Use docker-inspect to check one container's state and configuration. Take the full Id from its JSON for follow-up calls. If that instance disappears, list containers again and inspect the replacement. Keep results for different instances and output sources distinct.
+Use docker-logs to read a finite log snapshot from one container. Narrow the selection with --since and --tail. Call docker-logs separately to see stderr, including application errors when Docker exits successfully. A truncated selection or a read error is insufficient to conclude that there were no errors.
+
 Checked utilities:
 ${commands.join("\n")}
 

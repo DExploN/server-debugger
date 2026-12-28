@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
+import dockerInspectManifest from "../../plugins/docker-inspect/plugin.json";
+import dockerLogsManifest from "../../plugins/docker-logs/plugin.json";
+import dockerPsManifest from "../../plugins/docker-ps/plugin.json";
 import grepManifest from "../../plugins/grep/plugin.json";
 import hostnameManifest from "../../plugins/hostname/plugin.json";
 import headManifest from "../../plugins/head/plugin.json";
@@ -24,6 +27,7 @@ import { attachDynamicTools, diagnosticTools } from "../../src/host/codex/dynami
 import { systemPrompt } from "../../src/host/codex/system-prompt";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
+import { checkedCommand } from "../../src/host/ssh/checked-command";
 import { controlledExecutor } from "../fixtures/executor";
 import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
 import { settleIO } from "../fixtures/codex/peer";
@@ -797,6 +801,9 @@ test("Codex describes checked arguments from the same option lists as execution"
   const ids = [
     "cat",
     "df",
+    "docker-inspect",
+    "docker-logs",
+    "docker-ps",
     "du",
     "grep",
     "head",
@@ -851,6 +858,105 @@ test("Codex describes checked arguments from the same option lists as execution"
 test("the manifest leaves the underscore namespace to the command core", () => {
   const catalog = createCatalog(parseManifest);
   expect(catalog.register({ ...listManifest, id: "_pipeline" })).toMatchObject({ code: "INVALID" });
+});
+
+test("Docker read tools pin the local engine, argument boundaries and current chat", async ({
+  onTestFinished,
+}) => {
+  const session = createSession(targets);
+  onTestFinished(() => session.close());
+  const chatId = session.openChat("Docker");
+  session.setServers(chatId, [prod.id]);
+  const scope = session.contextScope(chatId);
+  const catalog = createCatalog(parseManifest);
+  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: vi.fn() });
+  const prepare = diagnostic.prepareCommandTurn({
+    profileId: "profile",
+    scope,
+    threadId: "thread",
+    turnId: "turn",
+  });
+  const guard = { current: () => true, subscribe: () => () => {} };
+  const ps = catalog.registerStock(dockerPsManifest, "fixture");
+  const inspect = catalog.registerStock(dockerInspectManifest, "fixture");
+  const logs = catalog.registerStock(dockerLogsManifest, "fixture");
+  const request = (
+    id: string,
+    tool: Pick<typeof logs, "id" | "revision">,
+    args: readonly unknown[],
+    target = prod.alias,
+  ) => prepare(id, { toolId: tool.id, revision: tool.revision, args: { target, args } }, guard);
+
+  const docker = "exec docker --host=unix:///var/run/docker.sock";
+  const containerId = "a".repeat(64);
+  for (const [id, tool, args, command] of [
+    ["running", ps, [], "ps"],
+    ["all", ps, ["-a"], "ps '-a'"],
+    ["inspect", inspect, ["--", "worker_1"], "container inspect -- 'worker_1'"],
+    [
+      "logs",
+      logs,
+      ["--since=24h", "--tail=500", containerId],
+      `logs '--since=24h' '--tail=500' -- '${containerId}'`,
+    ],
+  ] as const) {
+    const prepared = request(id, tool, args);
+    expect(prepared.status).toBe("prepared");
+    if (prepared.status !== "prepared") throw new Error("Expected prepared Docker command");
+    expect(checkedCommand(prepared)).toBe(`${docker} ${command}`);
+  }
+
+  const [template] = dockerLogsManifest.templates;
+  for (const change of [
+    { templates: [{ ...template, executable: "podman" }] },
+    { templates: [{ ...template, args: [template!.args[0], "ps"] }] },
+    { templates: [{ ...template, args: ["--host=unix:///tmp/docker.sock", "logs"] }] },
+    { allowedArgs: [...dockerLogsManifest.allowedArgs, "--follow"] },
+  ]) {
+    expect(catalog.register({ ...dockerLogsManifest, ...change })).toMatchObject({
+      code: "UNSUPPORTED",
+    });
+  }
+  const invalidCalls = [
+    [ps, ["worker"]],
+    [inspect, []],
+    [inspect, ["worker", "web"]],
+    [inspect, ["--", "-worker"]],
+    [inspect, [{ _concat: ["work", "er"] }]],
+    [logs, ["--follow", "worker"]],
+    [logs, ["--host=unix:///tmp/docker.sock", "worker"]],
+    [logs, ["worker", "--tail=1"]],
+    [logs, ["--tail=-1", "worker"]],
+    [logs, ["--since=now", "worker"]],
+  ] as const;
+  for (const [index, [tool, args]] of invalidCalls.entries()) {
+    expect(request(`invalid-${index}`, tool, args)).toMatchObject({
+      status: "denied",
+      code: "INVALID",
+    });
+  }
+  expect(request("foreign", logs, ["worker"], stage.alias)).toEqual({
+    status: "denied",
+    code: "DENIED",
+  });
+  const pending = request("pending", logs, ["worker"]);
+  if (pending.status !== "prepared") throw new Error("Expected prepared Docker command");
+  expect(pending.guard.current()).toBe(true);
+  catalog.observe(logs.id);
+  expect(pending.guard.current()).toBe(false);
+  expect(pending.claim()).toBe(false);
+  catalog.remove(logs.id);
+  expect(pending.guard.current()).toBe(false);
+  expect(request("old-publication", logs, [containerId])).toEqual({
+    status: "denied",
+    code: "STALE",
+  });
+  const restored = catalog.describe(scope, logs.id)!;
+  const beforeSwitch = request("before-switch", restored, [containerId]);
+  if (beforeSwitch.status !== "prepared") throw new Error("Expected prepared Docker command");
+  session.setServers(chatId, [stage.id]);
+  expect(beforeSwitch.guard.current()).toBe(false);
+  expect(beforeSwitch.claim()).toBe(false);
 });
 
 test("checked command catalog rejects widened declarations and validates every command position", async ({

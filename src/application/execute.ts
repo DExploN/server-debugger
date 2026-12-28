@@ -368,11 +368,12 @@ export function createExecution(ports: ExecutionPorts) {
         return selected;
       };
       const checked = diagnostic && command?.kind === "checked";
+      const dockerLogs = checked && command.toolId === "docker-logs";
       const stdout = take(
         outcome.stdout,
-        privateCommand || privateRead || (checked && status === "ok"),
+        privateCommand || privateRead || dockerLogs || (checked && status === "ok"),
       );
-      const stderr = take(outcome.stderr);
+      const stderr = take(outcome.stderr, privateCommand || dockerLogs);
       const errorText = take(outcome.errorText);
       const code =
         plan.action.kind === "ssh" && Number.isSafeInteger(outcome.code) ? outcome.code : undefined;

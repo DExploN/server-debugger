@@ -1,4 +1,5 @@
 import { utf8Size } from "./disclosure";
+import { isContainerName } from "./container";
 import { sshReadPath } from "./pipeline";
 
 const grepPatternBytes = 1024;
@@ -14,7 +15,35 @@ const dfFields = new Set(
   "source fstype size used avail pcent itotal iused iavail ipcent target".split(" "),
 );
 
+const dockerHost = "--host=unix:///var/run/docker.sock";
+const dockerSubcommands = {
+  "docker-ps": ["ps"],
+  "docker-inspect": ["container", "inspect"],
+  "docker-logs": ["logs"],
+} as const;
+
+export function isDockerReadId(id: string): id is keyof typeof dockerSubcommands {
+  return Object.hasOwn(dockerSubcommands, id);
+}
+
 const rules = {
+  "docker-ps": {
+    description: "List running containers. Use -a to include stopped containers.",
+    flags: "-a",
+    values: "",
+  },
+  "docker-inspect": {
+    description:
+      "Read metadata for one literal container name or ID. Use the full Id from its JSON.",
+    flags: "",
+    values: "",
+  },
+  "docker-logs": {
+    description:
+      "Read a finite log snapshot for one literal container name or ID. Use --since=24h or a timestamp and --tail=500 to narrow it.",
+    flags: "",
+    values: "--since --tail",
+  },
   ls: {
     description: "List files or directories by absolute path. Hidden names depend on flags.",
     flags: "-a -A -l -h -d -t -S -r -i -n -1",
@@ -88,9 +117,19 @@ export function readCommandRules(
   toolId: string,
   executable: string | undefined,
   allowedArgs: readonly string[] | undefined,
+  templateArgs?: readonly unknown[],
 ) {
-  if (!isReadCommandId(toolId) || executable !== toolId || !allowedArgs) return;
+  if (!isReadCommandId(toolId) || !allowedArgs) return;
   const id = toolId;
+  const prefix = isDockerReadId(id) ? [dockerHost, ...dockerSubcommands[id]] : undefined;
+  if (
+    prefix
+      ? executable !== "docker" ||
+        templateArgs?.length !== prefix.length ||
+        !prefix.every((word, index) => templateArgs[index] === word)
+      : executable !== id
+  )
+    return;
   const rule = rules[id];
   const flags = new Set(rule.flags.split(" ").filter(Boolean));
   const values = new Set(rule.values.split(" ").filter(Boolean));
@@ -103,10 +142,17 @@ export function readCommandRules(
   return {
     id,
     executable,
+    prefix,
     values,
     flags,
     description: `${id} — ${rule.description} ${options.length ? `Options: ${options.join(" ")}.` : "No options."}`,
-    key: JSON.stringify([readCommandRevision, id, executable, options]),
+    key: JSON.stringify([
+      readCommandRevision,
+      id,
+      executable,
+      options,
+      ...(prefix ? [prefix] : []),
+    ]),
   };
 }
 
@@ -167,6 +213,15 @@ function optionValue(id: Utility, option: string, value: ReadCommandWord) {
   if (id === "ps" && option === "-p") return validWord("pid", value);
   if (typeof value !== "string") return false;
   switch (option) {
+    case "--tail":
+      return decimal(value, 0, Number.MAX_SAFE_INTEGER);
+    case "--since":
+      return (
+        /^[0-9]+(?:\.[0-9]{1,9})?$/.test(value) ||
+        /^(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|μs|ms|s|m|h))+$/.test(value) ||
+        (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
+          Number.isFinite(Date.parse(value)))
+      );
     case "-n":
       return decimal(value, 1, 1000);
     case "-m":
@@ -199,7 +254,7 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
   args: Args,
   stdin: boolean,
 ) {
-  const { id, executable, key } = rule;
+  const { id, executable, key, prefix } = rule;
   const refuse = (reason: string) => ({ ok: false, reason: `${id}: ${reason}` }) as const;
   if (id === "sort") return refuse("cannot guarantee sorting without temporary files");
   const validText = (part: Part) => {
@@ -230,6 +285,8 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
       break;
     }
     const [long, suffix] = arg.split(/=(.*)/s);
+    if (id === "docker-ps" && (arg !== "-a" || used.has("-a")))
+      return refuse("expected at most one -a option");
     const options = arg.startsWith("--")
       ? [long ?? arg]
       : arg
@@ -277,7 +334,13 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
   const streams = id === "grep" || id === "head" || id === "tail";
   if (stdin && !streams) return refuse("incompatible stdin mode");
   const operandIndex = index;
-  if (id === "hostname" || id === "ps") {
+  if (id === "docker-ps") {
+    if (separator || index !== args.length) return refuse("positional arguments are forbidden");
+  } else if (id === "docker-inspect" || id === "docker-logs") {
+    const container = args[index];
+    if (args.length !== index + 1 || !isContainerName(container))
+      return refuse("expected one literal container name or ID");
+  } else if (id === "hostname" || id === "ps") {
     if (index !== args.length) return refuse("positional arguments are forbidden");
     if (id === "ps" && separator) return refuse("ps does not accept '--'");
   } else if (id === "printenv") {
@@ -308,5 +371,5 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
         return refuse("expected a path with an absolute literal prefix and no shell masks");
     }
   }
-  return { ok: true, id, executable, args, key, operandIndex, separator } as const;
+  return { ok: true, id, executable, prefix, args, key, operandIndex, separator } as const;
 }

@@ -29,7 +29,7 @@ export function checkedCommand({ input, composition }: PreparedCommand): string 
     if (!command.separator && command.operandIndex < words.length)
       words.splice(command.operandIndex, 0, "--");
     const stderr = composition.composed ? " 2>/dev/null" : "";
-    return [command.executable, ...words].join(" ") + stderr;
+    return [command.executable, ...(command.prefix ?? []), ...words].join(" ") + stderr;
   }
 
   const command = fragment(input.command);

@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import dockerLogs from "../../plugins/docker-logs/plugin.json";
 import { privateOutput, publicRow, sdkFixture, secretOutput, source } from "../fixtures/sdk";
 import { prod, stage } from "../fixtures/session";
 const privateRow = "synthetic-private-row";
@@ -13,6 +14,21 @@ const ssh = {
 const child = (toolId = "child") => ({ op: "invoke", toolId, args: {} });
 const invalid = { ok: false, code: "INVALID" };
 const denied = { ok: false, code: "DENIED" };
+
+test("SDK Docker reads share command validation and keep private logs out of SDK replies", async () => {
+  const f = await sdkFixture({ grants: ["ssh"] });
+  const { revision, id } = f.catalog.registerStock(dockerLogs, "fixture");
+  const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
+  expect(await handle({ op: "commandRevision", toolId: id })).toEqual({ ok: true, revision });
+  const read = { op: "ssh", toolId: id, revision, args: { target: prod.alias, args: ["worker"] } };
+  expect(await handle(read)).toEqual({ ok: true, status: "ok", stdout: publicRow });
+  expect(await handle({ ...read, args: { ...read.args, args: ["--follow", "worker"] } })).toEqual(
+    invalid,
+  );
+  expect(await handle({ ...read, args: { ...read.args, target: stage.alias } })).toEqual(denied);
+  expect(f.sshStarts).toHaveBeenCalledOnce();
+  expect(f.actionPrompts).toHaveLength(0);
+});
 
 test("nested call cannot grant itself access", async () => {
   const f = await sdkFixture({

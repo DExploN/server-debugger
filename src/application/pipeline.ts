@@ -47,8 +47,14 @@ export function planReadCommand(
     if (!tool || tool.program || !tool.allowedArgs)
       return { status: "denied", code: "UNAVAILABLE" } as const;
     if (tool.revision !== call.revision) return stale;
+    const [template] = tool.templates;
     const checked = checkReadCommand(
-      { id: call.toolId, executable: tool.templates[0]?.executable, allowedArgs: tool.allowedArgs },
+      {
+        id: call.toolId,
+        executable: template?.executable,
+        templateArgs: template?.args,
+        allowedArgs: tool.allowedArgs,
+      },
       call.args,
       stdin,
     );

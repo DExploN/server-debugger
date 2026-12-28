@@ -38,7 +38,12 @@ export function createDiagnosticCatalog({
 } {
   const { search, describe } = catalog;
   const commandRule = (tool: NonNullable<ReturnType<typeof describe>>) =>
-    readCommandRules(tool.id, tool.templates[0]?.executable, tool.allowedArgs);
+    readCommandRules(
+      tool.id,
+      tool.templates[0]?.executable,
+      tool.allowedArgs,
+      tool.templates[0]?.args,
+    );
   function describeTool(scope: Parameters<typeof describe>[0], id: string) {
     if (id === pipeline.id) return pipeline;
     const tool = describe(scope, id);

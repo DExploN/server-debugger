@@ -9,7 +9,12 @@ import {
   matchesReadUtility,
 } from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
-import { isReadCommandId, readCommandRevision, readCommandRules } from "../../domain/read-command";
+import {
+  isDockerReadId,
+  isReadCommandId,
+  readCommandRevision,
+  readCommandRules,
+} from "../../domain/read-command";
 import type { Scope } from "../session";
 
 export const sshExecId = "ssh-exec";
@@ -41,6 +46,8 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
     ...[...stock.values()].filter(({ tool }) => get(tool.id) === stock.get(tool.id)),
   ];
   let generation = 0;
+  const nextRevision = (spec: ToolSpec) =>
+    `${spec.templates.length ? `${readCommandRevision}-` : ""}${++generation}`;
 
   function prepare(raw: unknown, bundle?: CompiledBundle, edition?: string) {
     try {
@@ -48,7 +55,8 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       const [template] = spec.templates;
       if (
         (spec.allowedArgs !== undefined || isReadCommandId(spec.id)) &&
-        (spec.program || !readCommandRules(spec.id, template?.executable, spec.allowedArgs))
+        (spec.program ||
+          !readCommandRules(spec.id, template?.executable, spec.allowedArgs, template?.args))
       ) {
         return { code: "UNSUPPORTED", message: "Untrusted allowedArgs declaration" } as const;
       }
@@ -56,17 +64,21 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       const operand = read?.operand;
       const isUtilityRead =
         template &&
-        (read && spec.id !== "hostname"
-          ? template.target === "target" &&
-            matchesReadUtility(spec.id, template) &&
-            Object.keys(spec.input).length === (operand ? 2 : 1) &&
-            (!operand ||
-              (spec.input[operand.parameter]?.type === "string" &&
-                spec.input[operand.parameter]?.required))
-          : isHostnameTemplate(template) &&
-            Object.keys(spec.input).length === 1 &&
-            spec.input[template.target]?.type === "string" &&
-            spec.input[template.target]?.required);
+        (isDockerReadId(spec.id)
+          ? template.id === spec.id &&
+            template.target === "target" &&
+            Object.keys(spec.input).length === 1
+          : read && spec.id !== "hostname"
+            ? template.target === "target" &&
+              matchesReadUtility(spec.id, template) &&
+              Object.keys(spec.input).length === (operand ? 2 : 1) &&
+              (!operand ||
+                (spec.input[operand.parameter]?.type === "string" &&
+                  spec.input[operand.parameter]?.required))
+            : isHostnameTemplate(template) &&
+              Object.keys(spec.input).length === 1 &&
+              spec.input[template.target]?.type === "string" &&
+              spec.input[template.target]?.required);
       const supported =
         spec.id === sshExecId
           ? spec.templates.length === 0
@@ -85,8 +97,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       if (spec.program ? !bundle : !supported || bundle) {
         return { code: "UNSUPPORTED", message: "Unsupported plugin implementation" } as const;
       }
-      const publication = String(++generation);
-      const revision = template ? `${readCommandRevision}-${publication}` : publication;
+      const revision = nextRevision(spec);
       const contents = JSON.stringify([spec, edition, bundle]);
       const tool: PublishedTool = { ...spec, revision, ...(edition && { edition }) };
       return {
@@ -154,9 +165,15 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
     },
     invalidate: tools.invalidate,
     remove(id: string) {
-      const restoresStock = local.delete(id) && stock.has(id) && !tools.get(id);
+      const obscured = local.delete(id);
+      const published = tools.get(id);
+      const fallback = stock.get(id);
+      if (fallback && (obscured || published)) {
+        const revision = nextRevision(fallback.tool);
+        stock.set(id, { ...fallback, revision, tool: { ...fallback.tool, revision } });
+      }
       tools.remove(id);
-      if (restoresStock) tools.changed();
+      if (fallback && obscured && !published) tools.changed();
     },
     subscribe: tools.subscribe,
     acquire(this: void, id: string, revision: string) {

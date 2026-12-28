@@ -23,6 +23,9 @@ import { openWindow, prepareDesktop } from "./window";
 import shippedHostname from "../../plugins/hostname/plugin.json";
 import shippedCat from "../../plugins/cat/plugin.json";
 import shippedDf from "../../plugins/df/plugin.json";
+import shippedDockerInspect from "../../plugins/docker-inspect/plugin.json";
+import shippedDockerLogs from "../../plugins/docker-logs/plugin.json";
+import shippedDockerPs from "../../plugins/docker-ps/plugin.json";
 import shippedDu from "../../plugins/du/plugin.json";
 import shippedHead from "../../plugins/head/plugin.json";
 import shippedGrep from "../../plugins/grep/plugin.json";
@@ -57,6 +60,9 @@ async function startDesktop() {
     shippedHostname,
     shippedCat,
     shippedDf,
+    shippedDockerInspect,
+    shippedDockerLogs,
+    shippedDockerPs,
     shippedDu,
     shippedLs,
     shippedHead,

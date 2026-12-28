@@ -17,11 +17,17 @@ export function checkReadCommand<Args extends readonly ReadCommandWord[]>(
     readonly id: string;
     readonly executable: string | undefined;
     readonly allowedArgs?: readonly string[];
+    readonly templateArgs?: readonly unknown[] | undefined;
   },
   args: Args,
   stdin: boolean,
 ) {
-  const rule = readCommandRules(utility.id, utility.executable, utility.allowedArgs);
+  const rule = readCommandRules(
+    utility.id,
+    utility.executable,
+    utility.allowedArgs,
+    utility.templateArgs,
+  );
   if (!rule) return { ok: false, reason: "Untrusted command declaration" } as const;
   return validateReadArgs(rule, args, stdin);
 }

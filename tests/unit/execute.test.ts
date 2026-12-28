@@ -632,6 +632,85 @@ test("trusted cat output stays private outside the diagnostic recipient", async 
   }
 });
 
+test("standalone Docker logs share the diagnostic budget across both streams", async ({
+  profile,
+}) => {
+  const journal = await openJournal(profile, "docker-logs-recipient");
+  const stdout = { value: "A".repeat(128 * 1024 - 14), sources: ["private"] } as const;
+  const start = vi.fn(async (): Promise<Outcome> => ({
+    status: "ok",
+    code: 0,
+    stdout,
+    stderr: { value: "fixture error: synthetic token", sources: ["private"] },
+    errorText: { value: "SSH diagnostics", sources: ["private"] },
+  }));
+  const run = fixture("docker-logs-recipient", journal, { start });
+  async function invoke(toolId: string, callId: string, diagnostic = true) {
+    const call = request(run.a, callId);
+    const { plan, facts } = run.prepareWrite(run.a, call);
+    const read: Plan = {
+      ...plan,
+      effect: "read",
+      action: {
+        kind: "ssh",
+        targetIds: [prod.id],
+        resources: [],
+        command: { kind: "checked", toolId, identity: toolId },
+      },
+    };
+    run.prepareAction.mockResolvedValue({ plan: read, facts });
+    return run.execute(run.a, {
+      ...call,
+      ...(diagnostic ? { diagnostic: true } : { pluginRecipient: { owner: {} } }),
+    });
+  }
+  try {
+    const publicStdout = { value: stdout.value, sources: ["public"] };
+    await expect(invoke("docker-logs", "logs")).resolves.toEqual({
+      status: "ok",
+      output: {
+        status: "ok",
+        code: 0,
+        stdout: publicStdout,
+        stderr: { value: "fixture error:", sources: ["public"] },
+        truncated: true,
+      },
+    });
+    for (const toolId of ["docker-inspect", "_pipeline", "tail"]) {
+      await expect(invoke(toolId, toolId)).resolves.toEqual({
+        status: "ok",
+        output: { status: "ok", code: 0, stdout: publicStdout },
+      });
+    }
+    await expect(invoke("docker-logs", "plugin", false)).resolves.toEqual({
+      status: "ok",
+      output: { status: "ok", code: 0 },
+    });
+    start.mockResolvedValueOnce({
+      status: "ok",
+      code: 0,
+      stderr: { value: "fixture error: token=synthetic", sources: ["private"] },
+    });
+    await expect(invoke("docker-logs", "stderr-only")).resolves.toEqual({
+      status: "ok",
+      output: {
+        status: "ok",
+        code: 0,
+        stderr: { value: "fixture error: token=synthetic", sources: ["public"] },
+      },
+    });
+    start.mockResolvedValueOnce({
+      status: "ok",
+      stderr: { value: "protected source", sources: ["private", "secret"] },
+    });
+    await expect(invoke("docker-logs", "secret")).resolves.toEqual({ status: "ok" });
+    expect(JSON.stringify(await journal.entries({}))).not.toContain("token=synthetic");
+    expect(start).toHaveBeenCalledTimes(7);
+  } finally {
+    await run.session.close();
+  }
+});
+
 test.for([4096, 4097])("agent output reports clipping at %d bytes", async (length, { profile }) => {
   const journal = await openJournal(profile, "output-limit");
   const stdout = { value: "A".repeat(length), sources: ["public"] } as const;

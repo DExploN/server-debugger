@@ -1,0 +1,39 @@
+{
+  "id": "docker-inspect",
+  "name": "Inspect a Docker container",
+  "description": "Read metadata for one container by name or ID.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": [],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "docker-inspect",
+      "target": "target",
+      "executable": "docker",
+      "args": [
+        "--host=unix:///var/run/docker.sock",
+        "container",
+        "inspect"
+      ]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}
