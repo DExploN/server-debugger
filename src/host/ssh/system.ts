@@ -337,8 +337,8 @@ export function systemTargetResolver(
       if (!path) throw new Error("SSH revoked host keys are unavailable");
       configuration.push(`RevokedHostKeys ${path}`);
     }
-    const agent = fields.get(agentOption) ?? "SSH_AUTH_SOCK";
-    if (agent !== "none" && (agent !== "SSH_AUTH_SOCK" || env.SSH_AUTH_SOCK))
+    const agent = fields.get(agentOption);
+    if (agent !== undefined && agent !== "none" && (agent !== "SSH_AUTH_SOCK" || env.SSH_AUTH_SOCK))
       throw new Error("Cannot pin the SSH agent endpoint");
     configuration.push("IdentityAgent none");
 

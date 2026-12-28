@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -64,7 +64,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   const original = await readFile(config, "utf8");
   const agentSocket = join(directory, "agent");
   const agent =
-    scenario === "agent-refused"
+    scenario === "trusted" || scenario === "agent-refused"
       ? spawn("/usr/bin/ssh-agent", ["-D", "-a", agentSocket], {
           stdio: ["ignore", "pipe", "ignore"],
         })
@@ -72,6 +72,16 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   const stopped = agent && once(agent, "close");
   let configured = original;
   const adjacent = join(clientDirectory, "id_ed25519-cert.pub");
+  let adjacentCreated = false;
+  t.after(async () => {
+    if (agent) {
+      agent.kill();
+      await stopped;
+    }
+    if (configured !== original) await writeFile(config, original);
+    if (adjacentCreated) await rm(adjacent, { force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
   if (scenario === "trusted" || scenario === "jump-auth") {
     configured = original.replace(
       "Host test-prod\n",
@@ -80,24 +90,19 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   }
   if (scenario === "trusted") {
     await writeFile(adjacent, "unused synthetic certificate\n", { flag: "wx" });
-    configured += "    CertificateFile none\n";
+    adjacentCreated = true;
+    configured = configured.replace("    IdentityAgent none\n", "") + "    CertificateFile none\n";
+    assert.doesNotMatch(configured, /^\s*IdentityAgent\b/im);
   }
   if (agent) {
     await once(agent.stdout!, "data");
     execFileSync("/usr/bin/ssh-add", [join(clientDirectory, "id_ed25519")], {
       env: { PATH: "/usr/bin:/bin", SSH_AUTH_SOCK: agentSocket },
     });
-    configured = configured.replaceAll("IdentityAgent none", "IdentityAgent SSH_AUTH_SOCK");
   }
+  if (scenario === "agent-refused")
+    configured = configured.replace("IdentityAgent none", "IdentityAgent SSH_AUTH_SOCK");
   if (configured !== original) await writeFile(config, configured);
-  t.after(async () => {
-    if (agent) {
-      agent.kill();
-      await stopped;
-    }
-    if (configured !== original) await writeFile(config, original);
-    if (scenario === "trusted") await rm(adjacent);
-  });
   const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
   const session = createSession(aliases.snapshot(), marker);
   await aliases.refresh();
@@ -152,6 +157,11 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
         assert.equal(file, "/usr/bin/ssh");
         assert.equal(options?.shell, false);
         assert.ok(args.includes("StrictHostKeyChecking=yes"));
+        if (scenario === "trusted") {
+          const configIndex = args.indexOf("-F");
+          assert.ok(configIndex >= 0);
+          assert.match(readFileSync(args[configIndex + 1]!, "utf8"), /^IdentityAgent none$/m);
+        }
         assert.deepEqual(args.slice(-2), [target.alias, "exec hostname"]);
         const child = spawn(file, [...args], options);
         attempts++;
@@ -256,6 +266,5 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   } finally {
     aliases.close();
     await session.close();
-    await rm(directory, { recursive: true, force: true });
   }
 });
