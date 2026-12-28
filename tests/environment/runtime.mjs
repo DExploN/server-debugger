@@ -6,6 +6,7 @@ import { codexSettings, integrationImages, localSettings } from "../../scripts/l
 import { integrationCases } from "../fixtures/verify-integration.mjs";
 import { runExecCases, runPluginStopCases } from "./break-ssh.mjs";
 import { cleanupRun } from "./cleanup.mjs";
+import { traceArgs } from "../fixtures/ssh-trace.mjs";
 import { windowFixture } from "../fixtures/ssh-window.mjs";
 import { readWorkspaceInput, workspaceMounts } from "./inputs.mjs";
 import {
@@ -186,6 +187,9 @@ export function createRuntime(root, engine, controller, signal) {
           "-T",
           ...environment.flatMap((value) => ["-e", value]),
           runner,
+          ...(testCase === "ssh-trust"
+            ? ["/usr/bin/strace", ...traceArgs, "-o", "/output/ssh-trust.trace", "--"]
+            : []),
           "node",
           ...nodeOptions,
           "--test",
@@ -488,7 +492,6 @@ export function createRuntime(root, engine, controller, signal) {
       await verifyTopology(scope);
       if (!reuseSsh) delete scope.sshFixture;
       delete scope.ssh;
-      delete scope.pathsRoot;
       delete scope.sessionMarker;
     },
     async verifyInitial(scope, [scenario]) {
@@ -497,17 +500,23 @@ export function createRuntime(root, engine, controller, signal) {
       if (scenario === "ssh-trust") {
         const run = { exec: scope.exec };
         const trust = await prepareTrustServer(run);
-        await prepareSsh(run, nodes, (service) =>
-          service === "server-1"
-            ? trust
-            : [
-                "-o",
-                "DisableForwarding=no",
-                "-o",
-                "AllowTcpForwarding=local",
-                "-o",
-                "PermitOpen=server-1:2222",
-              ],
+        await prepareSsh(
+          run,
+          nodes,
+          (service) =>
+            service === "server-1"
+              ? trust
+              : [
+                  "-o",
+                  "DisableForwarding=no",
+                  "-o",
+                  "AllowTcpForwarding=local",
+                  "-o",
+                  "PermitOpen=server-1:2222",
+                  "-o",
+                  "MaxSessions=0",
+                ],
+          "/tmp/ssh-trust.trace",
         );
         return;
       }
@@ -630,17 +639,6 @@ export function createRuntime(root, engine, controller, signal) {
         } else {
           await installFixtures(run);
         }
-        if (scenario === "paths") {
-          // Pin the volume verified by the controller independently of SSH.
-          const root = await run.exec("server-1", [
-            "sh",
-            "-ec",
-            `awk '$5 == "/var/log/nginx" { printf "%s:", $1 }' /proc/self/mountinfo
-             stat -c '%d:%i' /var/log/nginx`,
-          ]);
-          expect(/^\d+:\d+:\d+\n$/.test(root), "MOUNT");
-          scope.pathsRoot = root.trim();
-        }
         scope.ssh = { run, initialProtected };
         return;
       }
@@ -655,6 +653,9 @@ export function createRuntime(root, engine, controller, signal) {
       const [scenario] = selection;
       scope.scenario = scenario;
       const { tests: files } = scenarios[scenario];
+      if (scenarios[scenario].nodes && scenario !== "ssh-window") {
+        await scope.exec(runner, ["pnpm", "build:plugin-sandbox"]);
+      }
       if (scenario === "ssh-trust") {
         await runTrustCases({ exec: scope.exec }, (environment) =>
           test(
@@ -682,7 +683,6 @@ export function createRuntime(root, engine, controller, signal) {
           "--configLoader",
           "runner",
         ]);
-        await run.exec(runner, ["pnpm", "build:plugin-sandbox"]);
         await runPluginStopCases(run, initialProtected, (environment) =>
           test(scope, scenario, files, environment, ["--experimental-transform-types"]),
         );
@@ -723,7 +723,7 @@ export function createRuntime(root, engine, controller, signal) {
           scope,
           scenario,
           files,
-          ["SD_SSH_READY=paths", `SD_PATHS_ROOT=${scope.pathsRoot}`],
+          ["SD_SSH_READY=paths"],
           ["--experimental-transform-types"],
           pathsProtectedMarker,
         );

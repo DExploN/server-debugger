@@ -27,7 +27,6 @@ export async function checkPathsEvidence(run) {
   );
   assert.equal(report.prod, prod, "test-prod response differs from server log");
   assert.equal(report.stage, stage, "test-stage response differs from server log");
-  assert.equal(report.denied, 6, "expected six path rejections");
   assert.equal(report.osDenied, true, "expected an operating system denial");
 }
 

@@ -1,17 +1,12 @@
-import {
-  execFile,
-  spawn as spawnProcess,
-  type ChildProcess,
-  type SpawnOptions,
-} from "node:child_process";
-import { constants, readSync } from "node:fs";
-import { mkdtemp, open, rm, type FileHandle } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { spawn as spawnProcess, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { readSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { promisify } from "node:util";
 import type { Scope } from "../../application/session";
 import type { BeginTerminal } from "../../application/terminal";
 import type { TerminalOutcome, TerminalStream } from "../../contracts/terminal";
+import { sshDiagnosticPipe } from "./anonymous";
+import type { SshEndpoint } from "./system";
 import type { PinnedTarget } from "./target";
 
 export type SshSpawn = (
@@ -38,9 +33,8 @@ const timeoutMs = 30_000;
 const maxInput = 64 * 1024;
 const maxOutput = 128 * 1024;
 const maxDiagnostics = 16 * 1024;
-const exec = promisify(execFile);
 const statusLost = { status: "unknown", reason: "STATUS_LOST" } as const;
-const changedKeyWarning = (target: PinnedTarget) => [
+const changedKeyWarning = (target: SshEndpoint) => [
   "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
   "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
   "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
@@ -57,48 +51,31 @@ const changedKeyWarning = (target: PinnedTarget) => [
   /^Host key for \S+ has changed and you have requested strict checking\.$/,
 ];
 
-async function diagnosticChannel(): Promise<FileHandle> {
-  const directory = await mkdtemp("/tmp/server-debugger-ssh-log-");
-  let channel: FileHandle;
-  try {
-    const path = join(directory, "diagnostics");
-    await exec("/usr/bin/mkfifo", ["-m", "600", "--", path], {
-      env: { LANG: "C", LC_ALL: "C" },
-      timeout: 5_000,
-      killSignal: "SIGKILL",
-      maxBuffer: 4096,
-    });
-    channel = await open(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
-  }
-  try {
-    await rm(directory, { recursive: true, force: true });
-    return channel;
-  } catch (error) {
-    await channel.close();
-    throw error;
-  }
-}
-
 /** Close the channels if the prepared command is abandoned before openSsh takes ownership. */
 export async function prepareSshDiagnostics(target?: Pick<PinnedTarget, "proxyCommand">) {
-  const log = await diagnosticChannel();
-  let proxy: FileHandle | undefined;
+  const log = sshDiagnosticPipe();
+  let proxy: ReturnType<typeof sshDiagnosticPipe> | undefined;
+  let closed = false;
   try {
-    if (target?.proxyCommand) proxy = await diagnosticChannel();
+    if (target?.proxyCommand) proxy = sshDiagnosticPipe();
+    if (!statSync(log.path).isFIFO() || (proxy && !statSync(proxy.path).isFIFO()))
+      throw new Error("Separate SSH diagnostics are unavailable");
   } catch (error) {
-    await log.close();
+    log.close();
+    proxy?.close();
     throw error;
   }
   return {
     get fd() {
-      return log.fd;
+      return closed ? -1 : log.reader;
     },
+    path: log.path,
     proxy,
     async close() {
-      await Promise.all([log.close(), proxy?.close()]);
+      if (closed) return;
+      closed = true;
+      log.close();
+      proxy?.close();
     },
   };
 }
@@ -111,9 +88,9 @@ function spawnFailure(error: unknown) {
   } as const;
 }
 
-function refusal(diagnostics: Buffer, target: PinnedTarget): SshResult {
-  const lines = diagnostics.toString("utf8").split(/\r?\n/);
-  if (lines.pop() !== "") return statusLost;
+function refusal(diagnostics: string, target: SshEndpoint): SshResult | undefined {
+  const lines = diagnostics.split(/\r?\n/);
+  if (lines.pop() !== "") return;
   const first = lines[0];
   const last = lines.at(-1);
   const warning = changedKeyWarning(target);
@@ -141,7 +118,6 @@ function refusal(diagnostics: Buffer, target: PinnedTarget): SshResult {
   ) {
     return { status: "refused", code: "AUTH" };
   }
-  return statusLost;
 }
 
 function observeStream(operation: NonNullable<ReturnType<BeginTerminal>>, stream: TerminalStream) {
@@ -225,7 +201,7 @@ export function openSsh(
   if (
     !isAbsolute(target.sshPath) ||
     diagnostics.fd < 0 ||
-    (target.proxyCommand && (diagnostics.proxy?.fd ?? -1) < 0) ||
+    (target.proxyCommand && (diagnostics.proxy?.reader ?? -1) < 0) ||
     (stdin !== undefined && (typeof stdin !== "string" || Buffer.byteLength(stdin) > maxInput))
   ) {
     diagnostics.close().catch(() => {});
@@ -243,10 +219,7 @@ export function openSsh(
         ...(terminal ? ["-o", "LogVerbose=clientloop.c:client_status_confirm():*"] : []),
         // OpenSSH prepends exec. Redirect the proxy shell before running its configured command.
         ...(proxy && target.proxyCommand
-          ? [
-              "-o",
-              `ProxyCommand=2>/proc/${process.pid}/fd/${proxy.fd} && exec ${target.proxyCommand}`,
-            ]
+          ? ["-o", `ProxyCommand=2>${proxy.path} && exec ${target.proxyCommand}`]
           : []),
         ...target.args,
         "-o",
@@ -254,7 +227,7 @@ export function openSsh(
         "-o",
         "LogLevel=ERROR",
         "-E",
-        `/proc/${process.pid}/fd/${diagnostics.fd}`,
+        diagnostics.path,
         "--",
         target.alias,
         command,
@@ -304,17 +277,22 @@ export function openSsh(
       if (!exited) child.kill("SIGKILL");
     }
 
-    function readDiagnostics() {
+    function readLog(fd: number, buffer: Buffer, length: number) {
       try {
-        while (logBytes < log.length) {
-          const count = readSync(diagnostics.fd, log, logBytes, log.length - logBytes, null);
+        while (length < buffer.length) {
+          const count = readSync(fd, buffer, length, buffer.length - length, null);
           if (!count) break;
-          logBytes += count;
+          length += count;
         }
-        if (logBytes > maxDiagnostics) interrupt();
+        if (length > maxDiagnostics) interrupt();
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EAGAIN") interrupt();
       }
+      return length;
+    }
+
+    function readDiagnostics() {
+      logBytes = readLog(diagnostics.fd, log, logBytes);
       if (operation && !sent) {
         while (inspected < logBytes) {
           const newline = log.subarray(inspected, logBytes).indexOf(10);
@@ -361,17 +339,27 @@ export function openSsh(
     );
     const journalStdout = operation && observeStream(operation, "stdout");
     const journalStderr = operation && observeStream(operation, "stderr");
-    const proxyBytes = proxy && Buffer.alloc(64 * 1024);
+    const proxyLog = proxy && Buffer.alloc(maxDiagnostics + 1);
+    let proxyBytes = 0;
     function drainProxy() {
-      if (!proxy || !proxyBytes) return;
-      try {
-        // Preserve the existing result stream and budget. Only the remote pipe feeds the journal.
-        const count = readSync(proxy.fd, proxyBytes, 0, proxyBytes.length, null);
-        if (count) stderr.collect(proxyBytes.subarray(0, count));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EAGAIN") interrupt();
+      if (proxy && proxyLog) proxyBytes = readLog(proxy.reader, proxyLog, proxyBytes);
+    }
+    function diagnosedRefusal() {
+      const direct = refusal(log.toString("utf8", 0, logBytes), target);
+      if (direct || !proxyLog || !proxyBytes) return direct;
+      // A failed jump closes the stream seen by every downstream client.
+      const text = proxyLog
+        .toString("utf8", 0, proxyBytes)
+        .replace(
+          /^(?:kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535)\r?\n/gm,
+          "",
+        );
+      for (const hop of target.proxyHops ?? []) {
+        const result = refusal(text, hop);
+        if (result) return result;
       }
     }
+
     const timer = setTimeout(() => interrupt("TIMEOUT"), timeoutMs);
     const poll = setInterval(() => {
       readDiagnostics();
@@ -417,7 +405,7 @@ export function openSsh(
       else if (interrupted || signal || code === null)
         result = interrupted ? { status: "unknown", reason: interrupted } : statusLost;
       else if (code === 255)
-        result = sawStdout ? statusLost : refusal(log.subarray(0, logBytes), target);
+        result = sawStdout || sent ? statusLost : (diagnosedRefusal() ?? statusLost);
       else {
         result = {
           status: "exited",

@@ -32,6 +32,15 @@ function plain(text: string) {
   return stripVTControlCharacters(text.replace(strings, "")).replace(/[\x1b\x80-\x9f]/gu, "");
 }
 
+function commandText(command: string) {
+  return JSON.stringify(command).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
+    character
+      .split("")
+      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join(""),
+  );
+}
+
 function formatOperation(entries: TerminalEntry[], server: string, at: number) {
   const { operation } = entries[0]!;
   let dispatch;
@@ -76,7 +85,7 @@ function formatOperation(entries: TerminalEntry[], server: string, at: number) {
   const time = terminalTimestamp(operation.sent?.at ?? operation.startedAt).slice(-8);
   const command = dispatch
     ? dispatch.kind === "ssh"
-      ? `${server}:~$ ${plain(dispatch.command)}`
+      ? `${server}:~$ ${commandText(dispatch.command)}`
       : `sftp> ${dispatch.direction === "read" ? "get" : "put"} ${plain(dispatch.path)}${dispatch.peerPath !== null ? ` · ${plain(dispatch.peerPath)}` : ""}`
     : operation.sent
       ? "[Начало операции вытеснено]"

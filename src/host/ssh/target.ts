@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdtemp, open, rmdir, unlink, type FileHandle } from "node:fs/promises";
+import { lstat, open, type FileHandle } from "node:fs/promises";
 import { isIP } from "node:net";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { Scope, Session, Target } from "../../application/session";
 import type { BeginTerminal } from "../../application/terminal";
 import { hasSelectedTarget, parseTargets } from "../../application/targets";
+import { closeSshInputs, pinSshInput, sshFdPath } from "./anonymous";
 import { systemTargetResolver, type SystemSsh, type PinnedTarget, type ReadConfig } from "./system";
 
 export type { PinnedTarget } from "./system";
@@ -28,7 +29,7 @@ const env = Object.freeze({ PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" });
 const exec = promisify(execFile);
 
 function fdPath(fd: FileHandle): string {
-  return `/proc/${process.pid}/fd/${fd.fd}`;
+  return sshFdPath(fd.fd);
 }
 
 function profilePath(directory: string, path: string): string {
@@ -393,52 +394,29 @@ function createProfileResolver({
     const current = () => hasSelectedTarget(session, scope, id);
     if (!target || !current()) throw new Error("SSH target is not granted");
     const root = await directoryHandle(settings.directory, true);
-    const handles: FileHandle[] = [];
-    let released: Promise<void> | undefined;
-    const release = () =>
-      (released ??= Promise.all(handles.map((handle) => handle.close())).then(() => {}));
+    const handles: number[] = [];
+    let released = false;
+    async function release() {
+      released = true;
+      closeSshInputs(handles);
+    }
     try {
-      const temporary = await mkdtemp("/tmp/server-debugger-ssh-");
-      // OpenSSH reopens these paths, so keep read-only descriptors without directory entries.
-      async function pin(bytes: Buffer): Promise<string> {
-        const path = join(temporary, "input");
-        const writer = await open(path, "wx", 0o600);
-        try {
-          await writer.writeFile(bytes);
-          await writer.chmod(0o400);
-          handles.push(await open(path, openInput));
-        } finally {
-          try {
-            await writer.close();
-          } finally {
-            await unlink(path);
-          }
-        }
-        return fdPath(handles.at(-1)!);
-      }
-
       const sources = new Map<string, Buffer>();
-      const snapshot = await (async () => {
-        try {
-          return await snapshotConfig(
-            settings,
-            target.alias,
-            async (path) => {
-              let bytes = sources.get(path);
-              if (!bytes) {
-                if (sources.size === maxResources)
-                  throw new Error("SSH profile has too many resources");
-                bytes = await readProfileFile(root, path);
-                sources.set(path, bytes);
-              }
-              return bytes;
-            },
-            pin,
-          );
-        } finally {
-          await rmdir(temporary);
-        }
-      })();
+      const snapshot = await snapshotConfig(
+        settings,
+        target.alias,
+        async (path) => {
+          let bytes = sources.get(path);
+          if (!bytes) {
+            if (sources.size === maxResources)
+              throw new Error("SSH profile has too many resources");
+            bytes = await readProfileFile(root, path);
+            sources.set(path, bytes);
+          }
+          return bytes;
+        },
+        async (bytes) => pinSshInput(bytes, handles),
+      );
 
       await checkSshBinary(sshPath);
 

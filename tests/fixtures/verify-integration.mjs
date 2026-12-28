@@ -12,7 +12,7 @@ export const integrationCases = {
   "ssh-trust": repeated(
     "ssh-trust",
     ["hostname honors the enrolled server and leaves trust files unchanged"],
-    ["trusted", "replaced"],
+    ["trusted", "replaced", "auth", "jump-auth", "agent-refused", "unconfirmed"],
   ),
   "ssh-exec": [
     ...repeated(

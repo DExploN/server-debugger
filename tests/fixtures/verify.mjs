@@ -58,7 +58,7 @@ export function fixture(fault) {
               }),
             );
           }
-          for (const file of ["plugin-launcher", "sandbox.node"])
+          for (const file of ["plugin-launcher", "sandbox.node", "ssh-io.node"])
             write(`dist/workers/${file}`, "fixture");
           sealBuild(root, fault === "stale-dist" ? previous : runId);
           if (fault === "changed-dist") write("dist/preload/index.cjs", "changed");

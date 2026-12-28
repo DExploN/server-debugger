@@ -19,7 +19,7 @@
 | --- | --- |
 | `main/index.cjs` | Проверяет профиль, открывает журнал сессии, создаёт окно, регистрирует обработчики IPC и загружает `app://ide/index.html` |
 | `preload/index.cjs` | Предоставляет странице методы чтения сессии и управления чатами через `window.ide` |
-| `workers/index.cjs` | Запускает QuickJS/WASM после проверки нативной политики. В Linux x86-64 рядом собираются `plugin-launcher` и `sandbox.node` |
+| `workers/index.cjs` | Запускает QuickJS/WASM после проверки нативной политики. В Linux x86-64 рядом собираются `plugin-launcher`, `sandbox.node` и нативный модуль анонимных дескрипторов SSH `ssh-io.node` |
 | `renderer/index.html` | Подключает локальную сборку и стили [рабочего окна](chats.md#рабочее-окно) |
 
 ## Окно и сессия

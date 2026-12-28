@@ -10,7 +10,7 @@ export const entries = {
   renderer: "index.html",
   workers: "index.cjs",
 };
-const workerBinaries = ["plugin-launcher", "sandbox.node"];
+const workerBinaries = ["plugin-launcher", "sandbox.node", "ssh-io.node"];
 
 export function buildOutputs(output) {
   const hash = createHash("sha256");

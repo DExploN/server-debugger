@@ -36,11 +36,6 @@ const [
 export const target = { id: "test-prod", alias: "test-prod" };
 export const fixtures = "/home/tester/fixtures";
 export const workRoot = "/home/tester/work";
-export const testIdentity = "00000000-0000-4000-8000-000000000001:1 1:2:1,1:2:2,1:2:3,1:2:4 1:2:5";
-
-export function readArguments(path: string) {
-  return ` -- '${path}' '${workRoot}' 'explicit' ''`;
-}
 const publicText = (value: string) => ({ value, sources: ["public"] as const });
 
 export async function fixture(
@@ -151,7 +146,6 @@ export async function fixture(
     }),
   });
   const attempts: string[] = [];
-  const probes: string[] = [];
   if (!options.live) {
     const config = [
       `Host ${target.alias}`,
@@ -170,12 +164,6 @@ export async function fixture(
     session,
     catalog,
     facts,
-    readBoundary(id, path) {
-      if (id !== target.id || path !== options.readPath || !path.startsWith(`${workRoot}/`)) {
-        return undefined;
-      }
-      return { targetId: id, namespace: { kind: "host", id }, root: workRoot, exclusions: [] };
-    },
     ...(aliases
       ? { system: { aliases } }
       : { profile: { directory, configFile: "config", targets: [target] } }),
@@ -224,23 +212,6 @@ updatehostkeys false
       assert.ok(args.includes("-T"));
       const sent = args.at(-1);
       assert.ok(sent);
-      if (sent.startsWith("exec /usr/bin/env -i LC_ALL=C /usr/bin/perl -e ")) {
-        const path = options.readPath;
-        assert.ok(path, "Unexpected SSH resource operation");
-        const boundaryArgs = readArguments(path);
-        if (sent.endsWith(boundaryArgs)) {
-          probes.push(path);
-          if (options.live) return launch(file, args, spawnOptions);
-          const child = channel();
-          queueMicrotask(() => finish(child, 0, `${testIdentity}\n`));
-          return child;
-        }
-        assert.ok(sent.includes(`${boundaryArgs} '`), "Expected a read bound to the fixture path");
-        const child = launch(file, args, spawnOptions);
-        if (child.pid !== undefined) attempts.push(`/usr/bin/cat ${path}`);
-        return child;
-      }
-
       const child = launch(file, args, spawnOptions);
       if (child.pid !== undefined) attempts.push(sent);
       return child;
@@ -272,7 +243,6 @@ updatehostkeys false
     directory,
     audit,
     attempts,
-    probes,
     prompts,
     pendingApprovals: approval.pendingCount,
     decide: approval.decide,

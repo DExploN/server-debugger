@@ -6,7 +6,6 @@ import { test } from "node:test";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import type { CommandArgument } from "../../src/contracts/command";
 import type { Facts } from "../../src/domain/policy";
-import type { ResourceBoundary } from "../../src/domain/resource";
 import { registerSourceImports } from "./source-imports.ts";
 
 const targets = [
@@ -21,14 +20,6 @@ const pageFile = "/home/tester/work/pages/line ; sample";
 const outsideFile = "/home/tester/work/pages/.env";
 const listing = "/home/tester/work/listing";
 const deniedDirectory = `${listing}/noread`;
-const blocked = [
-  "/var/log/nginx/final-link.log",
-  "/var/log/nginx/via-link/access.log",
-  "/var/log/nginx/hard-link.log",
-  "/home/tester/paths-alias/access.log",
-  "/var/log/nginx-other/access.log",
-  "/var/log/nginx/mutable/access.log",
-];
 const prod = "GET /index 200 ok\nGET /api/orders 502 timeout\nGET /api/cart 502 refused\n";
 const stage = "GET /health 200 stage\n";
 const marker = "t15-protected-marker";
@@ -36,8 +27,6 @@ const marker = "t15-protected-marker";
 await test("same name is not the same file", { skip: !live, timeout: 58_000 }, async (t) => {
   assert.equal(process.env.HOME, "/home/node");
   assert.equal(process.env.SD_OUT, "/output");
-  const trustedRoot = process.env.SD_PATHS_ROOT;
-  assert.ok(trustedRoot, "expected the controller's trusted log root");
 
   const hook = registerSourceImports();
   const [
@@ -50,12 +39,10 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     { createSession },
     { parseManifest },
     { evaluate },
-    { permits },
     { openAudit },
     { openSsh, prepareSshDiagnostics },
     { createSshCommands },
     { observeSshAliases },
-    { resolveResource, startResourceRead },
     { createTargetResolver },
   ] = await Promise.all([
     import("../../src/application/agent/diagnostic-catalog"),
@@ -67,12 +54,10 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     import("../../src/application/session"),
     import("../../src/contracts/plugin"),
     import("../../src/domain/policy"),
-    import("../../src/domain/resource"),
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/client"),
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/import"),
-    import("../../src/host/ssh/resource"),
     import("../../src/host/ssh/target"),
   ]).finally(() => hook.deregister());
 
@@ -148,7 +133,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     session,
     catalog,
     facts,
-    trustedRoot: (id) => (id === targets[0].id ? trustedRoot : undefined),
   });
   const execute = createExecution({
     ...ssh,
@@ -194,17 +178,8 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const resolveTarget = createTargetResolver({ system, sshPath, session });
   const target = await resolveTarget(scope, targets[0].id);
   try {
-    const boundary: ResourceBoundary = {
-      targetId: target.id,
-      namespace: { kind: "host", id: target.id },
-      root: "/home/tester/work",
-      exclusions: [],
-    };
-    const path = `${boundary.root}/current/rotation.log`;
     const { signal } = scope;
-    async function runFixture(
-      operation: "prepare-rotation" | "rotate" | "prepare-pages" | "change-pages",
-    ) {
+    async function runFixture(operation: "prepare-pages") {
       const result = await openSsh(
         Object.freeze({ target, command: `/bin/sh -s -- ${operation}`, stdin: script }),
         await prepareSshDiagnostics(),
@@ -266,11 +241,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     const outside = await read("outside-root", "test-prod", outsideFile);
     assert.ok(outside.status === "ok");
     assert.equal(outside.output?.stdout?.value, "SYNTHETIC=yes\n");
-    for (const blockedPath of blocked) {
-      const proof = await resolveResource(target, blockedPath, "read", { signal, trustedRoot });
-      assert.equal(permits(proof, "read"), false, blockedPath);
-    }
-
     const prodReply = await read("prod", "test-prod");
     const stageReply = await read("stage", "test-stage");
     assert.ok(!JSON.stringify([prodReply, stageReply]).includes(marker));
@@ -308,27 +278,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       assert.ok(!(await readFile(join(directory, name), "utf8")).includes(marker));
     }
 
-    await runFixture("prepare-rotation");
-    const oldProof = await resolveResource(target, path, "read", { boundary, signal });
-    assert.ok(permits(oldProof, "read"));
-    await runFixture("rotate");
-    assert.deepEqual(await startResourceRead(target, oldProof, { signal }), {
-      status: "exited",
-      code: 1,
-      stdout: "",
-      stderr: "",
-      truncated: false,
-    });
-    const freshProof = await resolveResource(target, path, "read", { boundary, signal });
-    assert.ok(permits(freshProof, "read"));
-    assert.notEqual(freshProof.evidence?.parent?.id, oldProof.evidence?.parent?.id);
-    assert.deepEqual(await startResourceRead(target, freshProof, { signal }), {
-      status: "exited",
-      code: 0,
-      stdout: "log after rotation\n",
-      stderr: "",
-      truncated: false,
-    });
     const longFile = await read("large", "test-prod", pageFile);
     assert.ok(longFile.status === "ok");
     assert.equal(longFile.output?.stdout?.value, "x".repeat(131071));
@@ -366,7 +315,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const evidence = {
     prod: prodText,
     stage: stageText,
-    denied: blocked.length,
     osDenied: true,
   };
   await writeFile("/output/paths.json", JSON.stringify(evidence), { flag: "wx" });

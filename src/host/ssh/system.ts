@@ -1,20 +1,29 @@
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { isIP } from "node:net";
 import type { Scope, Session, Target } from "../../application/session";
 import type { BeginTerminal } from "../../application/terminal";
 import { hasSelectedTarget } from "../../application/targets";
+import { closeSshInputs, pinSshInput } from "./anonymous";
 import type { observeSshAliases } from "./import";
 
-export interface PinnedTarget extends Target {
+export interface SshEndpoint {
+  readonly hostname: string;
+  readonly user: string;
+  readonly hostKeyAlias: string;
+  readonly knownHostsFile: string;
+}
+
+export interface PinnedTarget extends Target, SshEndpoint {
   readonly scope?: Scope;
   readonly terminal?: BeginTerminal;
   readonly proxyCommand?: string;
+  readonly proxyHops?: readonly SshEndpoint[];
   readonly identityFiles?: readonly string[];
-  readonly hostname: string;
-  readonly user: string;
   readonly port: number;
-  readonly hostKeyAlias: string;
-  readonly knownHostsFile: string;
   readonly sshPath: string;
   readonly args: readonly string[];
   readonly env: Readonly<NodeJS.ProcessEnv>;
@@ -32,7 +41,10 @@ export type ReadConfig = (
 ) => Promise<string>;
 
 export interface SystemSsh {
-  readonly aliases: Pick<ReturnType<typeof observeSshAliases>, "snapshot" | "refresh">;
+  readonly aliases: Pick<
+    ReturnType<typeof observeSshAliases>,
+    "snapshot" | "refresh" | "configuration"
+  >;
   readonly env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -46,6 +58,8 @@ const fixed = [
   "none",
   "-o",
   "BatchMode=yes",
+  "-o",
+  "PreferredAuthentications=publickey",
   "-o",
   "ClearAllForwardings=yes",
   "-o",
@@ -64,7 +78,102 @@ const fixed = [
   "CanonicalizeHostname=no",
   "-o",
   "VerifyHostKeyDNS=no",
+  "-o",
+  "LogVerbose=none",
+  "-o",
+  "LogLevel=ERROR",
 ];
+const copiedOptions = new Set(
+  `
+  addressfamily bindaddress bindinterface checkhostip compression connecttimeout connectionattempts
+  fingerprinthash hashknownhosts hostbasedacceptedalgorithms
+  gssapiauthentication gssapikexalgorithms gssapidelegatecredentials gssapitrustdns
+  gssapirenewalforcesrekey gssapiserveridentity gssapiclientidentity
+  identitiesonly kbdinteractiveauthentication kbdinteractivedevices passwordauthentication
+  preferredauthentications pubkeyauthentication tcpkeepalive serveralivecountmax serveraliveinterval
+  requiredrsasize ciphers hostkeyalgorithms kexalgorithms casignaturealgorithms macs
+  pubkeyacceptedalgorithms sendenv setenv ipqos rekeylimit
+`
+    .trim()
+    .split(/\s+/),
+);
+const agentOption = "identityagent";
+const inputOptions = [
+  "identityfile",
+  "certificatefile",
+  "userknownhostsfile",
+  "globalknownhostsfile",
+  "revokedhostkeys",
+];
+const routeOptions = new Set([
+  "host",
+  "hostname",
+  "port",
+  "user",
+  "hostkeyalias",
+  "proxyjump",
+  "proxycommand",
+  agentOption,
+  ...inputOptions,
+]);
+
+function effective(output: string) {
+  const fields = new Map<string, string[]>();
+  for (const line of output.trimEnd().split("\n")) {
+    const item = /^([a-z][a-z0-9]*) ([^\r\n]+)$/i.exec(line);
+    if (!item) throw new Error("Invalid effective SSH configuration");
+    const key = item[1]!.toLowerCase();
+    const values = fields.get(key) ?? [];
+    values.push(item[2]!);
+    fields.set(key, values);
+  }
+  return fields;
+}
+
+function optionPath(value: string): string {
+  const path = value.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
+  if (!isAbsolute(path) || !/^\/[a-z0-9_./+-]+$/i.test(path))
+    throw new Error("Unsupported SSH input path");
+  return path;
+}
+
+async function readInput(path: string, privateKey: boolean): Promise<Buffer | undefined> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    },
+  );
+  if (!file) return;
+  try {
+    const before = await file.stat({ bigint: true });
+    if (!before.isFile() || before.size > 128n * 1024n || (before.mode & 0o022n) !== 0n)
+      throw new Error("SSH input cannot be pinned");
+    const buffer = Buffer.alloc(Number(before.size) + 1);
+    const { bytesRead } = await file.read({ buffer });
+    const after = await file.stat({ bigint: true });
+    if (
+      BigInt(bytesRead) !== before.size ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs
+    )
+      throw new Error("SSH input changed during preparation");
+    const bytes = buffer.subarray(0, bytesRead);
+    if (
+      privateKey &&
+      before.uid === BigInt(process.getuid!()) &&
+      (before.mode & 0o077n) !== 0n &&
+      !/^(?:ssh|sk|ecdsa)-[a-z0-9@._-]+ [a-z0-9+/]+=*(?: [^\r\n]*)?\r?\n?$/i.test(
+        bytes.toString("utf8"),
+      )
+    )
+      throw new Error("Unsafe SSH identity file permissions");
+    return bytes;
+  } finally {
+    await file.close();
+  }
+}
+
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''").replaceAll("%", "%%") + "'";
 
 export function systemTargetResolver(
@@ -84,8 +193,11 @@ export function systemTargetResolver(
   async function route(
     alias: string,
     current: () => boolean,
-    chain: readonly string[] = [],
-    remaining: readonly string[] = [],
+    chain: readonly string[],
+    remaining: readonly string[],
+    configInput: string,
+    snapshots: Map<string, { path: string; bytes: Buffer } | undefined>,
+    handles: number[],
     override: readonly string[] = [],
   ): Promise<{
     args: string[];
@@ -95,21 +207,30 @@ export function systemTargetResolver(
     hostKeyAlias: string;
     knownHostsFile: string;
     proxyCommand?: string;
+    proxyHops?: readonly SshEndpoint[];
     key: string;
   }> {
     if (!safeHost.test(alias) || chain.includes(alias) || chain.length >= 8 || !current())
       throw new Error("SSH route is unavailable");
     const args = [...fixed, ...override];
-    const output = await readConfig(sshPath, ["-G", ...args, "--", alias], env);
-    const fields = new Map(
-      output
-        .trimEnd()
-        .split("\n")
-        .map((line) => {
-          const space = line.indexOf(" ");
-          return [line.slice(0, space), line.slice(space + 1)] as const;
-        }),
+    const output = await readConfig(sshPath, ["-G", "-F", configInput, ...args, "--", alias], env);
+    const values = effective(output);
+    const baseline = effective(
+      await readConfig(sshPath, ["-G", "-F", "/dev/null", ...args, "--", alias], env),
     );
+    const fields = new Map([...values].map(([key, entries]) => [key, entries[0]!]));
+    for (const [key, entries] of values) {
+      if (
+        !routeOptions.has(key) &&
+        !copiedOptions.has(key) &&
+        JSON.stringify(entries) !== JSON.stringify(baseline.get(key))
+      )
+        throw new Error(`Unsupported SSH setting: ${key}`);
+    }
+    for (const key of routeOptions) {
+      if (key !== "identityfile" && key !== "certificatefile" && (values.get(key)?.length ?? 0) > 1)
+        throw new Error(`Ambiguous SSH setting: ${key}`);
+    }
     const hostname = fields.get("hostname") ?? "";
     const user = fields.get("user") ?? "";
     const port = Number(fields.get("port"));
@@ -136,16 +257,96 @@ export function systemTargetResolver(
         ? configuredJumps.split(",")
         : [];
     let jumpKey: string | undefined;
-    let proxyCommand = proxy;
+    let proxyCommand: string | undefined;
+    let proxyHops: readonly SshEndpoint[] | undefined;
+    if ((proxy && proxy !== "none") || fields.get("proxyusefdpass") !== "no")
+      throw new Error("Cannot pin a custom SSH proxy");
+    const configuration: string[] = [
+      `Hostname ${hostname}`,
+      `User ${user}`,
+      `Port ${port}`,
+      ...(keyAlias === undefined ? [] : [`HostKeyAlias ${keyAlias}`]),
+    ];
+    for (const [key, entries] of values) {
+      if (!copiedOptions.has(key) || JSON.stringify(entries) === JSON.stringify(baseline.get(key)))
+        continue;
+      for (const value of entries) {
+        if (!/^[a-z0-9_@.,:*/+-]+(?: [a-z0-9_@.,:*/+-]+)*$/i.test(value))
+          throw new Error(`Unsupported SSH value: ${key}`);
+        if (key === "connecttimeout" && value === "none") continue;
+        if (key === "rekeylimit" && value === "0 0") continue;
+        configuration.push(`${key} ${value}`);
+      }
+    }
+
+    const resources = createHash("sha256");
+    async function snapshot(value: string, privateKey = false) {
+      if (value === "none" || value === "/dev/null") return undefined;
+      const path = optionPath(value);
+      const id = JSON.stringify([path, privateKey]);
+      if (!snapshots.has(id)) {
+        if (snapshots.size === 64) throw new Error("Too many SSH inputs");
+        const bytes = await readInput(path, privateKey);
+        snapshots.set(id, bytes && { bytes, path: pinSshInput(bytes, handles) });
+      }
+      const pinned = snapshots.get(id);
+      resources.update(JSON.stringify([id, pinned?.bytes.length])).update(pinned?.bytes ?? "");
+      return pinned?.path;
+    }
+    const explicitCertificates = values.get("certificatefile");
+    const certificates: string[] = [];
+    let identityCount = 0;
+    for (const value of values.get("identityfile") ?? []) {
+      const path = await snapshot(value, true);
+      if (path) {
+        configuration.push(`IdentityFile ${path}`);
+        identityCount++;
+      }
+      if (value !== "none" && value !== "/dev/null") {
+        const publicKey = await snapshot(`${value}.pub`, true);
+        if (!path && publicKey) {
+          configuration.push(`IdentityFile ${publicKey}`);
+          identityCount++;
+        }
+        if (!explicitCertificates) {
+          const certificate = await snapshot(`${value}-cert.pub`);
+          if (certificate) certificates.push(certificate);
+        }
+      }
+    }
+    if (!identityCount) configuration.push("IdentityFile none");
+    for (const value of explicitCertificates ?? []) {
+      const certificate = await snapshot(value);
+      if (certificate) certificates.push(certificate);
+    }
+    if (explicitCertificates && !certificates.length) certificates.push("none");
+    for (const certificate of certificates) configuration.push(`CertificateFile ${certificate}`);
+    let knownHostsFile = "none";
+    for (const key of ["userknownhostsfile", "globalknownhostsfile"]) {
+      const paths: string[] = [];
+      for (const value of fields.get(key)?.split(" ") ?? []) {
+        const path = await snapshot(value);
+        if (path) paths.push(path);
+      }
+      configuration.push(`${key} ${paths.length ? paths.join(" ") : "none"}`);
+      if (key === "userknownhostsfile" && paths.length) knownHostsFile = paths[0]!;
+    }
+    const revoked = fields.get("revokedhostkeys");
+    if (revoked && revoked !== "none") {
+      const path = await snapshot(revoked);
+      if (!path) throw new Error("SSH revoked host keys are unavailable");
+      configuration.push(`RevokedHostKeys ${path}`);
+    }
+    const agent = fields.get(agentOption) ?? "SSH_AUTH_SOCK";
+    if (agent !== "none" && (agent !== "SSH_AUTH_SOCK" || env.SSH_AUTH_SOCK))
+      throw new Error("Cannot pin the SSH agent endpoint");
+    configuration.push("IdentityAgent none");
+
+    const config = pinSshInput(Buffer.from(configuration.join("\n") + "\n"), handles);
     const pinned = [
+      "-F",
+      config,
       ...args,
-      "-o",
-      `Hostname=${hostname}`,
-      "-l",
-      user,
-      "-p",
-      String(port),
-      ...(keyAlias === undefined ? [] : ["-o", `HostKeyAlias=${keyAlias}`]),
       "-o",
       "RemoteCommand=none",
       "-o",
@@ -160,20 +361,35 @@ export function systemTargetResolver(
       );
       if (!jump || (jump[3] && (Number(jump[3]) < 1 || Number(jump[3]) > 65535)))
         throw new Error("Unsupported SSH jump endpoint");
-      const upstream = await route(jump[2]!, current, [...chain, alias], jumps.slice(0, -1), [
-        ...(jump[1] ? ["-l", jump[1]] : []),
-        ...(jump[3] ? ["-p", jump[3]] : []),
-      ]);
+      const upstream = await route(
+        jump[2]!,
+        current,
+        [...chain, alias],
+        jumps.slice(0, -1),
+        configInput,
+        snapshots,
+        handles,
+        [...(jump[1] ? ["-l", jump[1]] : []), ...(jump[3] ? ["-p", jump[3]] : [])],
+      );
       const endpoint = isIP(hostname) === 6 ? `[${hostname}]` : hostname;
       const forward = [sshPath, ...upstream.args, "-W", `${endpoint}:${port}`, "--", jump[2]!];
       proxyCommand = forward.map(quote).join(" ");
       pinned.push("-o", `ProxyCommand=${proxyCommand}`, "-o", "ProxyUseFdpass=no");
+      proxyHops = Object.freeze([
+        Object.freeze({
+          hostname: upstream.hostname,
+          user: upstream.user,
+          hostKeyAlias: upstream.hostKeyAlias,
+          knownHostsFile: upstream.knownHostsFile,
+        }),
+        ...(upstream.proxyHops ?? []),
+      ]);
       jumpKey = upstream.key;
     } else {
-      pinned.push("-o", `ProxyCommand=${proxy ?? "none"}`);
+      pinned.push("-o", "ProxyCommand=none");
     }
     const key = createHash("sha256")
-      .update(JSON.stringify([output, override, jumpKey]))
+      .update(JSON.stringify([output, override, jumpKey, resources.digest("hex")]))
       .digest("hex");
     return {
       args: pinned,
@@ -181,8 +397,8 @@ export function systemTargetResolver(
       user,
       port,
       hostKeyAlias: keyAlias ?? hostname,
-      knownHostsFile: fields.get("userknownhostsfile")?.split(" ")[0] ?? "",
-      ...(proxyCommand && proxyCommand !== "none" && { proxyCommand }),
+      knownHostsFile,
+      ...(proxyCommand && proxyHops && { proxyCommand, proxyHops }),
       key,
     };
   }
@@ -197,43 +413,65 @@ export function systemTargetResolver(
     if (!target || !current()) throw new Error("SSH target is not available");
 
     await checkBinary();
-    const { args, key, ...resolved } = await route(target.alias, current);
-    await aliases.refresh();
-    if (!current()) throw new Error("SSH configuration changed during preparation");
-    const nodeFingerprint = createHash("sha256")
-      .update(JSON.stringify([sshPath, env.SSH_AUTH_SOCK, key]))
-      .digest("hex");
-    const fingerprint = createHash("sha256")
-      .update(
-        JSON.stringify([scope.sessionId, scope.chatId, scope.generation, target, nodeFingerprint]),
-      )
-      .digest("hex");
-    Object.freeze(args);
-    let released = false;
-    const terminal: BeginTerminal = (kind, startedAt) =>
-      session.terminal.begin(scope, id, kind, startedAt);
-    return Object.freeze({
-      ...target,
-      ...resolved,
-      sshPath,
-      env,
-      fingerprint,
-      nodeFingerprint,
-      scope,
-      terminal,
-      current: () => !released && current(),
-      async refresh() {
-        await aliases.refresh();
-        return !released && current();
-      },
-      release() {
-        released = true;
-        return Promise.resolve();
-      },
-      get args() {
-        if (released || !current()) throw new Error("SSH route is no longer available");
-        return args;
-      },
-    });
+    const handles: number[] = [];
+    try {
+      const input = await aliases.configuration((bytes) => pinSshInput(bytes, handles));
+      const { args, key, ...resolved } = await route(
+        target.alias,
+        current,
+        [],
+        [],
+        input,
+        new Map(),
+        handles,
+      );
+      await aliases.refresh();
+      if (!current()) throw new Error("SSH configuration changed during preparation");
+      const nodeFingerprint = createHash("sha256")
+        .update(JSON.stringify([sshPath, key]))
+        .digest("hex");
+      const fingerprint = createHash("sha256")
+        .update(
+          JSON.stringify([
+            scope.sessionId,
+            scope.chatId,
+            scope.generation,
+            target,
+            nodeFingerprint,
+          ]),
+        )
+        .digest("hex");
+      Object.freeze(args);
+      let released = false;
+      const terminal: BeginTerminal = (kind, startedAt) =>
+        session.terminal.begin(scope, id, kind, startedAt);
+      return Object.freeze({
+        ...target,
+        ...resolved,
+        sshPath,
+        env,
+        fingerprint,
+        nodeFingerprint,
+        scope,
+        terminal,
+        current: () => !released && current(),
+        async refresh() {
+          await aliases.refresh();
+          return !released && current();
+        },
+        release() {
+          released = true;
+          closeSshInputs(handles);
+          return Promise.resolve();
+        },
+        get args() {
+          if (released || !current()) throw new Error("SSH route is no longer available");
+          return args;
+        },
+      });
+    } catch (error) {
+      closeSshInputs(handles);
+      throw error;
+    }
   };
 }

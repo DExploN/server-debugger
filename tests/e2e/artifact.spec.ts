@@ -19,7 +19,7 @@ test("starts and closes the current portable application from an isolated direct
   };
   expect(manifest.runId).toBe(runId);
   const workers = join(appPath, "dist/workers");
-  for (const component of ["index.cjs", "plugin-launcher", "sandbox.node"])
+  for (const component of ["index.cjs", "plugin-launcher", "sandbox.node", "ssh-io.node"])
     await expect(access(join(workers, component))).resolves.toBeUndefined();
   await expect(access(join(workers, "plugin-install"))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(access("/workspace/src")).rejects.toMatchObject({ code: "ENOENT" });

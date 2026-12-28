@@ -16,26 +16,6 @@ case "${1-}" in
         ln -s -- nested listing/link
         exit 0
         ;;
-    change-pages)
-        chmod 700 -- /home/tester/work/listing/noread
-        touch /home/tester/work/listing/a501
-        exit 0
-        ;;
-    prepare-rotation)
-        test "$(id -un)" = tester
-        cd /home/tester/work
-        mkdir -- current
-        printf '%s\n' 'log before rotation' > current/rotation.log
-        exit 0
-        ;;
-    rotate)
-        test "$(id -un)" = tester
-        cd /home/tester/work
-        mv -nT -- current previous
-        mkdir -- current
-        printf '%s\n' 'log after rotation' > current/rotation.log
-        exit 0
-        ;;
 esac
 
 for directory in / /var /var/log /var/log/nginx; do

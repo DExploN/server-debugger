@@ -276,6 +276,7 @@ function runContainer(step, target) {
   }
   const pattern = target?.names.map(escapePattern).join("|");
   if (["unit", "ui", "codex-isolation"].includes(step)) {
+    if (step === "unit" && target && run("build:plugin-sandbox").exitCode !== 0) return 1;
     const list = (...options) =>
       collect("pnpm", [
         "exec",

@@ -11,7 +11,7 @@ import {
 import { sshReadPath } from "../../domain/pipeline";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { DataClass } from "../../domain/disclosure";
-import { quoteWord } from "./resource";
+import { quoteWord } from "./word";
 import { openSsh, prepareSshDiagnostics, type SshResult, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
 import { checkedCommand } from "./checked-command";

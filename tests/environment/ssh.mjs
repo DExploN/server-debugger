@@ -1,3 +1,5 @@
+import { traceArgs } from "../fixtures/ssh-trace.mjs";
+
 const runner = "test-runner";
 const clientDir = "/home/node/.ssh";
 const serverDir = "/home/tester/.ssh";
@@ -19,7 +21,7 @@ export function writeFile(run, service, path, input) {
   return run.exec(service, ["sh", "-ec", 'umask 077; cat > "$1"', "sh", path], { input });
 }
 
-export async function prepareSsh(run, nodes, serverOptions = () => []) {
+export async function prepareSsh(run, nodes, serverOptions = () => [], trace) {
   if (nodes !== 1 && nodes !== 2) throw new Error("Expected one or two SSH nodes");
   const active = targets.slice(0, nodes);
   const aliases = active.map(({ alias }) => alias);
@@ -64,6 +66,7 @@ Host ${aliases.join(" ")}
 
   for (const { service } of active) {
     await run.exec(service, [
+      ...(trace ? ["/usr/bin/strace", "-D", ...traceArgs, "-o", trace, "--"] : []),
       "/usr/sbin/sshd",
       "-f",
       "/etc/ssh/server-debugger-sshd_config",

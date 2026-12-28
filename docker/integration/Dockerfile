@@ -25,7 +25,7 @@ FROM ${DESKTOP_IMAGE}
 
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-client=1:9.2p1-2+deb12u10 \
+    && apt-get install -y --no-install-recommends openssh-client=1:9.2p1-2+deb12u10 strace \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o node -g node /output \
     && chown root:root /workspace && chmod 755 /workspace \

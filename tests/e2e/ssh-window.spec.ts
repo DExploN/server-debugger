@@ -9,6 +9,7 @@ import { declineReasonMaxLength } from "../../src/contracts/approval";
 import { createSession } from "../../src/application/session";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { fakeProvider } from "../fixtures/codex/provider";
+import { sshCommands } from "../fixtures/ssh-trace.mjs";
 import { windowFixture } from "../fixtures/ssh-window.mjs";
 import { privateDesktopEnv, test } from "./desktop-fixture";
 
@@ -165,9 +166,16 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
 
   const provider = await fakeProvider(script.respond);
   const packagePath = "/output/package";
+  const trace = join(dirname(profile), "ssh-window.trace");
+  const launcher = join(dirname(profile), "trace-start");
+  await writeFile(
+    launcher,
+    `#!/bin/sh\nexec /usr/bin/strace -D -f -xx -s 131072 -e trace=execve -o "${trace}" -- "${packagePath}/start" "$@"\n`,
+    { mode: 0o700 },
+  );
   const launch = () =>
     _electron.launch({
-      executablePath: join(packagePath, "start"),
+      executablePath: launcher,
       chromiumSandbox: false,
       env: {
         ...env,
@@ -372,7 +380,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await declineWithoutReason();
       await answer("Решение Перезапуск сервисов");
 
-      const approved = `cat >> '${effectPath}'`;
+      const approved = `cat >> '${effectPath}';\n# \x1b[31m \x7f \u0085`;
       const stdin = effects.allow + "\n";
       await proposal("Отклоняем", "test-stage", approved, "deny", stdin);
       await declineWithoutReason();
@@ -394,8 +402,33 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await expect(terminal).not.toContainText(effects.allow);
       await tab("test-stage").click();
       await expect(blocks).toHaveCount(2);
-      await expect(commands.first()).toHaveText(approved);
       expect(await commands.first().textContent()).toBe(approved);
+      const launched: { alias: string; command: string }[] = sshCommands(
+        await readFile(trace, "utf8"),
+      );
+      expect(launched.filter(({ alias }) => alias === "test-stage")).toEqual([
+        { alias: "test-stage", command: approved },
+        { alias: "test-stage", command: await commands.nth(1).textContent() },
+      ]);
+      expect(
+        launched.filter(({ alias }) => alias === "test-prod").map(({ command }) => command),
+      ).toHaveLength(2);
+      await commands.first().evaluate((node) => {
+        const selection = window.getSelection()!;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await page.keyboard.press("Control+c");
+      expect(await desktop.evaluate(({ clipboard }) => clipboard.readText())).toBe(approved);
+
+      await terminal.getByRole("button", { name: "Свернуть терминал" }).click();
+      await page.getByRole("button", { name: "Терминал", exact: true }).click();
+      await tab("test-stage").click();
+      expect(await commands.first().textContent()).toBe(
+        launched.find(({ alias }) => alias === "test-stage")?.command,
+      );
       await expect(commands.nth(1)).toContainText(effectPath);
       expect(await blocks.nth(1).getByLabel("Стандартный вывод").textContent()).toBe(
         effects.allow + "\n",
@@ -482,7 +515,12 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await expect(download).toBeEnabled();
       const exported = await readFile(exportPath, "utf8");
       expect(exported).toContain("Server: test-stage\n");
-      expect(exported).toContain(approved);
+      const encoded = /test-stage:~\$ ("[^\n]+")/.exec(exported)?.[1];
+      assert(encoded, "Expected one reversible command string in the export");
+      expect(JSON.parse(encoded)).toBe(approved);
+      expect(encoded).not.toContain("\x1b");
+      expect(encoded).not.toContain("\x7f");
+      expect(encoded).not.toContain("\u0085");
       expect(exported).toContain(effects.allow + "\n");
       expect(exported).toContain("[exit 0 | ");
       for (const marker of [readMarker, effects.deny, effects.revoke, feedbackMarker, revokedDraft])

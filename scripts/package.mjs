@@ -88,7 +88,9 @@ try {
   for (const file of [
     join(staging, "server-debugger"),
     node,
-    ...["plugin-launcher", "sandbox.node"].map((name) => join(dist, "workers", name)),
+    ...["plugin-launcher", "sandbox.node", "ssh-io.node"].map((name) =>
+      join(dist, "workers", name),
+    ),
   ]) {
     const linked = execFileSync("/usr/bin/ldd", [file], {
       encoding: "utf8",

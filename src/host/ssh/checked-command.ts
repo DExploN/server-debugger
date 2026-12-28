@@ -1,7 +1,7 @@
 import type { PreparedCommand } from "../../application/ports";
 import { commandParts } from "../../application/command-input";
 import type { CommandArgument, CommandCall } from "../../contracts/command";
-import { quoteWord } from "./resource";
+import { quoteWord } from "./word";
 
 export function checkedCommand({ input, composition }: PreparedCommand): string {
   function argument(word: CommandArgument) {

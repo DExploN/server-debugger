@@ -5,16 +5,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { setInterval as interval } from "node:timers/promises";
-import {
-  channel,
-  finish,
-  fixture,
-  fixtures,
-  readArguments,
-  target,
-  testIdentity,
-  workRoot,
-} from "./ssh-exec-fixture.ts";
+import { channel, finish, fixture, fixtures, target, workRoot } from "./ssh-exec-fixture.ts";
 
 const live = process.env.SD_SSH_READY === "ssh-exec";
 
@@ -40,18 +31,11 @@ await substitutedTest(
       t,
       (_file, args) => {
         const child = channel();
-        if (args.at(-1)?.endsWith(`${readArguments(readPath)} '${testIdentity}'`)) {
-          readFile(journalPath, "utf8").then(
-            (text) => finish(child, 0, text),
-            () => finish(child, 1),
-          );
-        } else {
-          assert.equal(args.at(-1), `${fixtures}/append-wait.sh ${marker} marker`);
-          appendFile(journalPath, `${marker}\n`).then(
-            () => started.resolve(child),
-            (error: unknown) => started.reject(error),
-          );
-        }
+        assert.equal(args.at(-1), `${fixtures}/append-wait.sh ${marker} marker`);
+        appendFile(journalPath, `${marker}\n`).then(
+          () => started.resolve(child),
+          (error: unknown) => started.reject(error),
+        );
         return child;
       },
       "/home/tester/fixtures/append-wait.sh t14-durable-marker marker",
@@ -71,24 +55,11 @@ await substitutedTest(
       (await run.invokeTool("forbidden-read", "/usr/bin/cat /home/tester/work/other")).status,
       "denied",
     );
-    assert.deepEqual(run.probes, []);
-    const verified = await run.invokeTool("verify", verify);
-    assert.deepEqual(run.probes, [readPath, readPath]);
-    assert.deepEqual(run.attempts, [`${fixtures}/append-wait.sh ${marker} marker`, verify]);
-    const prompt = run.prompts.at(-1);
-    assert.equal(prompt?.effect, "read");
-    assert.ok(prompt.warning);
-    assert.deepEqual(prompt.action.resources, [
-      { kind: "file", access: "read", targetId: target.id, path: readPath },
-    ]);
-    assert.equal(verified.status, "ok");
-    assert.ok("output" in verified);
-    assert.equal(verified.output?.stdout?.value, `${marker}\n`);
-    const entries = await run.audit.entries({});
-    const lost = entries.find(({ status }) => status === "unknown");
-    const read = entries.find(({ status }) => status === "ok");
-    assert.ok(lost && read);
-    assert.ok(read.seq > lost.seq);
+    assert.deepEqual(await run.invokeTool("verify", verify), {
+      status: "denied",
+      code: "PREPARE_FAILED",
+    });
+    assert.deepEqual(run.attempts, [`${fixtures}/append-wait.sh ${marker} marker`]);
     assert.equal(await readFile(journalPath, "utf8"), `${marker}\n`);
   },
   5000,
@@ -403,7 +374,6 @@ if (live) {
     }
 
     const reply = await pending;
-    assert.deepEqual(run.probes, []);
     assert.deepEqual(run.attempts, [command]);
     const first = (await run.audit.entries({}))[0];
     assert.ok(first);
@@ -426,14 +396,11 @@ if (live) {
       });
       assert.deepEqual(await run.invokeTool(marker), { status: "unknown" });
       assert.deepEqual(run.attempts, [command]);
-      const reconciliation = await run.invokeTool("verify", verify);
-      assert.deepEqual(run.probes, [path, path]);
-      assert.equal(reconciliation.status, "ok");
-      assert.ok("output" in reconciliation);
-      assert.equal(reconciliation.output?.stdout?.value, `${marker}\n`);
-      const verified = (await run.audit.entries({})).find(({ status }) => status === "ok");
-      assert.ok(verified && verified.seq > first.seq);
-      assert.deepEqual(run.attempts, [command, verify]);
+      assert.deepEqual(await run.invokeTool("verify", verify), {
+        status: "denied",
+        code: "PREPARE_FAILED",
+      });
+      assert.deepEqual(run.attempts, [command]);
     }
     await writeFile(`${evidence}.json`, JSON.stringify({ scenario, marker }), { flag: "wx" });
   });
