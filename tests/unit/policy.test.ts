@@ -79,7 +79,7 @@ test("revokes the whole checked call with its source grant", ({ onTestFinished }
           {
             _substitution: {
               toolId: "_pipeline",
-              revision: "3",
+              revision: "4",
               args: [call(reader, ["/var/log/public-pattern"]), call(filter, ["-n", "1"])],
             },
           },

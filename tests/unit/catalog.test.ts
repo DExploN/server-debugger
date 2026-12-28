@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
+import dockerExecManifest from "../../plugins/docker-exec/plugin.json";
 import dockerInspectManifest from "../../plugins/docker-inspect/plugin.json";
 import dockerLogsManifest from "../../plugins/docker-logs/plugin.json";
 import dockerPsManifest from "../../plugins/docker-ps/plugin.json";
@@ -254,7 +255,7 @@ test("catalog is not authority", async ({ profile }) => {
           toolId: "hostname",
           identity: JSON.stringify([
             { kind: "utility", toolId: "hostname", revision: tool.revision, args: [] },
-            [JSON.stringify(["5", "hostname", "hostname", ["-I", "-f", "-s"]])],
+            [JSON.stringify(["6", "hostname", "hostname", ["-I", "-f", "-s"]])],
           ]),
         },
       }),
@@ -555,7 +556,7 @@ async function checkFilePlan(profile: string, manifest: typeof catManifest | typ
             toolId: manifest.id,
             identity: JSON.stringify([
               { kind: "utility", toolId: manifest.id, revision: tool.revision, args: [path] },
-              [JSON.stringify(["5", manifest.id, manifest.id, manifest.allowedArgs.toSorted()])],
+              [JSON.stringify(["6", manifest.id, manifest.id, manifest.allowedArgs.toSorted()])],
             ]),
           },
         });
@@ -599,7 +600,7 @@ test("internal command preparation binds target, revisions and the host repeat k
   const headRevision = catalog.describe(scope, "head")!.revision;
   const request = {
     toolId: "_pipeline",
-    revision: "3",
+    revision: "4",
     args: {
       target: prod.alias,
       args: [
@@ -623,7 +624,7 @@ test("internal command preparation binds target, revisions and the host repeat k
     input: {
       targetId: prod.id,
       target: prod.alias,
-      command: { kind: "pipeline", toolId: "_pipeline", revision: "3", args: request.args.args },
+      command: { kind: "pipeline", toolId: "_pipeline", revision: "4", args: request.args.args },
     },
   });
   if (prepared.status !== "prepared") throw new Error("Expected prepared command");
@@ -668,7 +669,7 @@ test("internal command preparation binds target, revisions and the host repeat k
   expect(prepare("call", request, guard)).toEqual({ status: "denied", code: "STALE" });
   expect(diagnostic.describe(scope, "pipeline")).toBeUndefined();
   expect(diagnostic.describe(scope, "_pipeline")).toMatchObject({
-    revision: "3",
+    revision: "4",
     input: { required: ["target", "args"], additionalProperties: false },
   });
   const head = diagnostic.describe(scope, "head")!;
@@ -702,7 +703,7 @@ test("Codex checks repeats and preserves an in-flight command across unrelated t
   });
   const command = {
     toolId: "_pipeline",
-    revision: "3",
+    revision: "4",
     args: {
       target: prod.alias,
       args: [
@@ -801,6 +802,7 @@ test("Codex describes checked arguments from the same option lists as execution"
   const ids = [
     "cat",
     "df",
+    "docker-exec",
     "docker-inspect",
     "docker-logs",
     "docker-ps",
@@ -880,6 +882,10 @@ test("Docker read tools pin the local engine, argument boundaries and current ch
   const ps = catalog.registerStock(dockerPsManifest, "fixture");
   const inspect = catalog.registerStock(dockerInspectManifest, "fixture");
   const logs = catalog.registerStock(dockerLogsManifest, "fixture");
+  const exec = catalog.registerStock(dockerExecManifest, "fixture");
+  const cat = catalog.registerStock(catManifest, "fixture");
+  const grep = catalog.registerStock(grepManifest, "fixture");
+  const head = catalog.registerStock(headManifest, "fixture");
   const request = (
     id: string,
     tool: Pick<typeof logs, "id" | "revision">,
@@ -889,10 +895,18 @@ test("Docker read tools pin the local engine, argument boundaries and current ch
 
   const docker = "exec docker --host=unix:///var/run/docker.sock";
   const containerId = "a".repeat(64);
+  const read = {
+    toolId: cat.id,
+    revision: cat.revision,
+    args: [{ _concat: ["/var/log/it's a directory/", { _raw: "access.log" }] }],
+  };
+  const dockerRead = { toolId: exec.id, revision: exec.revision, args: ["nginx", read] };
+  const dockerReadWords = "exec -- 'nginx' cat -- '/var/log/it'\\''s a directory/access.log'";
   for (const [id, tool, args, command] of [
     ["running", ps, [], "ps"],
     ["all", ps, ["-a"], "ps '-a'"],
     ["inspect", inspect, ["--", "worker_1"], "container inspect -- 'worker_1'"],
+    ["exec", exec, dockerRead.args, dockerReadWords],
     [
       "logs",
       logs,
@@ -905,6 +919,46 @@ test("Docker read tools pin the local engine, argument boundaries and current ch
     if (prepared.status !== "prepared") throw new Error("Expected prepared Docker command");
     expect(checkedCommand(prepared)).toBe(`${docker} ${command}`);
   }
+  const pipelineRevision = diagnostic.describe(scope, "_pipeline")?.revision;
+  if (!pipelineRevision) throw new Error("Expected pipeline revision");
+  const external = request("external", { id: "_pipeline", revision: pipelineRevision }, [
+    dockerRead,
+    { toolId: grep.id, revision: grep.revision, args: ["500"] },
+    { toolId: head.id, revision: head.revision, args: ["-n", "20"] },
+  ]);
+  if (external.status !== "prepared") throw new Error("Expected prepared Docker pipeline");
+  expect(checkedCommand(external)).toBe(
+    `docker --host=unix:///var/run/docker.sock ${dockerReadWords} 2>/dev/null | grep -- '500' 2>/dev/null | head '-n' '20' 2>/dev/null`,
+  );
+  expect(external.composition.limits(external.input.command).maxBytes).toBe(4096);
+
+  expect(request("missing-file", exec, ["worker", { ...read, args: [] }])).toMatchObject({
+    status: "denied",
+    code: "INVALID",
+    reason: expect.stringContaining("absolute path"),
+  });
+  expect(
+    request("stdin-required", exec, [
+      "worker",
+      { toolId: grep.id, revision: grep.revision, args: ["500"] },
+    ]),
+  ).toMatchObject({ status: "denied", code: "INVALID" });
+  expect(request("nested-stale", exec, ["worker", { ...read, revision: "old" }])).toEqual({
+    status: "denied",
+    code: "STALE",
+  });
+  const nestedRevoked = vi.fn();
+  onTestFinished(external.guard.subscribe(nestedRevoked));
+  expect(external.guard.current()).toBe(true);
+  catalog.observe(cat.id);
+  expect(nestedRevoked).toHaveBeenCalled();
+  expect(external.claim()).toBe(false);
+  catalog.remove(cat.id);
+  expect(external.claim()).toBe(false);
+  expect(request("after-nested-republish", exec, dockerRead.args)).toEqual({
+    status: "denied",
+    code: "STALE",
+  });
 
   const [template] = dockerLogsManifest.templates;
   for (const change of [
@@ -1008,7 +1062,7 @@ test("checked command catalog rejects widened declarations and validates every c
   const guard = { current: () => true, subscribe: () => () => {} };
   const command = (toolId: string, args: readonly unknown[]) => ({
     toolId,
-    revision: toolId === "_pipeline" ? "3" : catalog.describe(scope, toolId)!.revision,
+    revision: toolId === "_pipeline" ? "4" : catalog.describe(scope, toolId)!.revision,
     args,
   });
   const request = (id: string, { toolId, revision, args }: ReturnType<typeof command>) =>

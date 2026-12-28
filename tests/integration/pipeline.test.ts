@@ -170,6 +170,8 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     },
   );
   const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: invoke });
+  const pipelineRevision = diagnostic.describe(scope, "_pipeline")?.revision;
+  assert.ok(pipelineRevision);
   const binding = { profileId: "pipeline", scope, threadId: "dialog", turnId: "turn" };
   const guard = { current: () => true, subscribe: () => () => {} };
   async function executePublic(
@@ -196,7 +198,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     session.setServers(other, [target.id], session.snapshot().revision);
     const call = (toolId: string, args: readonly unknown[]) => ({
       toolId,
-      revision: toolId === "_pipeline" ? "3" : revisions.get(toolId)!,
+      revision: toolId === "_pipeline" ? pipelineRevision : revisions.get(toolId)!,
       args,
     });
     const input = ({ toolId, revision, args }: ReturnType<typeof call>) => ({
@@ -368,7 +370,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     : {
         key,
         toolId: "_pipeline",
-        revision: "3",
+        revision: pipelineRevision,
         args: {
           target: target.alias,
           args: stages,

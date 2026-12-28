@@ -88,10 +88,11 @@ export async function startReadCommand(
     await diagnostics?.close();
   }
   if (result.status !== "exited") return commandFailure(result, reportRefusal);
-  const utility = input.command.kind === "utility" ? input.command : undefined;
-  const ok = result.code === 0 || (utility?.toolId === "grep" && result.code === 1);
+  const root = input.command;
+  const utility = root.kind === "dockerExec" ? root.args[1] : root;
+  const ok = result.code === 0 || (root.toolId === "grep" && result.code === 1);
   const exit = { code: result.code, ...(result.truncated && { truncated: true as const }) };
-  if (utility?.toolId === "hostname") {
+  if (utility.toolId === "hostname" && (root.kind !== "dockerExec" || ok)) {
     const value = result.stdout.replace(/\r?\n$/, "");
     const addresses = utility.args.some((arg) => typeof arg === "string" && /^-I+$/.test(arg));
     const valid = addresses

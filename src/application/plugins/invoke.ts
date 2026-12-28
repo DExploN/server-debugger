@@ -1,4 +1,5 @@
 import { createCommandTurn } from "../agent/command-turn";
+import { commandCalls } from "../command-input";
 import { commandPipelineRevision } from "../pipeline";
 import type {
   PluginInvocation,
@@ -183,7 +184,10 @@ export function createToolInvoker(
       if (prepared.status !== "prepared") return prepared;
       if (!session.authorizedTargets(scope).has(prepared.input.targetId))
         return { status: "denied", code: "DENIED" };
-      if (toolId === "printenv" && (!options.diagnostic || pluginRecipient))
+      if (
+        (!options.diagnostic || pluginRecipient) &&
+        [...commandCalls(prepared.input.command)].some(({ call }) => call.toolId === "printenv")
+      )
         return { status: "denied", code: "DENIED" };
       const reply = await execute(prepared.scope, {
         key: { ...call.key, actionId },

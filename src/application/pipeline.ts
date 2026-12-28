@@ -1,4 +1,4 @@
-import type { CommandArgument, CommandCall, UtilityCall } from "../contracts/command";
+import type { CommandArgument, CommandCall, CommandStage } from "../contracts/command";
 import type { DataClass } from "../domain/disclosure";
 import type { PipelineLimits } from "../domain/pipeline";
 import { checkReadCommand } from "../domain/policy";
@@ -7,7 +7,7 @@ import { limitPipelineOutput } from "./pipeline-contract";
 import type { Scope } from "./session";
 import type { createCatalog } from "./plugins/catalog";
 
-export const commandPipelineRevision = "3";
+export const commandPipelineRevision = "4";
 
 export type ClassifyArgumentSource = (scope: Scope, source: CommandCall) => DataClass;
 type CheckedUtility = Extract<
@@ -22,8 +22,9 @@ export function planReadCommand(
   classifyArgument: ClassifyArgumentSource | undefined,
 ) {
   const calls = [...commandCalls(root)];
-  const tools = new Map<UtilityCall, NonNullable<ReturnType<typeof catalog.describe>>>();
-  const commands = new Map<UtilityCall, CheckedUtility>();
+  const composed = calls.length > (root.kind === "dockerExec" ? 2 : 1);
+  const tools = new Map<CommandStage, NonNullable<ReturnType<typeof catalog.describe>>>();
+  const commands = new Map<CommandStage, CheckedUtility>();
   const limits = new Map<CommandCall, PipelineLimits>();
   const sources: CommandCall[] = [];
   const invalid = (reason: string) => ({ status: "denied", code: "INVALID", reason }) as const;
@@ -55,14 +56,14 @@ export function planReadCommand(
         templateArgs: template?.args,
         allowedArgs: tool.allowedArgs,
       },
-      call.args,
+      call.kind === "dockerExec" ? [call.args[0]] : call.args,
       stdin,
     );
     if (!checked.ok) return invalid(checked.reason);
-    if (calls.length > 1 && checked.id === "printenv")
+    if (composed && checked.id === "printenv")
       return invalid("Environment values are forbidden in composed commands");
     if (
-      calls.length > 1 &&
+      composed &&
       checked.id === "hostname" &&
       checked.args.some((arg) => typeof arg === "string" && /^-I+$/.test(arg))
     )
@@ -85,6 +86,10 @@ export function planReadCommand(
     }
     const tool = tools.get(call)!;
     let budget: PipelineLimits = { maxBytes: tool.result.maxBytes, streams: tool.streams };
+    if (call.kind === "dockerExec") {
+      limits.set(call, limitPipelineOutput(budget, limits.get(call.args[1])!));
+      continue;
+    }
     for (const word of call.args) {
       for (const part of commandParts(word)) {
         if (typeof part === "string" || !("_substitution" in part)) continue;
@@ -101,9 +106,9 @@ export function planReadCommand(
 
   return {
     status: "planned",
-    composed: calls.length > 1,
+    composed,
     ruleKeys: Object.freeze([...commands.values()].map(({ key }) => key)),
-    command: (call: UtilityCall) => commands.get(call)!,
+    command: (call: CommandStage) => commands.get(call)!,
     limits: (call: CommandCall) => limits.get(call)!,
     current: () =>
       [...tools.keys()].every(

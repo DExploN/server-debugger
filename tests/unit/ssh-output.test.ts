@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import cat from "../../plugins/cat/plugin.json";
 import df from "../../plugins/df/plugin.json";
+import dockerExec from "../../plugins/docker-exec/plugin.json";
 import du from "../../plugins/du/plugin.json";
 import grep from "../../plugins/grep/plugin.json";
 import head from "../../plugins/head/plugin.json";
@@ -154,7 +155,7 @@ function commandFixture(manifest: unknown, ...children: unknown[]) {
   );
   const call = (toolId: string, args: readonly unknown[]) => ({
     toolId,
-    revision: toolId === "_pipeline" ? "3" : revisions.get(toolId)!,
+    revision: toolId === "_pipeline" ? "4" : revisions.get(toolId)!,
     args,
   });
   return {
@@ -317,6 +318,27 @@ function assertPrepared(
   if (result.status !== "prepared") throw new Error(JSON.stringify(result));
 }
 
+test("a standalone Docker exec retains the Docker failure status and stderr", async () => {
+  const { session, call, prepare } = commandFixture(dockerExec, grep);
+  onTestFinished(() => session.close());
+  const prepared = prepare(["nginx", call("grep", ["-F", "500", "/fixture/log"])]);
+  assertPrepared(prepared);
+  const { child, spawn } = transport();
+  spawn.mockImplementation(() => {
+    queueMicrotask(() => {
+      child.stdout.end();
+      child.stderr.end("Docker engine: container is no longer running\n");
+      child.emit("close", 1, null);
+    });
+    return child;
+  });
+  await expect(startReadCommand(target, prepared, { spawn })).resolves.toMatchObject({
+    status: "error",
+    code: 1,
+    stderr: { value: "Docker engine: container is no longer running\n", sources: ["private"] },
+  });
+});
+
 test("maps checked compositions to exact SSH commands", async () => {
   const { session, scope, catalog, call, prepareCall } = commandFixture(
     ls,
@@ -447,7 +469,7 @@ test("rejects unsupported compositions and stale commands before transport", () 
     { ...pipeline, revision: "2" },
     {
       ...pipeline,
-      args: [{ ...read, revision: read.revision.replace(/^5-/, "4-") }, pipeline.args[1]],
+      args: [{ ...read, revision: read.revision.replace(/^6-/, "5-") }, pipeline.args[1]],
     },
   ].entries()) {
     expect(prepareCall(stale, `stale-${index}`)).toMatchObject({

@@ -20,7 +20,21 @@ const dockerSubcommands = {
   "docker-ps": ["ps"],
   "docker-inspect": ["container", "inspect"],
   "docker-logs": ["logs"],
+  "docker-exec": ["exec"],
 } as const;
+
+export const dockerExecUtilities = [
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "grep",
+  "printenv",
+  "ps",
+  "df",
+  "du",
+  "hostname",
+] as const;
 
 export function isDockerReadId(id: string): id is keyof typeof dockerSubcommands {
   return Object.hasOwn(dockerSubcommands, id);
@@ -43,6 +57,12 @@ const rules = {
       "Read a finite log snapshot for one literal container name or ID. Use --since=24h or a timestamp and --tail=500 to narrow it.",
     flags: "",
     values: "--since --tail",
+  },
+  "docker-exec": {
+    description:
+      'Run one checked utility directly inside a running container. Example args: ["nginx",{"toolId":"cat","revision":"CURRENT","args":["/var/log/nginx/access.log"]}]. Use alone or as the first stage of an outer pipeline.',
+    flags: "",
+    values: "",
   },
   ls: {
     description: "List files or directories by absolute path. Hidden names depend on flags.",
@@ -109,7 +129,7 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-export const readCommandRevision = "5";
+export const readCommandRevision = "6";
 export const rawPathPattern = "^[A-Za-z0-9_./+-]+(?![\\s\\S])";
 const rawPathPart = new RegExp(rawPathPattern);
 
@@ -119,7 +139,7 @@ export function readCommandRules(
   allowedArgs: readonly string[] | undefined,
   templateArgs?: readonly unknown[],
 ) {
-  if (!isReadCommandId(toolId) || !allowedArgs) return;
+  if (!isReadCommandId(toolId) || !allowedArgs || executable === undefined) return;
   const id = toolId;
   const prefix = isDockerReadId(id) ? [dockerHost, ...dockerSubcommands[id]] : undefined;
   if (
@@ -336,7 +356,7 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
   const operandIndex = index;
   if (id === "docker-ps") {
     if (separator || index !== args.length) return refuse("positional arguments are forbidden");
-  } else if (id === "docker-inspect" || id === "docker-logs") {
+  } else if (isDockerReadId(id)) {
     const container = args[index];
     if (args.length !== index + 1 || !isContainerName(container))
       return refuse("expected one literal container name or ID");

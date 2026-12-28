@@ -18,7 +18,7 @@ const pipeline = {
   description:
     "_pipeline — Run two to eight compatible read utilities on one target, passing stdout to the next stage.",
   revision: commandPipelineRevision,
-  input: commandSchema(true),
+  input: commandSchema("_pipeline"),
 };
 
 export function createDiagnosticCatalog({
@@ -54,7 +54,7 @@ export function createDiagnosticCatalog({
           ...tool,
           description: rule.description,
           checkedCommand: true as const,
-          input: commandSchema(false),
+          input: commandSchema(id),
         }
       : tool;
   }

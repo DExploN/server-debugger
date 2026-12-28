@@ -21,8 +21,11 @@ export function isContainerId(value: unknown): value is string {
   return typeof value === "string" && value.length === 64 && /^[0-9a-f]+$/.test(value);
 }
 
+export const containerNamePattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}(?![\\s\\S])";
+const containerName = new RegExp(containerNamePattern);
+
 export function isContainerName(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}(?![\s\S])/.test(value);
+  return typeof value === "string" && containerName.test(value);
 }
 
 export function isContainerOp(value: unknown): value is ContainerOp {

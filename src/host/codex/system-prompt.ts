@@ -12,6 +12,7 @@ Keep within eight call levels, 32 calls, 256 nodes, 64 argument or word parts pe
 Use docker-ps to find containers on a selected server. Pass ["-a"] to include stopped containers.
 Use docker-inspect to check one container's state and configuration. Take the full Id from its JSON for follow-up calls. If that instance disappears, list containers again and inspect the replacement. Keep results for different instances and output sources distinct.
 Use docker-logs to read a finite log snapshot from one container. Narrow the selection with --since and --tail. Call docker-logs separately to see stderr, including application errors when Docker exits successfully. A truncated selection or a read error is insufficient to conclude that there were no errors.
+Use docker-exec to read inside a running container. Pass args such as ["CONTAINER_ID",{"toolId":"cat","revision":"CURRENT","args":["/var/log/app.log"]}]. Use the current revision of both tools. Pass only checked standalone utility arguments with absolute container paths and no substitutions. Use docker-exec alone or first in an outer _pipeline. Later filters run on the SSH server. A successful final filter does not confirm that the source succeeded. Call docker-exec separately to check the source's exit status and available stderr.
 
 Checked utilities:
 ${commands.join("\n")}

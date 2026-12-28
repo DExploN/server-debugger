@@ -80,7 +80,7 @@ test("reload requires a fresh edition grant and discards unanswered decisions on
       { id: "hostname", target: "target", executable: "hostname", args: [] },
     ]);
     const obsolete = call("old-revision");
-    expect(obsolete.revision).toMatch(/^5-/);
+    expect(obsolete.revision).toMatch(/^6-/);
     await expect(
       invoke(f.scope, { ...obsolete, revision: obsolete.revision.slice(2) }),
     ).resolves.toMatchObject({ status: "denied", code: "STALE" });

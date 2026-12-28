@@ -1,5 +1,7 @@
 import { expect, test, vi } from "vitest";
+import dockerExec from "../../plugins/docker-exec/plugin.json";
 import dockerLogs from "../../plugins/docker-logs/plugin.json";
+import printenv from "../../plugins/printenv/plugin.json";
 import { privateOutput, publicRow, sdkFixture, secretOutput, source } from "../fixtures/sdk";
 import { prod, stage } from "../fixtures/session";
 const privateRow = "synthetic-private-row";
@@ -8,7 +10,7 @@ const secretRow = "synthetic-secret-row";
 const ssh = {
   op: "ssh",
   toolId: "hostname",
-  revision: "5-1",
+  revision: "6-1",
   args: { target: prod.alias, args: [] },
 };
 const child = (toolId = "child") => ({ op: "invoke", toolId, args: {} });
@@ -26,8 +28,69 @@ test("SDK Docker reads share command validation and keep private logs out of SDK
     invalid,
   );
   expect(await handle({ ...read, args: { ...read.args, target: stage.alias } })).toEqual(denied);
+  const exec = f.catalog.registerStock(dockerExec, "fixture");
+  const cat = f.catalog.describe(f.scope, "cat")!;
+  expect(
+    await handle({
+      ...read,
+      toolId: exec.id,
+      revision: exec.revision,
+      args: {
+        target: prod.alias,
+        args: ["worker", { toolId: cat.id, revision: cat.revision, args: [source.path] }],
+      },
+    }),
+  ).toEqual(denied);
   expect(f.sshStarts).toHaveBeenCalledOnce();
   expect(f.actionPrompts).toHaveLength(0);
+});
+
+test("SDK uses current nested Docker exec revisions and preserves the direct printenv restriction", async () => {
+  const f = await sdkFixture();
+  const { id: toolId, revision } = f.catalog.registerStock(dockerExec, "fixture");
+  const env = f.catalog.registerStock(printenv, "fixture");
+  const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
+  expect(await handle({ op: "commandRevision", toolId })).toEqual({ ok: true, revision });
+  const cat = f.catalog.describe(f.scope, "cat")!;
+  const tail = f.catalog.describe(f.scope, "tail")!;
+  const child = { toolId: cat.id, revision: cat.revision, args: [source.path] };
+  const exec = { toolId, revision, args: ["worker", child] };
+  const read = { op: "ssh", toolId, revision, args: { target: prod.alias, args: exec.args } };
+  expect(await handle(read)).toEqual({ ok: true, status: "ok", stdout: publicRow });
+  const pipeline = {
+    op: "runPipeline",
+    revision: "4",
+    args: {
+      target: prod.alias,
+      args: [exec, { toolId: tail.id, revision: tail.revision, args: ["-n", "1"] }],
+    },
+  };
+  expect(await handle(pipeline)).toEqual({ ok: true, status: "ok", stdout: publicRow });
+  expect(
+    await handle({
+      ...read,
+      args: { ...read.args, args: ["worker", { ...child, revision: "old" }] },
+    }),
+  ).toEqual({ ok: false, code: "STALE" });
+  expect(
+    await handle({
+      ...read,
+      args: {
+        ...read.args,
+        args: ["worker", { ...child, args: [{ _concat: ["/", { _substitution: child }] }] }],
+      },
+    }),
+  ).toEqual(invalid);
+  expect(
+    await handle({
+      ...read,
+      args: {
+        ...read.args,
+        args: ["worker", { toolId: env.id, revision: env.revision, args: ["APP_ENV"] }],
+      },
+    }),
+  ).toEqual(denied);
+  expect(f.sshStarts).toHaveBeenCalledTimes(2);
 });
 
 test("nested call cannot grant itself access", async () => {
@@ -203,7 +266,7 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   };
   const pipeline = {
     op: "runPipeline",
-    revision: "3",
+    revision: "4",
     args: { target: prod.alias, args: [readStage, tailStage] },
   };
   expect(await handle({ op: "commandRevision", toolId: "_pipeline" })).toEqual({

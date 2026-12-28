@@ -435,8 +435,11 @@ export function createSdk(ports: SdkPorts) {
         revision: message.revision,
         args: message.args,
       });
-      if (command && [...commandCalls(command.command)].length > 1)
+      if (command?.command.kind === "dockerExec") {
+        if (fileCommands.has(command.command.args[1].toolId)) required.push("files");
+      } else if (command && [...commandCalls(command.command)].length > 1) {
         required.push("pipeline", "files");
+      }
     }
     const guard = guardFor(state, required);
     if (!guard.current()) return issue(state, denied);

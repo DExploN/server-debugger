@@ -700,12 +700,25 @@ test("standalone Docker logs share the diagnostic budget across both streams", a
       },
     });
     start.mockResolvedValueOnce({
+      status: "error",
+      code: 1,
+      stderr: { value: "Docker engine: fixture utility unavailable", sources: ["private"] },
+    });
+    await expect(invoke("docker-exec", "exec-error")).resolves.toEqual({
+      status: "error",
+      output: {
+        status: "error",
+        code: 1,
+        stderr: { value: "Docker engine: fixture utility unavailable", sources: ["public"] },
+      },
+    });
+    start.mockResolvedValueOnce({
       status: "ok",
       stderr: { value: "protected source", sources: ["private", "secret"] },
     });
     await expect(invoke("docker-logs", "secret")).resolves.toEqual({ status: "ok" });
     expect(JSON.stringify(await journal.entries({}))).not.toContain("token=synthetic");
-    expect(start).toHaveBeenCalledTimes(7);
+    expect(start).toHaveBeenCalledTimes(8);
   } finally {
     await run.session.close();
   }

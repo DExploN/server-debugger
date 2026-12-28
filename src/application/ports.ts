@@ -4,7 +4,12 @@ import type { checkReadCommand, Facts } from "../domain/policy";
 import type { ActionGuard, createApproval } from "./approval";
 import type { Audit, Outcome } from "./audit-types";
 import type { createResults } from "./results";
-import type { CommandArgument, CommandCall, CommandInput, UtilityCall } from "../contracts/command";
+import type {
+  CommandArgument,
+  CommandCall,
+  CommandInput,
+  CommandStage,
+} from "../contracts/command";
 import type { PipelineLimits } from "../domain/pipeline";
 import type { Scope, Session } from "./session";
 
@@ -32,7 +37,7 @@ export interface PreparedCommand {
     readonly composed: boolean;
     readonly ruleKeys: readonly string[];
     command(
-      call: UtilityCall,
+      call: CommandStage,
     ): Extract<ReturnType<typeof checkReadCommand<readonly CommandArgument[]>>, { ok: true }>;
     limits(call: CommandCall): PipelineLimits;
   };

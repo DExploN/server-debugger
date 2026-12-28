@@ -1,6 +1,7 @@
 import type { CommandArgument, CommandCall, CommandInput, CommandPart } from "../contracts/command";
 import { hasFields } from "./fields";
-import { rawPathPattern } from "../domain/read-command";
+import { containerNamePattern, isContainerName } from "../domain/container";
+import { dockerExecUtilities, rawPathPattern } from "../domain/read-command";
 import { utf8Size } from "../domain/disclosure";
 
 const limits = {
@@ -27,39 +28,78 @@ function object(properties: Record<string, unknown>) {
 
 const raw = object({ _raw: { ...text, minLength: 1, pattern: rawPathPattern } });
 const substitution = object({ _substitution: { $ref: "#/$defs/call" } });
-const part = { anyOf: [text, raw, substitution] };
-const words = {
+function argumentSchema(allowSubstitution: boolean) {
+  const part = { anyOf: allowSubstitution ? [text, raw, substitution] : [text, raw] };
+  return {
+    type: "array",
+    maxItems: limits.items,
+    items: {
+      anyOf: [
+        part,
+        object({ _concat: { type: "array", minItems: 1, maxItems: limits.items, items: part } }),
+      ],
+    },
+  };
+}
+const words = argumentSchema(true);
+const dockerExecArgs = {
   type: "array",
-  maxItems: limits.items,
-  items: {
-    anyOf: [
-      part,
-      object({ _concat: { type: "array", minItems: 1, maxItems: limits.items, items: part } }),
-    ],
-  },
+  minItems: 2,
+  maxItems: 2,
+  prefixItems: [
+    { ...identifier, pattern: containerNamePattern },
+    object({
+      toolId: { enum: dockerExecUtilities },
+      revision: identifier,
+      args: argumentSchema(false),
+    }),
+  ],
 };
+const utility = { $ref: "#/$defs/utility" };
 const stages = { type: "array", minItems: 2, maxItems: 8, items: { $ref: "#/$defs/utility" } };
 const definitions = {
   utility: object({
-    toolId: { ...identifier, pattern: "^[^_]" },
+    toolId: { ...identifier, pattern: "^(?!docker-exec$)[^_]" },
     revision: identifier,
     args: words,
   }),
   call: {
     anyOf: [
-      { $ref: "#/$defs/utility" },
+      utility,
       object({ toolId: { const: "_pipeline" }, revision: identifier, args: stages }),
     ],
   },
 };
 
-export function commandSchema(pipeline: boolean) {
+export function commandSchema(toolId: string) {
+  const args =
+    toolId === "_pipeline"
+      ? {
+          ...stages,
+          prefixItems: [
+            {
+              anyOf: [
+                utility,
+                object({
+                  toolId: { const: "docker-exec" },
+                  revision: identifier,
+                  args: dockerExecArgs,
+                }),
+              ],
+            },
+          ],
+        }
+      : toolId === "docker-exec"
+        ? dockerExecArgs
+        : words;
   return {
-    ...object({ target: identifier, args: pipeline ? stages : words }),
+    ...object({ target: identifier, args }),
     type: "object" as const,
     $defs: definitions,
   };
 }
+
+type CallPosition = "root" | "source" | "stage" | "substitution" | "container";
 
 export function parseCommandInput(input: unknown): CommandInput | undefined {
   if (!hasFields(input, "toolId", "revision", "args") || !hasFields(input.args, "target", "args"))
@@ -86,7 +126,7 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
   function parseArray<T>(
     value: unknown,
     max: number,
-    parse: (item: unknown) => T | undefined,
+    parse: (item: unknown, index: number) => T | undefined,
   ): readonly T[] | undefined {
     if (
       !Array.isArray(value) ||
@@ -98,36 +138,49 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
     for (let index = 0; index < value.length; index++) {
       const item = Object.getOwnPropertyDescriptor(value, index);
       if (!item || !Object.hasOwn(item, "value")) return;
-      const parsed = parse(item.value);
+      const parsed = parse(item.value, index);
       if (parsed === undefined) return;
       items.push(parsed);
     }
     return Object.freeze(items);
   }
 
-  function nested(value: unknown, depth: number, allowPipeline: boolean) {
+  function nested(value: unknown, depth: number, position: CallPosition) {
     if (!hasFields(value, "toolId", "revision", "args")) return;
-    return call(value.toolId, value.revision, value.args, depth, allowPipeline);
+    return call(value.toolId, value.revision, value.args, depth, position);
   }
 
-  function argument(value: unknown, depth: number, allowConcat: false): CommandPart | undefined;
-  function argument(value: unknown, depth: number, allowConcat: true): CommandArgument | undefined;
+  function argument(
+    value: unknown,
+    depth: number,
+    allowConcat: false,
+    allowSubstitution: boolean,
+  ): CommandPart | undefined;
+  function argument(
+    value: unknown,
+    depth: number,
+    allowConcat: true,
+    allowSubstitution: boolean,
+  ): CommandArgument | undefined;
   function argument(
     value: unknown,
     depth: number,
     allowConcat: boolean,
+    allowSubstitution: boolean,
   ): CommandArgument | undefined {
     if (--nodes < 0) return;
     if (text(value, limits.textBytes, true)) return value;
     if (hasFields(value, "_raw") && text(value._raw, limits.textBytes)) {
       return Object.freeze({ _raw: value._raw });
     }
-    if (hasFields(value, "_substitution")) {
-      const child = nested(value._substitution, depth + 1, true);
+    if (allowSubstitution && hasFields(value, "_substitution")) {
+      const child = nested(value._substitution, depth + 1, "substitution");
       if (child) return Object.freeze({ _substitution: child });
     }
     if (allowConcat && hasFields(value, "_concat")) {
-      const parts = parseArray(value._concat, limits.items, (part) => argument(part, depth, false));
+      const parts = parseArray(value._concat, limits.items, (part) =>
+        argument(part, depth, false, allowSubstitution),
+      );
       if (parts?.length) return Object.freeze({ _concat: parts });
     }
   }
@@ -137,7 +190,7 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
     revision: unknown,
     args: unknown,
     depth: number,
-    allowPipeline: boolean,
+    position: CallPosition,
   ): CommandCall | undefined {
     if (
       depth > limits.callDepth ||
@@ -148,24 +201,50 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
     )
       return;
 
+    if (position === "container" && !dockerExecUtilities.some((utilityId) => id === utilityId))
+      return;
     if (id === "_pipeline") {
-      if (!allowPipeline) return;
-      const stages = parseArray(args, 8, (stage) => {
-        const child = nested(stage, depth + 1, false);
-        if (child?.kind === "utility") return child;
+      if (position !== "root" && position !== "substitution") return;
+      const stages = parseArray(args, 8, (stage, index) => {
+        const child = nested(
+          stage,
+          depth + 1,
+          position === "root" && index === 0 ? "source" : "stage",
+        );
+        if (child && child.kind !== "pipeline") return child;
       });
       if (stages && stages.length >= 2) {
         return Object.freeze({ kind: "pipeline", toolId: id, revision, args: stages });
       }
+    } else if (id === "docker-exec") {
+      if (position !== "root" && position !== "source") return;
+      const pair = parseArray<string | CommandCall>(args, 2, (item, index) => {
+        if (index === 1) return nested(item, depth + 1, "container");
+        if (--nodes >= 0 && isContainerName(item) && text(item, limits.identifierBytes))
+          return item;
+      });
+      if (!pair) return;
+      const [container, child] = pair;
+      if (
+        typeof container === "string" &&
+        child &&
+        typeof child !== "string" &&
+        child.kind === "utility"
+      ) {
+        const args = Object.freeze([container, child] as const);
+        return Object.freeze({ kind: "dockerExec", toolId: id, revision, args });
+      }
     } else if (!id.startsWith("_")) {
-      const words = parseArray(args, limits.items, (word) => argument(word, depth, true));
+      const words = parseArray(args, limits.items, (word) =>
+        argument(word, depth, true, position !== "container"),
+      );
       if (words) return Object.freeze({ kind: "utility", toolId: id, revision, args: words });
     }
   }
 
   const { target, args } = input.args;
   if (!text(target, limits.identifierBytes)) return;
-  const command = call(input.toolId, input.revision, args, 1, true);
+  const command = call(input.toolId, input.revision, args, 1, "root");
   if (!command) return;
   const wireArgs = JSON.stringify({ target, args: command.args }, (key, value: unknown) =>
     key === "kind" ? undefined : value,
@@ -180,6 +259,10 @@ export function* commandCalls(
   yield { call, stdin };
   if (call.kind === "pipeline") {
     for (const [index, stage] of call.args.entries()) yield* commandCalls(stage, index > 0);
+    return;
+  }
+  if (call.kind === "dockerExec") {
+    yield* commandCalls(call.args[1]);
     return;
   }
   for (const word of call.args) {

@@ -1,4 +1,5 @@
-export type CommandCall = UtilityCall | PipelineCall;
+export type CommandCall = CommandStage | PipelineCall;
+export type CommandStage = UtilityCall | DockerExecCall;
 
 export interface UtilityCall {
   readonly kind: "utility";
@@ -11,7 +12,14 @@ export interface PipelineCall {
   readonly kind: "pipeline";
   readonly toolId: "_pipeline";
   readonly revision: string;
-  readonly args: readonly UtilityCall[];
+  readonly args: readonly CommandStage[];
+}
+
+export interface DockerExecCall {
+  readonly kind: "dockerExec";
+  readonly toolId: "docker-exec";
+  readonly revision: string;
+  readonly args: readonly [container: string, command: UtilityCall];
 }
 
 export type CommandPart =

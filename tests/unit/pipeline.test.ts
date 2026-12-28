@@ -192,3 +192,42 @@ test("command input rejects invalid nesting and bounded input before catalog loo
     parseCommandInput({ ...pipeline, args: { target: "production", args: [pipeline, leaf] } }),
   ).toBeUndefined();
 });
+
+test("Docker exec accepts one static utility only at the root or the start of an outer pipeline", () => {
+  const cat = { toolId: "cat", revision: "1", args: ["/fixture"] };
+  const tail = { toolId: "tail", revision: "2", args: ["-n", "1"] };
+  const exec = { toolId: "docker-exec", revision: "3", args: ["nginx", cat] };
+  const pipeline = { toolId: "_pipeline", revision: "4", args: [exec, tail] };
+  const parse = (call: typeof pipeline | { toolId: string; revision: string; args: unknown[] }) =>
+    parseCommandInput({ ...call, args: { target: "production", args: call.args } });
+  const parsed = parse(pipeline);
+  expect(parsed?.command.kind).toBe("pipeline");
+  expect([...commandCalls(parsed!.command)].map(({ call, stdin }) => [call.toolId, stdin])).toEqual(
+    [
+      ["_pipeline", false],
+      ["docker-exec", false],
+      ["cat", false],
+      ["tail", true],
+    ],
+  );
+  for (const call of [
+    { ...cat, args: [cat] },
+    { ...exec, args: ["--privileged", cat] },
+    { ...exec, args: ["nginx", cat, "--user=root"] },
+    { ...exec, args: ["nginx", "cat /fixture"] },
+    { ...exec, args: ["nginx", { ...cat, target: "another-server" }] },
+    ...[pipeline, exec, { ...cat, toolId: "ssh-exec" }, { ...cat, toolId: "sort" }].map(
+      (child) => ({
+        ...exec,
+        args: ["nginx", child],
+      }),
+    ),
+    { ...exec, args: ["nginx", { ...cat, args: [{ _substitution: cat }] }] },
+    { ...exec, args: ["nginx", { ...cat, args: [{ _concat: ["/", { _substitution: cat }] }] }] },
+    { ...pipeline, args: [cat, exec] },
+    { ...cat, args: [{ _substitution: exec }] },
+    { ...cat, args: [{ _substitution: pipeline }] },
+  ]) {
+    expect(parse(call)).toBeUndefined();
+  }
+});
