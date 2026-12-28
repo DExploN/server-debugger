@@ -36,7 +36,6 @@ interface Binding {
 }
 
 interface Review {
-  readonly filePreview?: ApprovalPrompt["filePreview"];
   readonly plan: Plan;
   readonly binding: Binding;
   readonly deadline: number;
@@ -49,12 +48,10 @@ type ApprovedVerdict = Exclude<Verdict, "deny" | "clarify">;
 const verdictOrder: readonly Verdict[] = ["deny", "clarify", "warnOnce", "confirm", "auto"];
 
 interface ProposalChecks {
-  readonly filePreview?: ApprovalPrompt["filePreview"];
   readonly guard?: ActionGuard;
   readonly evaluate: (plan: Plan) => Verdict;
   readonly editable?: boolean;
   readonly diagnostic?: true;
-  onPublished?(this: void): void;
   revise(plan: Plan, input: unknown, current: () => boolean): Promise<Plan | undefined>;
 }
 
@@ -337,7 +334,6 @@ export function createApproval(ports: ApprovalPorts) {
     verdict: Verdict,
     edited: boolean,
     editable: boolean,
-    onPublished?: () => void,
   ): Promise<Decision> {
     const id = `approval-${++nextPromptId}`;
     const { plan } = review;
@@ -353,7 +349,6 @@ export function createApproval(ports: ApprovalPorts) {
         : undefined;
     const prompt: ApprovalPrompt = {
       ...describe(id, plan, verdict),
-      ...(review.filePreview && { filePreview: review.filePreview }),
       ...(edited && { edited: true }),
       ...(editable && { editable: true }),
       ...(templateId && { templateId }),
@@ -383,12 +378,7 @@ export function createApproval(ports: ApprovalPorts) {
           if (!canDecide(review, templateId)) cancel();
         });
         if (!pending.has(id)) unsubscribeChanges?.();
-        else
-          Promise.resolve(ports.publish(prompt))
-            .then(() => {
-              if (pending.has(id)) onPublished?.();
-            })
-            .catch(cancel);
+        else Promise.resolve(ports.publish(prompt)).catch(cancel);
       }
     } catch {
       cancel();
@@ -441,7 +431,6 @@ export function createApproval(ports: ApprovalPorts) {
         plan,
         binding: { ...binding },
         deadline,
-        ...(checks?.filePreview && { filePreview: checks.filePreview }),
         ...(checks && { evaluate: (plan: Plan) => checks.evaluate(plan) }),
         ...(checks?.guard && { guard: checks.guard }),
         ...(checks?.diagnostic && { diagnostic: true }),
@@ -454,13 +443,7 @@ export function createApproval(ports: ApprovalPorts) {
         if (verdict === "auto" && !edited) return approve(review, verdict);
         if (pending.size >= maxPending) return deny;
 
-        const decision = await wait(
-          review,
-          verdict,
-          edited,
-          checks?.editable === true,
-          checks?.onPublished,
-        );
+        const decision = await wait(review, verdict, edited, checks?.editable === true);
         if (decision.kind === "deny" || !isCurrent(review)) return deny;
         if (decision.kind === "decline") return decision;
         if (decision.kind === "allow") {

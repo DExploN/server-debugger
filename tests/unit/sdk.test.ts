@@ -169,6 +169,12 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   expect(await handle({ op: "readFile", target: prod.alias, path: source.path })).toMatchObject({
     ok: true,
   });
+  expect(await handle({ op: "compare", from: source, to: source })).toEqual(invalid);
+  expect(await handle({ op: "writeFile", diffId: "old-diff" })).toEqual(invalid);
+  for (const toolId of ["nginx-compare", "nginx-logs"]) {
+    expect(await handle({ op: "invoke", toolId, args: {} })).toEqual(denied);
+    expect(await handle({ op: "commandRevision", toolId })).toEqual(denied);
+  }
   const readStage = {
     toolId: "cat",
     revision: f.catalog.describe(f.scope, "cat")?.revision,

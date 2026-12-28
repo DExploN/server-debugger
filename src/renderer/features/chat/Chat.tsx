@@ -1,16 +1,14 @@
 import { Prompt } from "../approval/public";
-import { Compare } from "../files/public";
 import { useChat, type ChatProps } from "./store";
 
 export function Chat({ chatId }: ChatProps) {
-  const { chat, ready, servers } = useChat(chatId);
+  const { chat, ready } = useChat(chatId);
   function focusAfterPrompt() {
     const region = document.getElementById("messages");
     if (region?.dataset.chatId !== chatId) return;
     const next = region.querySelector<HTMLElement>("[data-prompt-heading]");
     (next ?? document.getElementById("draft"))?.focus();
   }
-  const selected = servers.filter(({ id }) => chat?.serverIds.includes(id));
   return (
     <>
       {chat?.agent?.partial && <p role="status">История чата неполная.</p>}
@@ -39,15 +37,6 @@ export function Chat({ chatId }: ChatProps) {
           fallbackFocus={focusAfterPrompt}
           disabled={!ready}
           prompt={prompt}
-          servers={selected}
-        />
-      ))}
-      {chat?.comparisons?.map((proposal) => (
-        <Compare
-          key={`${proposal.id}:${proposal.revision}`}
-          proposal={proposal}
-          servers={selected}
-          disabled={!ready}
         />
       ))}
     </>

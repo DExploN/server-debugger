@@ -142,7 +142,6 @@ await test(
         action.resolve(reply);
         return reply;
       },
-      files: { copy: () => Promise.resolve({ status: "denied" }) },
       results: createResults(f.session),
       forms: {
         binding: () => binding,

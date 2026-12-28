@@ -1,5 +1,4 @@
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
-import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
 import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
@@ -96,7 +95,6 @@ type MutationChannel = (typeof sessionChannels)[
   | "decideTemplate"
   | "replyPrompt"
   | "replyFields"
-  | "changePair"
   | "closeChat"
   | "interrupt"];
 type BoundChannel =
@@ -104,8 +102,6 @@ type BoundChannel =
       | "snapshot"
       | "openChat"
       | "listModels"
-      | "compareFiles"
-      | "requestCopy"
       | "sendMessage"
       | "resume"
       | "listChats"
@@ -267,20 +263,6 @@ const ide: Ide = {
         if (terminalWatch === watch && generation === ownGeneration) notifyTerminal(watch, true);
       });
     return () => stopTerminalWatch(watch);
-  },
-  async changePair(id, from, to) {
-    if (!isSessionIdentifier(id) || !isFileRef(from) || !isFileRef(to))
-      throw new TypeError("Invalid file pair");
-    await mutate(sessionChannels.changePair, { id, from, to });
-  },
-  async compareFiles(id, from, to) {
-    if (!isSessionIdentifier(id) || !isFileRef(from) || !isFileRef(to))
-      throw new TypeError("Invalid file pair");
-    return readAgent(sessionChannels.compareFiles, isDiffView, { id, from, to });
-  },
-  async requestCopy(diffId) {
-    if (!isSessionIdentifier(diffId)) throw new TypeError("Invalid file comparison ID");
-    return readAgent(sessionChannels.requestCopy, isCopyResult, { diffId });
   },
   async sendMessage(chatId, text) {
     if (!isSessionIdentifier(chatId) || !isAgentInput(text))

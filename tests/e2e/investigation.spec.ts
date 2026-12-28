@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
-import { privateContainerLog } from "../fixtures/container-engine";
+import { investigationCommand, investigationOutput } from "../fixtures/investigation";
 import { test } from "./desktop-fixture";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
@@ -20,32 +20,31 @@ test("private log lookup follows the original operation and living chat", async 
   const terminal = page.getByRole("region", { name: "Терминал", exact: true });
   const blocks = terminal.getByRole("article");
   const logs = blocks.filter({
-    has: page.locator(".terminal-dispatch").filter({ hasText: "container logs" }),
+    has: page.locator(".terminal-dispatch").filter({ hasText: investigationCommand }),
   });
   for (const attempt of [1, 2]) {
     await desktop.evaluate(
-      (_, { chatId, attempt }) =>
+      (_, { chatId, attempt, command }) =>
         desktopTest
           .approval()
           .start(
             chatId,
-            `plugin-read-${attempt}`,
-            undefined,
+            `text-plugin-read-${attempt}`,
+            command,
             undefined,
             "stage",
             "plugin-turn",
             true,
           ),
-      { chatId, attempt },
+      { chatId, attempt, command: investigationCommand },
     );
-    if (attempt === 1) await page.getByRole("button", { name: "Разрешить доступ" }).click();
-    await page.getByRole("button", { name: "Выполнить один раз" }).click();
+    await page.getByRole("button", { name: "Выполнить", exact: true }).click();
     await expect(logs.nth(attempt - 1).getByLabel("Стандартный вывод")).toHaveText(
-      privateContainerLog("stage", attempt),
+      investigationOutput,
     );
     await expect(terminal.locator("img")).toHaveCount(0);
     await expect
-      .poll(async () => (await report()).toolReplies[`plugin-read-${attempt}`])
+      .poll(async () => (await report()).toolReplies[`text-plugin-read-${attempt}`])
       .toEqual({ status: "ok" });
   }
 
@@ -65,7 +64,7 @@ test("private log lookup follows the original operation and living chat", async 
   await expect(logs).toHaveCount(2);
 
   const access = await page.evaluate(
-    async ({ chatId, other }) => {
+    async ({ chatId, other, command }) => {
       const { sessionId } = await window.ide.snapshot();
       const source = { chatId, sessionId, serverId: "stage", after: 0, operationId: null };
       const page = await window.ide.readTerminal(source);
@@ -73,7 +72,7 @@ test("private log lookup follows the original operation and living chat", async 
         ({ event }) =>
           event.kind === "sent" &&
           event.dispatch.kind === "ssh" &&
-          event.dispatch.command.includes("container logs"),
+          event.dispatch.command === command,
       )!.operation;
       const read = (address: typeof source) =>
         window.ide.readTerminal({ ...address, operationId: id }).then(
@@ -91,10 +90,10 @@ test("private log lookup follows the original operation and living chat", async 
       const closed = await read(source);
       return { visible, unavailable, closed };
     },
-    { chatId, other },
+    { chatId, other, command: investigationCommand },
   );
   expect(access).toEqual({
-    visible: privateContainerLog("stage"),
+    visible: investigationOutput,
     unavailable: "denied",
     closed: "denied",
   });

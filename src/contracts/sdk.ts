@@ -13,7 +13,6 @@ export type SdkCapability =
 
 export type Scalar = string | boolean | number;
 type Args = Readonly<Record<string, Scalar>>;
-type File = { readonly serverId: string; readonly path: string };
 
 export interface FormField {
   readonly id: string;
@@ -48,8 +47,6 @@ export type SdkMessage =
   | { op: "ssh"; toolId: string; revision: string; args: Record<string, unknown> }
   | { op: "proposeSsh"; target: string; command: string; purpose: string; details: string }
   | { op: "readFile"; target: string; path: string }
-  | { op: "compare"; from: File; to: File }
-  | { op: "writeFile"; diffId: string }
   | { op: "runPipeline"; revision: string; args: Record<string, unknown> }
   | { op: "form" | "editor"; schema: FormSpec }
   | { op: "table" | "read" | "save"; resultId: string }
@@ -77,9 +74,4 @@ export type SdkReply =
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly resultId?: string;
       readonly form?: FormValues;
-      readonly comparison?: SdkComparison;
     };
-
-export type SdkComparison =
-  | { readonly kind: "equal" }
-  | { readonly kind: "different"; readonly diffId: string };

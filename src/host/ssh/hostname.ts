@@ -5,7 +5,7 @@ import { createToolPreparation } from "../../application/plugins/invoke";
 import type { ExecutionPorts } from "../../application/ports";
 import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
-import { containerRestartId, nginxLogsId } from "../../domain/container";
+import { containerRestartId } from "../../domain/container";
 import { isHostnameTemplate, type Plan } from "../../domain/action";
 import { classify } from "../../domain/disclosure";
 import { agentSshWarning, evaluate } from "../../domain/policy";
@@ -49,9 +49,6 @@ export function createSshCommands(
     CommandClassifiers & {
       readonly session: Session;
       readonly containerEngine?: ContainerEngine;
-      readonly isContainerTemplateAllowed?: Parameters<
-        typeof createContainers
-      >[0]["isTemplateAllowed"];
     },
 ) {
   const containers =
@@ -61,9 +58,6 @@ export function createSshCommands(
       session: ports.session,
       targets: ports.profile.targets,
       engine: ports.containerEngine,
-      ...(ports.isContainerTemplateAllowed && {
-        isTemplateAllowed: ports.isContainerTemplateAllowed,
-      }),
     });
   return { ...createSshAdapter(ports, true, containers), containers };
 }
@@ -85,7 +79,6 @@ function createSshAdapter(
         : undefined;
     },
     facts: ports.facts,
-    ...(containers && { prepareLogs: containers.prepareLogs }),
   });
 
   return {
@@ -100,12 +93,6 @@ function createSshAdapter(
       if (action.kind !== "ssh") throw new Error("Unsupported SSH action");
       const { command } = action;
       const [id] = action.targetIds;
-      if (
-        action.containerId !== undefined &&
-        command.kind === "template" &&
-        command.template.utilityId === nginxLogsId
-      )
-        return prepared;
       let path: string | undefined;
       if (command.kind === "checked") {
         if (

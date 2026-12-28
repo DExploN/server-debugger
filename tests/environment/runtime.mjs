@@ -22,7 +22,6 @@ import { runSessionCases } from "./session-cases.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
 import { prepareSsh, reachable } from "./ssh.mjs";
-import { runSftpCases, sftpMarker } from "./sftp.mjs";
 import { prepareTrustServer, runTrustCases } from "./trust.mjs";
 
 export const images = integrationImages();
@@ -35,7 +34,6 @@ const reusableSshScenarios = new Set([
   "ready-two",
   "ssh-exec",
   "paths",
-  "sftp",
   "pipeline",
   "plugin-stop",
   "sessions",
@@ -172,7 +170,7 @@ export function createRuntime(root, engine, controller, signal) {
     const variant =
       environment
         .find((value) =>
-          /^(?:SD_(?:SSH_(?:TRUST|EXEC)|SFTP|PIPELINE)_CASE|SD_PLUGIN_STOP_PHASE)=/.test(value),
+          /^(?:SD_(?:SSH_(?:TRUST|EXEC)|PIPELINE)_CASE|SD_PLUGIN_STOP_PHASE)=/.test(value),
         )
         ?.split("=")[1] ?? "default";
     expect(
@@ -629,7 +627,7 @@ export function createRuntime(root, engine, controller, signal) {
           await run.exec("server-2", ["touch", effectPath]);
         } else if (scenario === "paths") {
           await checkPathsFixtures(run);
-        } else if (scenario !== "sftp") {
+        } else {
           await installFixtures(run);
         }
         if (scenario === "paths") {
@@ -687,17 +685,6 @@ export function createRuntime(root, engine, controller, signal) {
         await run.exec(runner, ["pnpm", "build:plugin-sandbox"]);
         await runPluginStopCases(run, initialProtected, (environment) =>
           test(scope, scenario, files, environment, ["--experimental-transform-types"]),
-        );
-      } else if (scenario === "sftp") {
-        await runSftpCases(scope.ssh.run, (environment, testCase) =>
-          test(
-            scope,
-            testCase,
-            files,
-            ["SD_SSH_READY=sftp", ...environment],
-            ["--experimental-transform-types"],
-            sftpMarker,
-          ),
         );
       } else if (scenario === "sessions") {
         const sessionTest = (environment, privateMarkers) =>
@@ -770,7 +757,7 @@ export function createRuntime(root, engine, controller, signal) {
         return receipt;
       }
       if (scenario === "sessions") return scope.sessionMarker;
-      if (["ssh-trust", "ssh-exec", "sftp", "pipeline", "plugin-stop"].includes(scenario)) return;
+      if (["ssh-trust", "ssh-exec", "pipeline", "plugin-stop"].includes(scenario)) return;
       if (scenario === "paths") {
         await checkPathsEvidence(scope.ssh.run);
         return;

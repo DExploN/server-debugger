@@ -388,7 +388,6 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       catalog,
       results,
       invokeTool: invoke,
-      files: { copy: () => assert.fail("Unexpected write") },
       forms: {
         binding: () => undefined,
         publish: () => assert.fail("Unexpected form"),

@@ -1,11 +1,10 @@
 import { createWorkbenchApproval } from "./approval";
-import { createComparisons } from "./comparisons";
 import { openTemplateGrants } from "../host/storage/template-grants";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
-import { createFileTools } from "../application/plugins/invoke";
+import { createToolInvoker } from "../application/plugins/invoke";
 import { createExecution } from "../application/execute";
 import { createAgentSessions } from "../application/agent/session";
 import { createCatalog } from "../application/plugins/catalog";
@@ -17,7 +16,6 @@ import { createCodexHost } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
 import { buildPlugin, type SourceSet } from "../host/plugins/build";
 import { createSshCommands } from "../host/ssh/hostname";
-import { createSftp } from "../host/ssh/sftp";
 import { observeSshAliases } from "../host/ssh/import";
 import { openDiagnosticPlugins } from "./plugins";
 import { attachSession } from "./ipc";
@@ -165,19 +163,7 @@ async function startDesktop() {
     ...ssh,
     ...execution,
   });
-  const files = createFileTools(
-    catalog,
-    execute,
-    {
-      ...execution,
-      facts,
-      id: randomUUID,
-      open: createSftp({ ...transport, controlledRoot: () => undefined }),
-    },
-    () => {},
-    (scope, pair, request, tool) => comparisons.offer(scope, pair, request, tool),
-  );
-  const comparisons = createComparisons(session, files, randomUUID, () => false);
+  const invokeTool = createToolInvoker(catalog, execute, { session });
   const project =
     isAbsolute(projectRoot) && (app.isPackaged ? sourceRoot?.isDirectory() : sourceRoot?.isFile())
       ? {
@@ -189,7 +175,7 @@ async function startDesktop() {
       : undefined;
   if (!project) console.warn("Plugin catalog unavailable: expected the application project root");
   const { watcher, tools } = await openDiagnosticPlugins(
-    { session, catalog, forms: prompts.forms, invokeTool: files.invoke },
+    { session, catalog, forms: prompts.forms, invokeTool },
     project,
     plugins ? plugins.runPlugin : undefined,
   );
@@ -218,7 +204,6 @@ async function startDesktop() {
       agent,
       listModels: codex.listModels,
       approval: prompts,
-      comparisons,
       readSession: () => {
         const snapshot = session.snapshot();
         return {

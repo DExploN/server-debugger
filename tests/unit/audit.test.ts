@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import {
   appendFile,
   chmod,
@@ -201,6 +202,38 @@ test("dispatch order survives reversed completion", async ({ profile }) => {
   expect(await reopened.unresolved()).toEqual([]);
   expect(await reopened.entries({})).toEqual(restored);
   expect(leakSites({ restored }, [command.key, transfer.key, privateCall.key])).toEqual([]);
+});
+
+test("opens an audit record from the retired container-log route", async ({ profile }) => {
+  const { a, file, open } = fixture(profile);
+  const audit = await open();
+  const historical = await audit.prepare(plan(a, "historical-logs", ssh, "private"));
+  audit.sent(historical);
+  await audit.finish(historical, { status: "ok", code: 0 });
+
+  const path = file(a, prod.id);
+  const [first, final] = (await readFile(path, "utf8")).trimEnd().split("\n");
+  const original = JSON.parse(first!) as { fields: Record<string, unknown>; mac?: string };
+  const outcome = JSON.parse(final!) as { entry: Record<string, unknown>; mac?: string };
+  delete original.mac;
+  delete outcome.mac;
+  const container = { id: "1".repeat(64), operation: "logs" };
+  for (const fields of [original.fields, outcome.entry]) {
+    delete fields.text;
+    fields.container = container;
+  }
+  const key = await readFile(join(profile, ".audit-key"));
+  const records = [original, outcome].map((record) => {
+    const mac = createHmac("sha256", key)
+      .update("audit-jsonl:v1\0")
+      .update(JSON.stringify(record))
+      .digest("hex");
+    return JSON.stringify({ ...record, mac });
+  });
+  await writeFile(path, records.join("\n") + "\n");
+  expect(await (await open()).entries({})).toMatchObject([
+    { type: "SSH", status: "ok", container },
+  ]);
 });
 
 test("rejecting a send consumes its number and leaves an unknown result distinct from cancellation", async ({

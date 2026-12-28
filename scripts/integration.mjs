@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { localSettings } from "./local-settings.mjs";
 import { checkEngine, createEngineController, readEngine } from "../tests/environment/control.mjs";
 import { createRuntime, images } from "../tests/environment/runtime.mjs";
-import { sftpCases } from "../tests/environment/sftp.mjs";
 import { scenarios } from "../tests/environment/scenarios.mjs";
 import { topology, validateTopology } from "../tests/environment/topology.mjs";
 
@@ -155,8 +154,7 @@ export function createRun({
         report.stage === "test" &&
         ["exec", "tap"].includes(error?.testPhase) &&
         typeof error?.testCase === "string" &&
-        (Object.hasOwn(scenarios, error.testCase) ||
-          sftpCases.some((name) => `sftp-${name}` === error?.testCase))
+        Object.hasOwn(scenarios, error.testCase)
       ) {
         report.testFailure = {
           caseId: error.testCase,

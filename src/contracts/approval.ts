@@ -1,7 +1,6 @@
 import { hasFields, isArrayOf } from "./shape.js";
 import type { FormSpec, FormValues } from "./sdk";
 import type { ToolSpec } from "./plugin";
-import { isDiffLines, isFileRef, type FilePair, type FilePreview } from "./files.js";
 
 type FileResource<Access extends "read" | "write" = "read" | "write"> = {
   readonly kind: "file";
@@ -74,7 +73,6 @@ export type ApprovalAction = {
 );
 
 export interface ApprovalPrompt {
-  readonly filePreview?: FilePreview;
   readonly id: string;
   readonly chatId: string;
   readonly targetIds: readonly string[];
@@ -116,16 +114,7 @@ export type WorkbenchPrompt =
       readonly reason?: string;
     }
   | { readonly kind: "fields"; readonly id: string; readonly schema: FormSpec }
-  | FilePrompt
   | CommandPrompt;
-
-export type FilePrompt =
-  | { readonly kind: "file-read"; readonly id: string; readonly file: FilePair["from"] }
-  | ({
-      readonly kind: "file-copy";
-      readonly id: string;
-    } & FilePair &
-      FilePreview);
 
 export const sshCommandMaxLength = 65_536;
 export const declineReasonMaxLength = 2048;
@@ -195,19 +184,6 @@ export function isFieldsReply(value: unknown): value is FormValues | null {
 type PublishedPrompt = Exclude<WorkbenchPrompt, { kind: "container" }>;
 
 export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
-  if (hasFields(value, "kind", "id", "file") && value.kind === "file-read")
-    return bounded(value.id, 256) && isFileRef(value.file);
-  if (
-    hasFields(value, "kind", "id", "from", "to", "proposalId", "lines") &&
-    value.kind === "file-copy"
-  )
-    return (
-      bounded(value.id, 256) &&
-      bounded(value.proposalId, 256) &&
-      isFileRef(value.from) &&
-      isFileRef(value.to) &&
-      isDiffLines(value.lines)
-    );
   if (hasFields(value, "kind", "id", "schema") && value.kind === "fields") {
     const { schema } = value;
     return (

@@ -4,13 +4,11 @@ import { join } from "node:path";
 import { onTestFinished, vi } from "vitest";
 import hostname from "../../plugins/hostname/plugin.json";
 import cat from "../../plugins/cat/plugin.json";
-import compare from "../../plugins/nginx-compare/plugin.json";
 import sshCommand from "../../plugins/ssh-exec/plugin.json";
 import grep from "../../plugins/grep/plugin.json";
 import tail from "../../plugins/tail/plugin.json";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
-import { createFiles } from "../../src/application/files";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
 import { createSdk } from "../../src/application/plugins/sdk";
 import type { SdkPorts } from "../../src/application/plugins/sdk";
@@ -39,10 +37,8 @@ const all = [
 ] as const satisfies readonly SdkCapability[];
 export const publicRow = "sdk-public-row";
 export const source = { serverId: prod.id, path: "/fixture/source" };
-export const destination = { serverId: prod.id, path: "/fixture/destination" };
 export const privateOutput = "sdk-private-output";
 export const secretOutput = "sdk-secret-output";
-const encode = (value: string) => new TextEncoder().encode(value);
 
 export async function sdkFixture(
   options: {
@@ -50,7 +46,6 @@ export async function sdkFixture(
     maxDepth?: number;
     grants?: readonly SdkCapability[];
     finalPrepare?: () => Promise<void>;
-    afterRead?: () => Promise<void>;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "server-debugger-sdk-"));
@@ -74,7 +69,7 @@ export async function sdkFixture(
     describe: ({ action }) => ({ chat: "Fixture", target: action.targetIds[0] ?? "" }),
   });
   const catalog = createCatalog(parseManifest);
-  for (const manifest of [hostname, cat, compare, sshCommand, grep, tail]) {
+  for (const manifest of [hostname, cat, sshCommand, grep, tail]) {
     if (catalog.register(manifest).code !== "OK") throw new Error("Unavailable test manifest");
   }
 
@@ -122,47 +117,7 @@ export async function sdkFixture(
       return prepare(owner, request, final);
     },
   });
-  let nextId = 0;
-  const storage = new Map([
-    [source.path, encode("source")],
-    [destination.path, encode("destination")],
-  ]);
-  const transfers = vi.fn();
-  const files = createFiles({
-    ...common,
-    facts,
-    id: () => `diff-${++nextId}`,
-    async open() {
-      return {
-        fingerprint: "fixture",
-        async release() {},
-        async transfer(plan, operation) {
-          if (!operation.current() || plan.action.kind !== "sftp") return { status: "notSent" };
-          const { source, destination } = plan.action;
-          const bytes = storage.get(source.path);
-          if (!bytes) return { status: "notSent" };
-          if (operation.kind === "read") operation.receive(bytes);
-          else {
-            const old = destination && storage.get(destination.path);
-            if (!destination || !old || !operation.matches(bytes, old))
-              return { status: "notSent" };
-            storage.set(destination.path, new Uint8Array(operation.bytes));
-          }
-          transfers(operation.kind);
-          if (operation.kind === "read") await options.afterRead?.();
-          return { status: "ok" };
-        },
-      };
-    },
-  });
-  const diffs: Awaited<ReturnType<typeof files.compare>>[] = [];
-  const invokeTool = createToolInvoker(catalog, execute, {
-    session,
-    compare: (owner, pair, request) =>
-      files.invokeCompare(owner, pair, request, (diff) => {
-        diffs.push(diff);
-      }),
-  });
+  const invokeTool = createToolInvoker(catalog, execute, { session });
   const manifests = new Map<string, SdkToolSpec>();
   function declare(id: string, capabilities: readonly SdkCapability[], revision = "v1") {
     manifests.set(id, { id, revision, input: {}, capabilities });
@@ -187,7 +142,6 @@ export async function sdkFixture(
     catalog,
     results,
     invokeTool,
-    files,
     maxCalls: options.maxCalls ?? 40,
     maxDepth: options.maxDepth ?? 3,
     authorize,
@@ -240,9 +194,6 @@ export async function sdkFixture(
     sshStarts,
     actionPrompts,
     actionApproval: approval,
-    diffs,
-    transfers,
-    storage,
     formPrompts: prompts,
     dismiss,
     showTable,

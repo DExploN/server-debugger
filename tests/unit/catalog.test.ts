@@ -953,3 +953,59 @@ test("checked command catalog rejects widened declarations and validates every c
   ).toMatchObject({ status: "denied", code: "INVALID", reason: expect.stringContaining("stdin") });
   expect(invokeTool).not.toHaveBeenCalled();
 });
+
+test("retired nginx IDs reject old calls and revoke an approval consumer", async ({
+  profile,
+  onTestFinished,
+}) => {
+  const { a, session, catalog, invokeTool, executor, publish } = await openCatalogFixture(profile);
+  onTestFinished(() => session.close());
+  const prepare = createToolPreparation(catalog, {
+    resolveTarget: () => {
+      throw new Error("A retired tool must not select a target");
+    },
+    facts: () => {
+      throw new Error("A retired tool must not prepare facts");
+    },
+  });
+  for (const [toolId, args] of [
+    ["nginx-logs", { target: prod.alias, container: "web" }],
+    [
+      "nginx-compare",
+      {
+        from_server_id: prod.alias,
+        from_path: "/fixture/a",
+        to_server_id: stage.alias,
+        to_path: "/fixture/b",
+      },
+    ],
+  ] as const) {
+    expect(catalog.register({ ...hostnameManifest, id: toolId })).toMatchObject({
+      code: "INVALID",
+    });
+    expect(catalog.search(a, toolId)).toEqual([]);
+    expect(catalog.describeProgram(a, toolId)).toBeUndefined();
+    const request = call(a, toolId, "1", toolId, args);
+    expect(await invokeTool(a, request)).toEqual({ status: "denied", code: "UNAVAILABLE" });
+    await expect(
+      prepare(
+        a,
+        {
+          key: { ...request.key, actionId: "tool" },
+          utilityVersion: "1.0.0",
+          input: { toolId, revision: request.revision, args },
+        },
+        true,
+      ),
+    ).rejects.toThrow("Unavailable tool action");
+
+    const cancelled = vi.fn();
+    const guard = catalog.actionGuard(toolId, request.revision);
+    const unsubscribe = guard.subscribe(cancelled);
+    expect(guard.current()).toBe(false);
+    expect(cancelled).toHaveBeenCalledOnce();
+    unsubscribe();
+  }
+  expect(publish).not.toHaveBeenCalled();
+  expect(executor.starts).toHaveLength(0);
+});

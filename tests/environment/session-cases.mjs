@@ -31,7 +31,7 @@ export async function runSessionCases(run, test) {
     status: "ok",
     chronology: [
       [1, "SSH"],
-      [2, "SFTP"],
+      [2, "SSH"],
       [3, "SSH"],
     ],
   });

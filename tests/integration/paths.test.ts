@@ -57,7 +57,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     { observeSshAliases },
     { resolveResource, startResourceRead },
     { createTargetResolver },
-    { createSftp },
   ] = await Promise.all([
     import("../../src/application/agent/diagnostic-catalog"),
     import("../../src/application/agent/tools"),
@@ -75,7 +74,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     import("../../src/host/ssh/import"),
     import("../../src/host/ssh/resource"),
     import("../../src/host/ssh/target"),
-    import("../../src/host/ssh/sftp"),
   ]).finally(() => hook.deregister());
 
   const directory = await mkdtemp("/tmp/paths-");
@@ -189,16 +187,6 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   }
   const read = (callId: string, target: string, path = log) =>
     request(callId, tool, target, [path]);
-
-  // The separate log mount requires an attestation. A directory path alone grants no SFTP route.
-  const open = createSftp({
-    system,
-    sshPath,
-    session,
-    controlledRoot: () => "/var/log/nginx",
-    onSftpStart: () => assert.fail("Unexpected SFTP start"),
-  });
-  await assert.rejects(open(scope, [{ serverId: targets[0].id, path: log }]), /Unproven SFTP file/);
 
   let prodText: string | undefined;
   let stageText: string | undefined;

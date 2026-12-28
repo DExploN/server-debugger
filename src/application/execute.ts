@@ -60,7 +60,6 @@ const executions = new WeakMap<
 function requiresMutationExclusion(action: Action): boolean {
   return (
     action.resources.some((resource) => resource.kind === "file" && resource.access === "write") ||
-    (action.kind === "sftp" && action.destination !== undefined) ||
     (action.kind === "ssh" &&
       (action.redirect !== undefined ||
         (action.command.kind === "template" && action.command.template.effect !== "read"))) ||
@@ -243,9 +242,7 @@ export function createExecution(ports: ExecutionPorts) {
     const review = await ports.approval.propose(initial.plan, {
       ...(request.guard && { guard: request.guard }),
       ...(request.diagnostic && !request.pluginRecipient && { diagnostic: true }),
-      ...(request.filePreview && { filePreview: request.filePreview }),
       editable: Boolean(proposal) && !request.pluginRecipient,
-      ...(request.onPublished && { onPublished: request.onPublished }),
       evaluate(plan) {
         const { prepared } = latest;
         return prepared && "plan" in prepared && ownsPlan(plan) && samePlan(prepared.plan, plan)
@@ -553,7 +550,7 @@ export function createExecution(ports: ExecutionPorts) {
     const fields = [profileId, sessionId, chatId, dialogId, turnId, callId, actionId];
     if (!fields.every((field) => typeof field === "string" && field.length > 0)) return denied;
     const key = Object.freeze({ profileId, sessionId, chatId, dialogId, turnId, callId, actionId });
-    const { utilityVersion, guard, pluginRecipient, filePreview, onPublished, onSettled } = request;
+    const { utilityVersion, guard, pluginRecipient } = request;
     const current = () => authorized(scope, key) && (guard?.current() ?? true);
     if (!current()) return denied;
     if (typeof utilityVersion !== "string" || !utilityVersion) return denied;
@@ -589,10 +586,7 @@ export function createExecution(ports: ExecutionPorts) {
               utilityVersion,
               input,
               ...(guard && { guard }),
-              ...(filePreview && { filePreview }),
               ...(request.preparedCommand && { preparedCommand: request.preparedCommand }),
-              ...(onPublished && { onPublished }),
-              ...(onSettled && { onSettled }),
               ...(pluginRecipient && { pluginRecipient }),
               ...(diagnostic && { diagnostic: true }),
               ...(agentSshExec && { agentSshExec: true }),
@@ -604,10 +598,6 @@ export function createExecution(ports: ExecutionPorts) {
           ),
         )
         .catch((): ActionReply => auditIo)
-        .then((answer) => {
-          onSettled?.(answer.code === operatorDeclined.code ? operatorDeclined : answer);
-          return answer;
-        })
         .finally(() => pending.delete(id));
       const pendingWork = {
         owner: scope,

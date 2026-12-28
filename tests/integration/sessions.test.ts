@@ -6,7 +6,7 @@ import { registerSourceImports } from "./source-imports.ts";
 
 const hook = registerSourceImports();
 const [
-  { initiate, journalFiles, logSearch, nginxConfig, probeFile, readSessionFixture, stderrCommand },
+  { initiate, journalFiles, logSearch, stageProbe, probeFile, readSessionFixture, stderrCommand },
   { leakSites },
 ] = await Promise.all([import("../fixtures/initiator"), import("../fixtures/leaks")]).finally(() =>
   hook.deregister(),
@@ -41,9 +41,10 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
     sshReply.output?.stdout?.value,
     "GET /api/orders 502 timeout\nGET /api/cart 502 refused\n",
   );
-  const download = core.download(b, "server-2", nginxConfig);
+  const stage = core.ssh(b, "stage-probe", stageProbe, "test-stage");
   await allow();
-  assert.equal(await download, "proxy_read_timeout 60s;\n");
+  const stageReply = await stage;
+  assert.equal(stageReply.status === "ok" && stageReply.output?.stdout?.value, "stage");
   const read = core.agent(a, "ssh-exec", "file-marker", {
     target: "test-prod",
     command: probeFile,
@@ -58,7 +59,7 @@ await test("one chronology and no cross-chat access", { timeout: 58_000 }, async
     rows.map(({ seq, chatId, type }) => [seq, chatId, type]),
     [
       [1, a.chatId, "SSH"],
-      [2, b.chatId, "SFTP"],
+      [2, b.chatId, "SSH"],
       [3, a.chatId, "SSH"],
     ],
   );

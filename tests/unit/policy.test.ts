@@ -485,10 +485,10 @@ test("template approval is independent", async () => {
       destination,
       resources: [source, destination],
     } satisfies Action;
-    expect(evaluate(plan(download), facts)).toBe("confirm");
+    expect(evaluate(plan(download), facts)).toBe("deny");
     expect(evaluate(plan(download, "write"), facts)).toBe("deny");
     expect(evaluate(plan(upload), facts)).toBe("deny");
-    expect(evaluate(plan(upload, "write"), facts)).toBe("confirm");
+    expect(evaluate(plan(upload, "write"), facts)).toBe("deny");
 
     const restored = await openTemplateGrants(grantsFile);
     const restoredFacts = {

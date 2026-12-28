@@ -10,7 +10,7 @@ import type {
 } from "../contracts/approval";
 import type { FormValues } from "../contracts/sdk";
 import type { SessionView } from "../contracts/session";
-import { containerCommandText, containerRestartId, nginxLogsId } from "../domain/container";
+import { containerCommandText, containerRestartId } from "../domain/container";
 import type { Template } from "../domain/action";
 
 function commandPrompt(
@@ -44,8 +44,8 @@ function commandPrompt(
       return String(value);
     });
     text =
-      containerId && (restart || template?.utilityId === nginxLogsId)
-        ? containerCommandText(containerId, { kind: restart ? "restart" : "logs" })
+      containerId && restart
+        ? containerCommandText(containerId, { kind: "restart" })
         : [command.template.executable, ...words].join(" ");
     args.unshift(`Исполняемый файл ${command.template.executable}`);
     if (command.template.edition) args.push(`Редакция ${command.template.edition}`);
@@ -68,7 +68,7 @@ function commandPrompt(
   const purpose =
     proposal?.purpose ??
     (restart
-      ? "В docker compose параметр -p shop выбирает проект shop, а restart nginx перезапускает контейнеры сервиса nginx. Проверенная команда перезапустит один указанный экземпляр и может прервать его работу."
+      ? "Проверенная команда перезапустит один указанный экземпляр контейнера и может прервать его работу."
       : template?.executable === "/usr/bin/hostname"
         ? "Прочитать имя выбранного сервера"
         : (template?.description ?? "Выполнить предложенную SSH-команду"));
@@ -143,20 +143,8 @@ export function createWorkbenchApproval(
     evaluate: () => "auto",
     revise: () => undefined,
     publish: (prompt) => {
-      const { action, id, chatId } = prompt;
+      const { id, chatId } = prompt;
       const cancel = () => approval.cancel(id);
-      if (action.kind === "sftp") {
-        const from = { serverId: action.source.targetId, path: action.source.path };
-        if (!action.destination) {
-          publish(chatId, { kind: "file-read", id, file: from }, cancel);
-        } else if (prompt.filePreview) {
-          const to = { serverId: action.destination.targetId, path: action.destination.path };
-          publish(chatId, { kind: "file-copy", id, from, to, ...prompt.filePreview }, cancel);
-        } else {
-          throw new Error("File copy requires a preview");
-        }
-        return;
-      }
       publish(
         chatId,
         commandPrompt(prompt, () => session.selectedAliases(session.scope(chatId))),
@@ -205,12 +193,6 @@ export function createWorkbenchApproval(
       const view = pending?.view;
       if (!document || !view || view.kind === "fields" || !isPromptDecision(decision)) {
         throw new Error("Prompt unavailable");
-      }
-      if (view.kind === "file-read" || view.kind === "file-copy") {
-        if (decision.kind !== "allow" && decision.kind !== "deny")
-          throw new Error("File operation requires a fixed decision");
-        approval.decide(id, decision);
-        return;
       }
       if (
         (decision.kind === "decline" && !view.agentSshExec) ||

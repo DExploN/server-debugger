@@ -10,14 +10,14 @@
 
 [Модель и effort в чате](application/chats.md#chat-effort) · [Начальная модель и параметры хода](application/codex.md#turn-effort) · [Сценарии макета](application/chats.md#в-макете)
 
-[Терминал сервера в чате](application/terminal.md) показывает поток SSH и SFTP из журнала в памяти. Оператор может вручную [выгрузить снимок в TXT](application/terminal.md#export). [Постоянный аудит](application/console.md) хранит служебные сведения.
+[Терминал сервера в чате](application/terminal.md) показывает поток SSH из журнала в памяти. Оператор может вручную [выгрузить снимок в TXT](application/terminal.md#export). [Постоянный аудит](application/console.md) хранит служебные сведения.
 
 [F01](../plans/26-12-25_16-39_chat-ssh.md#f01) · [F02](../plans/26-12-25_16-39_chat-ssh.md#f02) · [F03](../plans/26-12-25_16-39_chat-ssh.md#f03) · [F04](../plans/26-12-25_16-39_chat-ssh.md#f04) · [F05](../plans/26-12-25_16-39_chat-ssh.md#f05) · [F06](../plans/26-12-25_16-39_chat-ssh.md#f06)
 
 [Рабочее окно](application/chats.md#desktop-check) и [смена серверов в диалоге](application/chats.md#live-selection) · [Допуск плагинов](operations/approval.md#global-read) · [ls и cat](operations/ssh.md#file-reading) · [Ответ агенту](operations/results.md#diagnostic-output) · [Вывод в терминале](application/terminal.md#stream)
 
 ## Что есть в репозитории
-Окно, инструменты и тестовый стенд используют SSH и SFTP. [Отказ от встроенной поддержки БД](operations/databases.md#отказ-от-встроенной-поддержки-бд)
+Окно и инструменты используют SSH. Исторические записи SFTP остаются читаемыми. [Отказ от встроенной поддержки БД](operations/databases.md#отказ-от-встроенной-поддержки-бд)
 
 Откройте [интерактивный макет](../../mockups/index.html) после штатной сборки `make build`. Переключите вкладки серверов и попробуйте сообщение «Проверь nginx на обоих серверах». Все ответы имитируются локально. Для [отмены с пояснением](operations/approval.md#agent-decline) нажмите «Отмена» в карточке команды.
 

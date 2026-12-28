@@ -8,7 +8,7 @@ import {
   isListTemplate,
   templateKey,
 } from "./action";
-import { containerOperation, containerRestartId, nginxLogsId } from "./container";
+import { containerOperation, containerRestartId } from "./container";
 import type { Action, Effect, Plan, Resource, TemplateKey } from "./action";
 import { readCommandRules, validateReadArgs, type ReadCommandWord } from "./read-command";
 
@@ -145,15 +145,9 @@ function assessSsh(
   const { template, parameters } = command;
   if (!absolutePath(template.executable)) return "deny";
 
-  if (template.utilityId === nginxLogsId || template.utilityId === containerRestartId) {
-    const operation = containerOperation(action, effect);
-    if (!operation) return "deny";
-    return stricter(
-      verdict,
-      operation.kind === "logs" && facts.isTemplateAllowed(templateKey(template))
-        ? "auto"
-        : "confirm",
-    );
+  if (template.utilityId === "nginx-logs" || template.utilityId === "nginx-compare") return "deny";
+  if (template.utilityId === containerRestartId) {
+    return containerOperation(action, effect) ? stricter(verdict, "confirm") : "deny";
   }
 
   if (isCatTemplate(template) || isListTemplate(template)) return "deny";
@@ -347,24 +341,8 @@ function assess(action: Action, effect: Effect, facts: Facts): Verdict {
     case "ssh":
       return stricter(verdict, assessSsh(action, effect, facts));
     case "sftp":
-      if (action.source.access !== "read" || !declared(action.source)) return "deny";
-      if (action.destination === undefined)
-        return effect === "read" && action.resources.length === 1 && verdict === "auto"
-          ? "confirm"
-          : "deny";
-      if (effect !== "write") return "deny";
-      if (action.destination.access !== "write" || !declared(action.destination)) return "deny";
-      return stricter(verdict, "confirm");
     case "compare":
-      if (
-        action.left.access !== "read" ||
-        action.right.access !== "read" ||
-        !declared(action.left) ||
-        !declared(action.right)
-      ) {
-        return "deny";
-      }
-      return stricter(verdict, "confirm");
+      return "deny";
     case "chain":
       if (action.steps.length === 0) return "deny";
       for (const step of action.steps) {

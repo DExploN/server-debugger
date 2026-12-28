@@ -1,7 +1,6 @@
-import type { ToolSpec } from "../contracts/plugin";
 import type { Plan } from "../domain/action";
 import {
-  containerTemplate,
+  containerRestartTemplate,
   containerRestartId,
   isContainerId,
   isContainerName,
@@ -40,16 +39,13 @@ export function createContainers({
   session,
   engine,
   targets,
-  isTemplateAllowed = () => false,
 }: {
   session: Session;
   engine: ContainerEngine;
   targets: readonly Target[];
-  isTemplateAllowed?: PreparedAction["facts"]["isTemplateAllowed"];
 }) {
   const targetIds = new Set(targets.map(({ id }) => id));
   const references = new WeakMap<ContainerRef, { scope: Scope; binding: ContainerRouteBinding }>();
-  const logs = { kind: "logs" } as const;
   const restart = { kind: "restart" } as const;
   const version = "1.0.0";
 
@@ -96,15 +92,6 @@ export function createContainers({
     return Object.freeze({ serverId, name, id, project, service });
   }
 
-  function validateOperation(ref: ContainerRef, op: ContainerOp) {
-    if (
-      !isContainerOp(op) ||
-      (op.kind === "logs" && (ref.project !== "shop" || ref.service !== "nginx"))
-    ) {
-      throw new Error("Unsupported container operation");
-    }
-  }
-
   const identity = (ref: ContainerRef) =>
     JSON.stringify([ref.serverId, ref.id, ref.name, ref.project, ref.service]);
 
@@ -123,7 +110,7 @@ export function createContainers({
         {
           containerName: ref.name,
           reason: op
-            ? containerTemplate(op).description
+            ? containerRestartTemplate.description
             : "Диагностировать выбранный экземпляр контейнера",
         },
         binding,
@@ -170,7 +157,6 @@ export function createContainers({
       const { route, binding } = await openRoute(scope, serverId);
       try {
         const ref = await inspect(scope, route, serverId, name);
-        if (op) validateOperation(ref, op);
         await consent(scope, ref, binding, op);
         await verifyAfterConsent(scope, ref, binding);
         references.set(ref, { scope, binding });
@@ -184,13 +170,11 @@ export function createContainers({
   function buildPlan(
     scope: Scope,
     ref: ContainerRef,
-    op: ContainerOp,
     binding: ContainerRouteBinding,
     callId: string,
     utilityVersion: string,
-    input?: ToolSpec["input"],
   ): Plan {
-    const template = { ...containerTemplate(op), ...(input && { input }) };
+    const template = containerRestartTemplate;
     return snapshotPlan({
       scope,
       callId,
@@ -221,10 +205,9 @@ export function createContainers({
     utilityVersion: string,
     options: {
       final?: boolean;
-      expected?: ExpectedContainer;
-      input?: ToolSpec["input"];
+      expected: ExpectedContainer;
       guard?: ActionGuard;
-    } = {},
+    },
   ): Promise<PreparedAction> {
     const { guard } = options;
     if (!isContainerOp(op) || !guardCurrent(guard))
@@ -237,20 +220,13 @@ export function createContainers({
       if (!guardCurrent(guard)) throw new Error("Container operation is obsolete");
       const ref = await inspect(scope, route, serverId, name);
       if (!guardCurrent(guard)) throw new Error("Container operation is obsolete");
-      validateOperation(ref, operation);
-      if (options.expected) {
-        if (
-          options.expected.id !== ref.id ||
-          options.expected.fingerprint !== binding.fingerprint ||
-          options.expected.generation !== binding.generation
-        ) {
-          throw new Error("Container reference is stale");
-        }
-      } else if (!options.final) {
-        await consent(scope, ref, binding, operation, guard);
-        await verifyAfterConsent(scope, ref, binding, guard);
-      }
-      const plan = buildPlan(scope, ref, operation, binding, callId, utilityVersion, options.input);
+      if (
+        options.expected.id !== ref.id ||
+        options.expected.fingerprint !== binding.fingerprint ||
+        options.expected.generation !== binding.generation
+      )
+        throw new Error("Container reference is stale");
+      const plan = buildPlan(scope, ref, binding, callId, utilityVersion);
       if (!guardCurrent(guard) || !granted(scope, ref, binding))
         throw new Error("Container access was revoked");
       if (options.final) {
@@ -273,7 +249,7 @@ export function createContainers({
           },
         },
         resourceAccess: () => "deny",
-        isTemplateAllowed,
+        isTemplateAllowed: () => false,
       };
       if (!local) return { plan, facts };
 
@@ -360,23 +336,6 @@ export function createContainers({
       return track(scope, () =>
         prepareOnRoute(scope, serverId, name, restart, request.key.callId, request.utilityVersion, {
           expected: { id, fingerprint, generation },
-          ...(final && { final }),
-        }),
-      );
-    },
-    async prepareLogs(
-      this: void,
-      scope: Scope,
-      serverId: string,
-      name: string,
-      request: ActionRequest,
-      input: ToolSpec["input"],
-      final?: boolean,
-    ): Promise<PreparedAction> {
-      if (!isContainerName(name)) throw new Error("Invalid container name");
-      return track(scope, () =>
-        prepareOnRoute(scope, serverId, name, logs, request.key.callId, request.utilityVersion, {
-          input,
           ...(final && { final }),
           ...(request.guard && { guard: request.guard }),
         }),

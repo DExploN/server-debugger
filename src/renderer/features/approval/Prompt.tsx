@@ -4,18 +4,14 @@ import type { WorkbenchPrompt } from "../../../contracts/approval";
 import { ide } from "../../platform/ide";
 import { Command } from "./Command";
 import { Fields } from "./Fields";
-import { DiffLines, FilePath, comparisonHeadingId } from "../files/public";
-import { Dialog } from "../../ui/Dialog";
-import type { ServerView } from "../../../contracts/session";
 
 interface PromptProps {
   prompt: WorkbenchPrompt;
   disabled?: boolean;
-  servers?: readonly ServerView[];
   fallbackFocus?(this: void): void;
 }
 
-export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps): ReactElement {
+export function Prompt({ prompt, disabled, fallbackFocus }: PromptProps): ReactElement {
   const titleId = useId();
   const used = useRef(false);
   const panel = useRef<HTMLElement>(null);
@@ -34,7 +30,6 @@ export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const { id, kind } = prompt;
-  const label = (id: string) => servers?.find((server) => server.id === id)?.label ?? id;
   const title =
     kind === "container"
       ? "Разрешить доступ к контейнеру?"
@@ -42,9 +37,7 @@ export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps
         ? prompt.schema.title
         : kind === "template"
           ? "Чтение по шаблону"
-          : kind === "file-read"
-            ? "Чтение файла через SFTP"
-            : "Согласование команды";
+          : "Согласование команды";
 
   function answer(run: () => Promise<void>) {
     if (disabled || used.current) return;
@@ -63,52 +56,6 @@ export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps
     if (kind === "container") answer(() => ide.decideContainer(id, false));
     else if (kind === "fields") answer(() => ide.replyFields(id, null));
     else answer(() => ide.replyPrompt(id, { kind: "deny" }));
-  }
-
-  function allow() {
-    answer(() => ide.replyPrompt(id, { kind: "allow" }));
-  }
-
-  if (kind === "file-copy") {
-    const { from, to, lines } = prompt;
-    return (
-      <Dialog
-        title="Подтвердите перезапись"
-        onClose={cancel}
-        fallbackFocus={() => document.getElementById(comparisonHeadingId(prompt.proposalId))}
-      >
-        <p>
-          {label(from.serverId)} → {label(to.serverId)}
-        </p>
-        <p>
-          Источник <FilePath path={from.path} /> на {label(from.serverId)}
-        </p>
-        <p>
-          Назначение <FilePath path={to.path} /> на {label(to.serverId)}
-        </p>
-        <p>Без перезапуска nginx</p>
-        <DiffLines lines={lines} />
-        <div className="approval-actions">
-          <button
-            type="button"
-            data-dialog-autofocus
-            disabled={disabled || pending}
-            onClick={cancel}
-          >
-            Отмена
-          </button>
-          <button
-            className="primary-action"
-            type="button"
-            disabled={disabled || pending}
-            onClick={allow}
-          >
-            Перезаписать на {label(to.serverId)}
-          </button>
-        </div>
-        {error && <p role="alert">Решение отклонено.</p>}
-      </Dialog>
-    );
   }
 
   return (
@@ -161,20 +108,6 @@ export function Prompt({ prompt, disabled, servers, fallbackFocus }: PromptProps
           disabled={Boolean(disabled || pending)}
           onReply={(values) => answer(() => ide.replyFields(id, values))}
         />
-      ) : kind === "file-read" ? (
-        <>
-          <p>
-            {label(prompt.file.serverId)} · <FilePath path={prompt.file.path} />
-          </p>
-          <div className="approval-actions">
-            <button type="button" disabled={disabled || pending} onClick={cancel}>
-              Отмена
-            </button>
-            <button type="button" disabled={disabled || pending} onClick={allow}>
-              Прочитать
-            </button>
-          </div>
-        </>
       ) : (
         <Command
           prompt={prompt}

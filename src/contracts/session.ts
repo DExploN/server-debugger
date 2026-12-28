@@ -4,7 +4,6 @@ import { hasFields, isArrayOf, isSessionIdentifier, isSessionRevision } from "./
 export { hasFields, isSessionIdentifier, isSessionRevision } from "./shape.js";
 import { isAgentSessionView } from "./agent.js";
 import type { AgentActions, AgentSessionView } from "./agent.js";
-import { isCompareProposal, type CompareProposal, type FileActions } from "./files.js";
 import type { TerminalActions } from "./terminal";
 
 export const sessionVersion = 1;
@@ -37,9 +36,6 @@ export const sessionChannels = {
   replyPrompt: "session:replyPrompt:v1",
   replyFields: "session:replyFields:v1",
   decideTemplate: "session:decideTemplate:v1",
-  changePair: "session:changePair:v1",
-  compareFiles: "session:compareFiles:v1",
-  requestCopy: "session:requestCopy:v1",
 } as const;
 
 interface ContainerRequestView {
@@ -58,7 +54,6 @@ interface ChatView {
   readonly containerRequests: readonly ContainerRequestView[];
   readonly agent?: AgentSessionView;
   readonly prompts?: readonly Exclude<WorkbenchPrompt, { kind: "container" }>[];
-  readonly comparisons?: readonly CompareProposal[];
 }
 
 export interface ServerView {
@@ -113,7 +108,7 @@ export interface SessionView {
   readonly targetImport?: TargetImportView;
 }
 
-export interface Ide extends AgentActions, ApprovalActions, FileActions, TerminalActions {
+export interface Ide extends AgentActions, ApprovalActions, TerminalActions {
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   listModels(requestId: string): Promise<readonly ModelView[]>;
@@ -148,15 +143,12 @@ function isChat(value: unknown): value is ChatView {
     "title",
     "serverIds",
     "containerRequests",
-    ...(["agent", "prompts", "comparisons", "model"] as const).filter((key) =>
-      Object.hasOwn(value, key),
-    ),
+    ...(["agent", "prompts", "model"] as const).filter((key) => Object.hasOwn(value, key)),
   ] as const;
   return (
     hasFields(value, ...keys) &&
     (!("agent" in value) || (isAgentSessionView(value.agent) && value.agent.chatId === value.id)) &&
     (!("prompts" in value) || isArrayOf(value.prompts, isPublishedPrompt, 64)) &&
-    (!("comparisons" in value) || isArrayOf(value.comparisons, isCompareProposal, 16)) &&
     (!("model" in value) ||
       (hasFields(
         value.model,

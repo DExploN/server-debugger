@@ -432,21 +432,18 @@ test("a custom SSH command waits one minute and expires without approval", async
 const file = <Access extends "read" | "write">(path: string, access: Access) =>
   ({ kind: "file", targetId: stage.id, path, access }) as const;
 
-const sftpAction = (destinationPath: string) => {
-  const source = file("/source", "read");
+const redirectedAction = (destinationPath: string) => {
   const destination = file(destinationPath, "write");
   return {
-    kind: "sftp",
-    targetIds: [stage.id],
+    ...tail,
     resources: [source, destination],
-    source,
-    destination,
+    redirect: { mode: ">", destination },
   } as const satisfies Action;
 };
 
-test("shows changed parameters after an SFTP edit", async () => {
-  const before = sftpAction("/one");
-  const after = sftpAction("/two");
+test("shows changed destination after an SSH edit", async () => {
+  const before = redirectedAction("/one");
+  const after = redirectedAction("/two");
   const { approval, plan, nextPrompt } = setup(undefined, {
     revise: (original, input) => (input === "change" ? { ...original, action: after } : undefined),
   });
@@ -509,18 +506,16 @@ test("publishes a data-only description of nested action details", async () => {
     resources: [source, destination],
     redirect: { mode: ">>", destination },
   } as const satisfies Action;
-  const compare = {
-    kind: "compare",
-    targetIds: [stage.id],
-    resources: [source, right],
-    left: source,
-    right,
+  const secondary = {
+    ...tail,
+    resources: [right],
+    command: { ...tail.command, parameters: { lines: 10, path: right.path } },
   } as const satisfies Action;
   const nested = {
     kind: "chain",
     targetIds: [stage.id],
-    resources: compare.resources,
-    steps: [compare],
+    resources: secondary.resources,
+    steps: [secondary],
   } as const satisfies Action;
   const action = {
     kind: "chain",
@@ -621,4 +616,73 @@ test("admits an automatic read while the only approval slot is occupied", async 
   expect(approval.pendingCount()).toBe(1);
   approval.decide(first.id, { kind: "deny" });
   expect(await waiting).toEqual({ kind: "deny" });
+});
+
+test("old nginx decisions and issued tickets expire when the policy denies the operation", async () => {
+  const session = createSession(targets);
+  const chat = session.openChat("Legacy approval");
+  session.setServers(chat, [stage.id]);
+  const scope = session.scope(chat);
+  const prompts: ApprovalPrompt[] = [];
+  const containerId = "1".repeat(64);
+  const facts: Facts = {
+    targetIds: new Set([stage.id]),
+    grants: {
+      serverIds: new Set([stage.id]),
+      containerDecisions: new Map([[stage.id, new Map([[containerId, true]])]]),
+    },
+    resourceAccess: () => "allow",
+    isTemplateAllowed: () => true,
+  };
+  let legacy = true;
+  const approval = createApproval({
+    current: (candidate) => session.current(candidate),
+    binding: () => ({ documentId: 1, routeRevision: 1 }),
+    evaluate: (plan) => (legacy ? "confirm" : evaluate(plan, facts)),
+    revise: () => undefined,
+    publish: (prompt) => {
+      prompts.push(prompt);
+    },
+    maxPending: 2,
+    timeoutMs: 1_000,
+  });
+  const logs: Action = {
+    kind: "ssh",
+    containerId,
+    targetIds: [stage.id],
+    resources: [],
+    command: {
+      kind: "template",
+      template: {
+        utilityId: "nginx-logs",
+        executable: "/usr/bin/docker",
+        description: "Legacy log read",
+        args: ["logs", "--since=2m", "--tail=50"],
+        effect: "read",
+      },
+      parameters: {},
+    },
+  };
+  const sftp: Action = { kind: "sftp", targetIds: [stage.id], resources: [source], source };
+  for (const action of [logs, sftp]) {
+    legacy = true;
+    const plan: Plan = {
+      scope,
+      callId: action.kind,
+      utilityVersion: "1.0.0",
+      effect: "read",
+      delivery: "private",
+      action,
+    };
+    const before = approval.propose(plan);
+    approval.decide(prompts.at(-1)!.id, { kind: "allow" });
+    const { ticket } = approved(await before);
+    const waiting = approval.propose(plan);
+    legacy = false;
+    expect(() => approval.decide(prompts.at(-1)!.id, { kind: "allow" })).toThrow();
+    expect(await waiting).toEqual({ kind: "deny" });
+    expect(approval.consume(ticket, plan)).toBe(false);
+    expect(await approval.propose(plan)).toEqual({ kind: "deny" });
+  }
+  await session.close();
 });

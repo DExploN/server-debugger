@@ -1,9 +1,7 @@
 import type { ResultId, ResultView } from "../contracts/results";
-import type { SdkComparison } from "../contracts/sdk";
 import type { Plan } from "../domain/action";
 import type { checkReadCommand, Facts } from "../domain/policy";
 import type { ActionGuard, createApproval } from "./approval";
-import type { FilePreview } from "../contracts/files";
 import type { Audit, Outcome } from "./audit-types";
 import type { createResults } from "./results";
 import type { CommandArgument, CommandCall, CommandInput, UtilityCall } from "../contracts/command";
@@ -54,9 +52,6 @@ export interface ActionRequest extends ToolInvocationOptions {
   readonly utilityVersion: string;
   readonly input: unknown;
   readonly preparedCommand?: PreparedCommand;
-  readonly filePreview?: FilePreview;
-  onPublished?(this: void): void;
-  onSettled?(this: void, reply: ActionReply): void;
 }
 
 export type { ActionGuard } from "./approval";
@@ -94,7 +89,6 @@ export type ActionReply =
       readonly output?: DeliveredOutput;
       readonly result?: Exclude<ResultView, { kind: "denied" | "page" }>;
       readonly action?: ActualAction;
-      readonly comparison?: SdkComparison;
     };
 
 export interface ActualAction {

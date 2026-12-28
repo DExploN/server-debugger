@@ -3,8 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Shell } from "../src/renderer/workbench/Shell";
 import { createTerminalJournal } from "../src/application/terminal";
 import { maxAgentTurns, type AgentTurn } from "../src/contracts/agent";
-import type { CommandPrompt, FilePrompt } from "../src/contracts/approval";
-import type { CompareProposal } from "../src/contracts/files";
+import type { CommandPrompt } from "../src/contracts/approval";
 import type { Ide, ModelView, SessionView } from "../src/contracts/session";
 
 type DemoChat = {
@@ -14,8 +13,7 @@ type DemoChat = {
   effort: string;
   serverIds: readonly string[];
   turns: AgentTurn[];
-  prompts: (CommandPrompt | FilePrompt)[];
-  comparisons: CompareProposal[];
+  prompts: CommandPrompt[];
 };
 
 const sessionId = "mockup";
@@ -29,17 +27,12 @@ const preferred = new URLSearchParams(location.search).get("SD_CODEX_MODEL");
 const initialModel = models.find(({ id }) => id === preferred) ?? models[0]!;
 const servers = ["prod-web", "stage-web"].map((id) => ({ id, label: id }));
 const path = "/etc/nginx/nginx.conf";
-const configs = new Map([
-  ["prod-web", "proxy_read_timeout 30s;"],
-  ["stage-web", "proxy_read_timeout 60s;"],
-]);
 const terminal = createTerminalJournal<{ chatId: string }>(
   sessionId,
   (chatId) => chats.get(chatId)?.title,
   ({ chatId }, serverId) => chats.get(chatId)?.serverIds.includes(serverId) === true,
 );
 const listeners = new Set<() => void>();
-const copyReplies = new Map<string, (allow: boolean) => void>();
 let revision = 0;
 let sequence = 0;
 
@@ -54,7 +47,7 @@ function notify() {
 
 function createChat(title: string, model = initialModel): DemoChat {
   const effort = model.levels.includes("medium") ? "medium" : model.recommended;
-  return { id: id(), title, model, effort, serverIds: [], turns: [], prompts: [], comparisons: [] };
+  return { id: id(), title, model, effort, serverIds: [], turns: [], prompts: [] };
 }
 
 function addTurn(chat: DemoChat, question: string, answer: string) {
@@ -165,15 +158,6 @@ const timer = setInterval(() => {
 }, 1000);
 ssh(openingChat, "prod-web", "nginx -t");
 
-function findComparison(proposalId: string) {
-  for (const chat of chats.values()) {
-    const index = chat.comparisons.findIndex(({ id }) => id === proposalId);
-    const proposal = chat.comparisons[index];
-    if (proposal) return { chat, index, proposal };
-  }
-  throw new Error("Сравнение недоступно");
-}
-
 window.ide = {
   async terminalServers(chat, after = 0) {
     const page = terminal.servers(chat, after);
@@ -202,7 +186,6 @@ window.ide = {
       containerRequests: [],
       ...(chat.turns.length && { agent: agent(chat) }),
       prompts: [...chat.prompts],
-      comparisons: [...chat.comparisons],
     }));
     return {
       sessionId,
@@ -234,9 +217,6 @@ window.ide = {
     notify();
   },
   async closeChat(chatId) {
-    for (const prompt of chats.get(chatId)!.prompts) {
-      if (prompt.kind === "file-copy") copyReplies.get(prompt.id)?.(false);
-    }
     chats.delete(chatId);
     terminal.closeChat(chatId);
     notify();
@@ -248,9 +228,6 @@ window.ide = {
     const chat = chats.get(chatId)!;
     chat.serverIds = [...serverIds];
     terminal.retireInvalid(chatId);
-    for (const prompt of chat.prompts) {
-      if (prompt.kind === "file-copy") copyReplies.get(prompt.id)?.(false);
-    }
     chat.prompts = [];
     notify();
   },
@@ -259,26 +236,13 @@ window.ide = {
     const target = chat.serverIds.find((id) => text.includes(id)) ?? chat.serverIds[0]!;
     const exec = text.match(/^выполни\s+(.+?)(?:\s+на\s+(?:prod|stage)-web)?$/iu);
     let answer = "Подготовил команду. Проверьте её перед выполнением.";
-    const copies = chat.prompts.filter((prompt) => prompt.kind === "file-copy");
-    if (/сравни/iu.test(text)) {
-      answer = "Выберите источник и назначение для сравнения конфигураций.";
-      chat.comparisons = [
-        {
-          id: id(),
-          revision: 0,
-          result: null,
-          from: { serverId: chat.serverIds[0] ?? "", path },
-          to: { serverId: chat.serverIds[1] ?? "", path },
-        },
-      ];
-    } else if (/обоих/iu.test(text)) {
+    if (/обоих/iu.test(text)) {
       answer = "Проверьте команды для выбранных серверов.";
       chat.prompts = [
-        ...copies,
         ...chat.serverIds.map((target) => command(chat, target, "nginx -t")),
       ];
     } else {
-      chat.prompts = [...copies, command(chat, target, exec?.[1] ?? "nginx -t")];
+      chat.prompts = [command(chat, target, exec?.[1] ?? "nginx -t")];
     }
     const turn = addTurn(chat, text, answer);
     notify();
@@ -289,12 +253,10 @@ window.ide = {
       const index = chat.prompts.findIndex(({ id }) => id === promptId);
       const prompt = chat.prompts[index];
       if (!prompt) continue;
-      if (prompt.kind === "file-copy") {
-        copyReplies.get(prompt.id)?.(decision.kind === "allow");
-      } else if (prompt.kind === "command" && decision.kind === "edit") {
+      if (decision.kind === "edit") {
         chat.prompts.splice(index, 1, command(chat, decision.target, decision.command, true));
         notify();
-      } else if (prompt.kind === "command") {
+      } else {
         if (decision.kind === "allow") ssh(chat, prompt.targetIds[0]!, prompt.text);
         if (decision.kind === "decline") {
           const turn = chat.turns.at(-1)!;
@@ -310,61 +272,6 @@ window.ide = {
       }
       return;
     }
-  },
-  async changePair(proposalId, from, to) {
-    const { chat, index, proposal } = findComparison(proposalId);
-    chat.comparisons[index] = { ...proposal, from, to, result: null };
-    notify();
-  },
-  async compareFiles(proposalId, from, to) {
-    const { chat, index, proposal } = findComparison(proposalId);
-    const left = configs.get(from.serverId);
-    const right = configs.get(to.serverId);
-    const result =
-      left === right
-        ? { kind: "equal" as const, from, to }
-        : { kind: "different" as const, id: id(), from, to, lines: [`− ${right}`, `+ ${left}`] };
-    for (const file of [from, to]) {
-      const transfer = terminal.begin({ chatId: chat.id }, file.serverId, "sftp");
-      transfer?.sent({ kind: "sftp", direction: "read", path: file.path, peerPath: null });
-      transfer?.finish({ status: "ok", delivery: "sent", reason: null, exitCode: null, durationMs: 142 });
-    }
-    chat.comparisons[index] = { ...proposal, result };
-    notify();
-    return result;
-  },
-  async requestCopy(diffId) {
-    for (const chat of chats.values()) {
-      const proposal = chat.comparisons.find(
-        ({ result }) => result?.kind === "different" && result.id === diffId,
-      );
-      const diff = proposal?.result;
-      if (!proposal || diff?.kind !== "different") continue;
-      const { from, to, lines } = diff;
-      const promptId = id();
-      const confirmed = new Promise<boolean>((resolve) => copyReplies.set(promptId, resolve));
-      chat.prompts.push({
-        kind: "file-copy",
-        id: promptId,
-        proposalId: proposal.id,
-        from,
-        to,
-        lines,
-      });
-      notify();
-      const allowed = await confirmed;
-      copyReplies.delete(promptId);
-      chat.prompts = chat.prompts.filter(({ id }) => id !== promptId);
-      if (allowed) {
-        configs.set(to.serverId, configs.get(from.serverId)!);
-        const transfer = terminal.begin({ chatId: chat.id }, to.serverId, "sftp");
-        transfer?.sent({ kind: "sftp", direction: "write", path: to.path, peerPath: from.path });
-        transfer?.finish({ status: "ok", delivery: "sent", reason: null, exitCode: null, durationMs: 142 });
-      }
-      notify();
-      return allowed ? "ok" : "denied";
-    }
-    return "STALE";
   },
   async resume(chatId) {
     return agent(chats.get(chatId)!);

@@ -1,7 +1,5 @@
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
-import type { createComparisons } from "./comparisons";
-import { isCopyResult, isDiffView, isFileRef } from "../contracts/files";
 import { randomUUID } from "node:crypto";
 import { ipcMain } from "electron";
 import type {
@@ -36,7 +34,6 @@ interface Services {
   listModels?(this: void, signal: AbortSignal): Promise<readonly ModelView[]>;
   agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
   approval?: ReturnType<typeof createWorkbenchApproval>;
-  comparisons?: ReturnType<typeof createComparisons>;
   terminal?: Pick<Session["terminal"], "servers" | "read" | "subscribe">;
   exportTerminal?: ReturnType<typeof createTerminalExport>;
   actions: Pick<
@@ -81,7 +78,6 @@ export function registerIpc({
   actions,
   agent,
   approval,
-  comparisons,
   terminal,
   exportTerminal,
 }: Services): () => void {
@@ -135,7 +131,6 @@ export function registerIpc({
     openingChat?.abort();
     exportRequest?.abort();
     if (previous?.confirmed) {
-      comparisons?.bind(false);
       approval?.bind(false);
       actions.cancelContainerRequests?.();
     }
@@ -300,14 +295,13 @@ export function registerIpc({
       }
       binding.confirmed = true;
       approval?.bind(true);
-      comparisons?.bind(true);
       return accepted;
     },
     [sessionChannels.snapshot]: withBinding(async (frame, grant) => {
       try {
         const snapshot = await readSession();
         const chats = approval?.snapshot(snapshot.chats) ?? snapshot.chats;
-        const value = { ...snapshot, chats: comparisons?.snapshot(chats) ?? chats };
+        const value = { ...snapshot, chats };
         if (!authorize(grant, frame) || !isSessionView(value)) return denied;
         return { ok: true, value } as const;
       } catch {
@@ -559,39 +553,6 @@ export function registerIpc({
       const value = await service.listChats();
       return isChatList(value) ? { ok: true, value } : denied;
     }),
-    [sessionChannels.changePair]: serviceAction(
-      comparisons,
-      async (service, { id, from, to }) =>
-        isSessionIdentifier(id) &&
-        isFileRef(from) &&
-        isFileRef(to) &&
-        service.changePair(id, from, to)
-          ? accepted
-          : denied,
-      "id",
-      "from",
-      "to",
-    ),
-    [sessionChannels.compareFiles]: serviceAction(
-      comparisons,
-      async (service, { id, from, to }) => {
-        if (!isSessionIdentifier(id) || !isFileRef(from) || !isFileRef(to)) return denied;
-        const value = await service.compareFiles(id, from, to);
-        return isDiffView(value) ? { ok: true, value } : denied;
-      },
-      "id",
-      "from",
-      "to",
-    ),
-    [sessionChannels.requestCopy]: serviceAction(
-      comparisons,
-      async (service, { diffId }) => {
-        if (!isSessionIdentifier(diffId)) return denied;
-        const value = await service.requestCopy(diffId);
-        return isCopyResult(value) ? { ok: true, value } : denied;
-      },
-      "diffId",
-    ),
   };
 
   async function complete(result: unknown) {
@@ -687,10 +648,7 @@ export function attachSession(
   win: BrowserWindow,
   session: Session,
   overrides?: Partial<
-    Pick<
-      Services,
-      "readSession" | "onSessionChange" | "agent" | "listModels" | "approval" | "comparisons"
-    >
+    Pick<Services, "readSession" | "onSessionChange" | "agent" | "listModels" | "approval">
   >,
 ): Promise<void> {
   const dispose = registerIpc({
@@ -703,7 +661,6 @@ export function attachSession(
     ...(overrides?.agent && { agent: overrides.agent }),
     ...(overrides?.listModels && { listModels: overrides.listModels }),
     ...(overrides?.approval && { approval: overrides.approval }),
-    ...(overrides?.comparisons && { comparisons: overrides.comparisons }),
   });
   const closed = Promise.withResolvers<void>();
   win.once("closed", () => {

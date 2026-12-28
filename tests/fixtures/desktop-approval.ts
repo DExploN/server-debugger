@@ -1,7 +1,7 @@
 import { toolResponse } from "../../src/application/agent/tools";
 import { join } from "node:path";
 import { createExecution } from "../../src/application/execute";
-import { compareId, createCatalog, sshExecId } from "../../src/application/plugins/catalog";
+import { createCatalog, sshExecId } from "../../src/application/plugins/catalog";
 import {
   createToolInvoker,
   createToolPreparation,
@@ -12,22 +12,19 @@ import { createForms } from "../../src/application/plugins/forms";
 import type { ActionReply } from "../../src/application/ports";
 import type { Scope, Session } from "../../src/application/session";
 import { parseManifest } from "../../src/contracts/plugin";
-import { nginxLogsId } from "../../src/domain/container";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { openTemplateGrants } from "../../src/host/storage/template-grants";
 import { createWorkbenchApproval } from "../../src/main/approval";
 import { createContainerEngine, nginx } from "./container-engine";
-import { desktopComparison } from "./desktop-comparison";
+import { investigationCommand, investigationOutput } from "./investigation";
 import { stage, targets } from "./session";
 
 export async function desktopApproval(session: Session, directory: string, now: () => number) {
   const catalog = createCatalog(parseManifest);
-  for (const id of [nginxLogsId, sshExecId, compareId]) {
-    const result = catalog.register(await readPluginManifest(process.cwd(), id));
-    if (result.code !== "OK") throw new Error(result.code);
-  }
+  const result = catalog.register(await readPluginManifest(process.cwd(), sshExecId));
+  if (result.code !== "OK") throw new Error(result.code);
   const fixture = createContainerEngine();
   fixture.put("prod", { ...nginx, id: "3".repeat(64) });
   const grants = await openTemplateGrants(join(directory, "template-grants.json"));
@@ -100,7 +97,6 @@ export async function desktopApproval(session: Session, directory: string, now: 
     catalog,
     facts,
     containerEngine: fixture.engine,
-    isContainerTemplateAllowed: grants.has,
   });
   if (!ssh.containers) throw new Error("Missing fixture container engine");
   const containers = ssh.containers;
@@ -186,7 +182,8 @@ export async function desktopApproval(session: Session, directory: string, now: 
           });
           return Promise.resolve({ status: "unknown" });
         }
-        const value = "fixture private stdout";
+        const value =
+          text === investigationCommand ? investigationOutput : "fixture private stdout";
         operation?.output("stdout", value);
         operation?.finish({
           status: "ok",
@@ -207,20 +204,6 @@ export async function desktopApproval(session: Session, directory: string, now: 
     maxPending: 8,
   });
   const invoke = createToolInvoker(catalog, execute);
-  const comparison = desktopComparison(session, catalog, {
-    approval: prompts.approval,
-    facts: (scope) => ({ ...facts(scope), resourceAccess: () => "allow" }),
-    audit: {
-      ...journal,
-      async finish(...args) {
-        await journal.finish(...args);
-        session.invalidate();
-      },
-    },
-    authorizeReplay: (scope, key) =>
-      scope.chatId === key.chatId && scope.sessionId === key.sessionId,
-    maxPending: 4,
-  });
   const forms = createForms(prompts.forms, { save: () => "fixture-result" }, (_scope, notify) =>
     session.onChange(notify),
   );
@@ -258,15 +241,9 @@ export async function desktopApproval(session: Session, directory: string, now: 
     async function call(scope: Scope) {
       if (callId.startsWith("restart-")) {
         const ref = await containers.resolveContainer(scope, serverId, "nginx");
-        return ref
-          ? execute(scope, containers.restartRequest(scope, key, ref))
-          : { status: "denied" as const };
+        return execute(scope, containers.restartRequest(scope, key, ref));
       }
-      const toolId = callId.startsWith("hostname-")
-        ? hostnameId
-        : command === undefined
-          ? nginxLogsId
-          : sshExecId;
+      const toolId = callId.startsWith("hostname-") ? hostnameId : sshExecId;
       const tool = catalog.describe(scope, toolId);
       if (!tool) throw new Error("Missing test tool");
       return invoke(
@@ -278,15 +255,13 @@ export async function desktopApproval(session: Session, directory: string, now: 
           args:
             toolId === hostnameId
               ? { target: alias }
-              : command === undefined
-                ? { target: alias, container: "nginx" }
-                : {
-                    target: alias,
-                    command,
-                    purpose: "Выполнить проверку",
-                    details,
-                    ...(stdin !== undefined && { stdin }),
-                  },
+              : {
+                  target: alias,
+                  command,
+                  purpose: "Выполнить проверку",
+                  details,
+                  ...(stdin !== undefined && { stdin }),
+                },
         },
         plugin ? { pluginRecipient: { owner: {} } } : diagnostic && { diagnostic },
       );
@@ -305,7 +280,6 @@ export async function desktopApproval(session: Session, directory: string, now: 
   }
   return {
     prompts,
-    comparison,
     controls: {
       async replaceHostname(description: string) {
         const manifest = { ...hostnameManifest, description };
@@ -345,13 +319,9 @@ export async function desktopApproval(session: Session, directory: string, now: 
       replace() {
         fixture.put(stage.id, { ...nginx, id: "2".repeat(64) });
       },
-      removeTool() {
-        catalog.remove(nginxLogsId);
-      },
       async report() {
         return {
           ...{
-            reads: fixture.reads,
             commands: fixture.commands,
             containerStarts,
             restarts: fixture.restarts,

@@ -7,14 +7,11 @@ import type {
 } from "../../contracts/plugin-runtime";
 import type { SdkReply } from "../../contracts/sdk";
 import type { ToolCall, ToolSpec } from "../../contracts/plugin";
-import { isContainerName, nginxLogsId } from "../../domain/container";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import type { Facts } from "../../domain/policy";
 import type { PipelineLimits } from "../../domain/pipeline";
-import type { createContainers } from "../containers";
 import { hasFields } from "../fields";
 import { publicValue } from "../audit-fields";
-import { createFiles, type DiffView, type FileRef } from "../files";
 import type {
   ActionGuard,
   ActionReply,
@@ -24,7 +21,7 @@ import type {
   ToolInvocationOptions,
 } from "../ports";
 import type { Scope, Session, Target } from "../session";
-import { compareId, sshExecId } from "./catalog";
+import { sshExecId } from "./catalog";
 import type { CompiledBundle, createCatalog } from "./catalog";
 import type { Lease } from "./refresh";
 
@@ -67,26 +64,6 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
   if (revision !== tool.revision) return { status: "denied", code: "STALE" } as const;
   if (tool.program || tool.allowedArgs) return { status: "denied", code: "UNAVAILABLE" } as const;
 
-  if (tool.id === compareId) {
-    if (
-      !hasFields(args, "from_server_id", "from_path", "to_server_id", "to_path") ||
-      !validString(args.from_server_id, tool.input.from_server_id) ||
-      !validString(args.from_path, tool.input.from_path) ||
-      !validString(args.to_server_id, tool.input.to_server_id) ||
-      !validString(args.to_path, tool.input.to_path) ||
-      !args.from_path.startsWith("/") ||
-      !args.to_path.startsWith("/")
-    )
-      return { status: "denied", code: "INVALID" } as const;
-    return {
-      tool,
-      pair: [
-        { serverId: args.from_server_id, path: args.from_path },
-        { serverId: args.to_server_id, path: args.to_path },
-      ],
-    } as const;
-  }
-
   if (tool.id === sshExecId) {
     const fields = ["target", "command", "purpose", "details"] as const;
     const withStdin = hasFields(args, ...fields, "stdin");
@@ -123,19 +100,6 @@ function validate(catalog: Catalog, scope: Scope, id: string, revision: string, 
       args: { target, command, purpose, details, ...payload },
       command: { kind: "text", text: command, ...payload, proposal: { target, purpose, details } },
     } as const;
-  }
-
-  if (tool.id === nginxLogsId) {
-    if (
-      !hasFields(args, "target", "container") ||
-      !validString(args.target, tool.input.target) ||
-      !validString(args.container, tool.input.container) ||
-      !isContainerName(args.container)
-    ) {
-      return { status: "denied", code: "INVALID" } as const;
-    }
-    const { target, container } = args;
-    return { tool, alias: target, args: { target, container }, container } as const;
   }
 
   const [template] = tool.templates;
@@ -178,18 +142,11 @@ export function createToolInvoker(
   catalog: Catalog,
   execute: (scope: Scope, request: ActionRequest) => Promise<ActionReply>,
   {
-    compare,
     session,
     argumentPolicy,
   }: {
     argumentPolicy?: Parameters<typeof createCommandTurn>[3];
     session?: Session;
-    compare?: (
-      scope: Scope,
-      pair: readonly [FileRef, FileRef],
-      request: ActionRequest,
-      revision: string,
-    ) => Promise<ActionReply>;
   } = {},
 ) {
   return async (
@@ -264,21 +221,6 @@ export function createToolInvoker(
         : {};
     const checked = validate(catalog, scope, call.toolId, call.revision, call.args);
     if (checked.status === "denied") return checked;
-    if ("pair" in checked) {
-      if (!compare) return { status: "denied", code: "UNAVAILABLE" };
-      return compare(
-        scope,
-        checked.pair,
-        {
-          key: { ...call.key, actionId },
-          utilityVersion: checked.tool.version,
-          input: JSON.stringify([checked.tool.id, call.revision, checked.pair]),
-          ...(guard && { guard }),
-          ...(pluginRecipient && { pluginRecipient }),
-        },
-        revision,
-      );
-    }
     const { tool, args } = checked;
     const input = { toolId: tool.id, revision: tool.revision, args };
     const reply = await execute(scope, {
@@ -306,44 +248,14 @@ export function createToolInvoker(
   };
 }
 
-export function createFileTools(
-  catalog: Catalog,
-  execute: Parameters<typeof createToolInvoker>[1],
-  ports: Parameters<typeof createFiles>[0],
-  publish: (scope: Scope, view: DiffView) => void,
-  offer?: (
-    scope: Scope,
-    pair: readonly [FileRef, FileRef],
-    request: ActionRequest,
-    tool: ActionGuard,
-  ) => ActionReply,
-) {
-  const files = createFiles(ports);
-  return {
-    ...files,
-    invoke: createToolInvoker(catalog, execute, {
-      session: ports.session,
-      compare: (scope, pair, request, revision) => {
-        if (!offer || request.pluginRecipient)
-          return files.invokeCompare(scope, pair, request, (view) => publish(scope, view));
-        const tool = catalog.actionGuard?.(compareId, revision);
-        return Promise.resolve(
-          tool ? offer(scope, pair, request, tool) : { status: "denied", code: "UNAVAILABLE" },
-        );
-      },
-    }),
-  };
-}
-
 export function createToolPreparation(
   catalog: Catalog,
   ports: {
     resolveTarget(alias: string): Target | undefined;
     facts(scope: Scope): Facts;
-    prepareLogs?: ReturnType<typeof createContainers>["prepareLogs"];
   },
 ): ExecutionPorts["prepareAction"] {
-  return async (scope, request, final) => {
+  return async (scope, request) => {
     const checkedCommand = request.preparedCommand;
     if (checkedCommand) {
       if (checkedCommand.scope !== scope || !checkedCommand.guard.current())
@@ -385,15 +297,11 @@ export function createToolPreparation(
       request.input.revision,
       request.input.args,
     );
-    if ("code" in checked || "pair" in checked || checked.tool.version !== request.utilityVersion) {
+    if ("code" in checked || checked.tool.version !== request.utilityVersion) {
       throw new TypeError("Unavailable tool action");
     }
     const { tool, alias } = checked;
     const target = ports.resolveTarget(alias);
-    if ("container" in checked) {
-      if (!target || !ports.prepareLogs) throw new TypeError("Container tool is unavailable");
-      return ports.prepareLogs(scope, target.id, checked.container, request, tool.input, final);
-    }
     if ("command" in checked && !target) throw new TypeError("Unavailable tool target");
     return {
       facts: ports.facts(scope),

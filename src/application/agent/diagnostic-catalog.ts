@@ -2,7 +2,7 @@ import type { SdkCapability } from "../../contracts/sdk";
 import { createSdk, type SdkPorts } from "../plugins/sdk";
 import { matchesToolInput } from "../plugins/sdk-input";
 import type { createCatalog } from "../plugins/catalog";
-import { compareId, sshExecId } from "../plugins/catalog";
+import { sshExecId } from "../plugins/catalog";
 import { createResults } from "../results";
 import type { Session } from "../session";
 import { readCommandRules } from "../../domain/read-command";
@@ -74,14 +74,8 @@ export function createDiagnosticCatalog({
           : scope;
       }
       if (!tool || tool.program) return scope;
-      const fields =
-        tool.id === compareId
-          ? ["from_server_id", "to_server_id"]
-          : [tool.templates[0]?.target ?? "target"];
-      const targets = fields.map((field) => input.args[field]);
-      return targets.every((target): target is string => typeof target === "string")
-        ? session.actionScope(context, targets)
-        : scope;
+      const target = input.args[tool.templates[0]?.target ?? "target"];
+      return typeof target === "string" ? session.actionScope(context, [target]) : scope;
     },
     selectedAliases: (scope) =>
       session.snapshot().targetImport ? session.selectedAliases(scope) : undefined,
@@ -124,11 +118,6 @@ export function createDiagnosticCatalog({
         authorize: () => guard.current(),
         access: () => (guard.current() ? access : undefined),
         onChange: (_scope, notify) => guard.subscribe(notify),
-        files: {
-          async copy() {
-            return { status: "denied" };
-          },
-        },
         forms: forms ?? {
           binding: () => undefined,
           publish: () => {},

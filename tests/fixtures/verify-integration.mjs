@@ -33,11 +33,6 @@ export const integrationCases = {
     ...repeated("ssh-exec", ["ssh-exec fixture through the enrolled route"], ["streams", "drop"]),
   ],
   paths: repeated("paths", ["same name is not the same file"]),
-  sftp: repeated(
-    "sftp",
-    ["only the confirmed destination changes"],
-    ["stale-destination", "allow", "route-changed"],
-  ),
   pipeline: repeated(
     "pipeline",
     ["pipeline v2 streams one read-only SSH call"],

@@ -1,5 +1,4 @@
 import { isModelCatalog, isSessionIdentifier, isSessionView } from "../../contracts/session";
-import { isCopyResult, isDiffView, sameFile } from "../../contracts/files";
 import { isAgentSessionView, isChatList } from "../../contracts/agent";
 import type { Ide } from "../../contracts/session";
 import { isTerminalPage, isTerminalServers } from "../../contracts/terminal";
@@ -27,24 +26,6 @@ export const ide: Ide = {
   },
   onTerminalChange(chat, callback) {
     return window.ide.onTerminalChange(chat, callback);
-  },
-  async changePair(id, from, to) {
-    if ((await window.ide.changePair(id, from, to)) !== undefined)
-      throw new Error("Invalid file pair response");
-  },
-  async compareFiles(id, from, to) {
-    const result = await window.ide.compareFiles(id, from, to);
-    if (
-      !isDiffView(result) ||
-      (result.kind !== "unavailable" && (!sameFile(from, result.from) || !sameFile(to, result.to)))
-    )
-      throw new Error("Invalid comparison response");
-    return result;
-  },
-  async requestCopy(diffId) {
-    const result = await window.ide.requestCopy(diffId);
-    if (!isCopyResult(result)) throw new Error("Invalid copy response");
-    return result;
   },
   async sendMessage(chatId, text) {
     const id = await window.ide.sendMessage(chatId, text);

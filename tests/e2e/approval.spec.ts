@@ -39,9 +39,19 @@ test("legacy hostname alias editions require a fresh approval through the window
         await page.getByRole("button", { name: "Edition A", exact: true }).click();
         const pending = run(a, "hostname-pending", "stage");
         await expect(prompt).toBeVisible();
+        const templateId = await page.evaluate(async (chatId) => {
+          const { chats } = await window.ide.snapshot();
+          const prompt = chats.find(({ id }) => id === chatId)?.prompts?.[0];
+          return prompt?.kind === "template" ? prompt.templateId : "";
+        }, a);
+        expect(templateId).toBeTruthy();
         await replace("New diagnostic description");
         expect(await pending).toBe("denied");
         await expect(prompt).toHaveCount(0);
+        await expect(
+          page.evaluate((id) => window.ide.decideTemplate(id, true), templateId),
+        ).rejects.toThrow("DENIED");
+        expect((await desktop.evaluate(() => desktopTest.approval().report())).grantCount).toBe(0);
         await replace("Local diagnostic edition");
         const approval = run(a, "hostname-local", "stage");
         await expect(prompt).toBeVisible();
@@ -60,9 +70,7 @@ test("legacy hostname alias editions require a fresh approval through the window
   }
 });
 
-test("container access and template consent are independent through the desktop bridge", async ({
-  desktop,
-}) => {
+test("container restart needs chat-local access and exact-ID approval", async ({ desktop }) => {
   const page = await desktop.firstWindow();
   const [a, b] = await page.evaluate(async () => {
     const ids = [await window.ide.openChat("A"), await window.ide.openChat("B")];
@@ -77,99 +85,44 @@ test("container access and template consent are independent through the desktop 
   const report = () => desktop.evaluate(() => desktopTest.approval().report());
   const settled = (call: string) => expect.poll(async () => (await report()).settled[call]);
   const access = page.getByRole("region", { name: "Разрешить доступ к контейнеру?" });
-  const template = page.getByRole("region", { name: "Чтение по шаблону" });
+  const command = page.getByRole("region", { name: "Согласование команды" });
   const button = (name: string) => page.getByRole("button", { name, exact: true });
 
-  await start(a, "logs-a1");
-  await expect(access).toContainText("nginx");
+  await start(a, "restart-a");
   await expect(access).toContainText("1".repeat(64));
-  const wrongKind = await page.evaluate(async (id) => {
-    const { chats } = await window.ide.snapshot();
-    const requestId = chats.find((chat) => chat.id === id)?.containerRequests[0]?.requestId ?? "";
-    try {
-      await window.ide.decideTemplate(requestId, true);
-      return "accepted";
-    } catch (error) {
-      return (error as Error).message;
-    }
-  }, a);
-  expect(wrongKind).toBe("DENIED");
-  expect(await report()).toMatchObject({ grantCount: 0, reads: [] });
   await button("Разрешить доступ").click();
-  await expect(access).toHaveCount(0);
-  await expect(template).toContainText("logs --since=2m --tail=50 -- " + "1".repeat(64));
-  expect(await report()).toMatchObject({ grantCount: 0, reads: [] });
+  const exact = "/usr/bin/docker --host=unix:///var/run/docker.sock container restart -- ";
+  await expect(command.getByLabel("Проверенная команда")).toHaveText(exact + "1".repeat(64));
+  await button("Отмена").click();
+  await settled("restart-a").toBe("denied");
 
   await desktop.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900);
   });
   await page.getByTitle("B", { exact: true }).click();
-  await expect(template).toHaveCount(0);
-  await start(b, "logs-b1");
+  await start(b, "restart-b");
   await expect(access).toBeVisible();
   await button("Отклонить").click();
-  await settled("logs-b1").toBe("denied");
-  await start(b, "logs-b2");
-  await settled("logs-b2").toBe("denied");
-  await expect(access).toHaveCount(0);
-  expect(await report()).toMatchObject({ grantCount: 0, reads: [] });
+  await settled("restart-b").toBe("denied");
+  expect((await report()).restarts).toEqual([]);
 
   await page.getByTitle("A", { exact: true }).click();
-  await expect(template).toBeVisible();
-  await button("Выполнить один раз").click();
-  await settled("logs-a1").toBe("ok");
-  expect(await report()).toMatchObject({ grantCount: 0, reads: ["1".repeat(64)] });
-  await start(a, "logs-a2");
-  await expect(template).toBeVisible();
+  await start(a, "restart-a-approved");
+  await expect(command).toBeVisible();
   await expect(access).toHaveCount(0);
-  await expect(template).toContainText("Параметр target (обязательный, длина от 1 до 128)");
-  await expect(template).toContainText("Параметр container (обязательный, длина от 1 до 128)");
-  await start(a, "logs-peer");
-  await expect(template).toHaveCount(2);
-  const competingTemplate = await page.evaluate(async (chatId) => {
-    const views = (await window.ide.snapshot()).chats.find(({ id }) => id === chatId)?.prompts;
-    const last = views?.at(-1);
-    return last?.kind === "template" ? last.templateId : "";
-  }, a);
-  await button("Разрешить шаблон чтения").first().click();
-  await settled("logs-a2").toBe("denied");
-  await settled("logs-peer").toBe("denied");
-  await expect(template).toHaveCount(0);
-  expect(
-    await page.evaluate(
-      (id) =>
-        window.ide.decideTemplate(id, true).then(
-          () => "accepted",
-          (error: Error) => error.message,
-        ),
-      competingTemplate,
-    ),
-  ).toBe("DENIED");
-  expect(await report()).toMatchObject({ grantCount: 1, reads: ["1".repeat(64)] });
-  await start(a, "logs-a3");
-  await settled("logs-a3").toBe("ok");
-  await expect(template).toHaveCount(0);
-
-  await start(a, "restart-a");
-  const command = page.getByRole("region", { name: "Согласование команды" });
-  await expect(command).toContainText("docker compose");
-  await expect(command.getByLabel("Проверенная команда")).toHaveText(
-    "/usr/bin/docker --host=unix:///var/run/docker.sock container restart -- " + "1".repeat(64),
-  );
-  await button("Отмена").click();
-  await settled("restart-a").toBe("denied");
+  await button("Выполнить").click();
+  await settled("restart-a-approved").toBe("ok");
+  expect(await report()).toMatchObject({
+    restarts: ["1".repeat(64)],
+    journal: [{ type: "SSH", container: { id: "1".repeat(64), operation: "restart" } }],
+  });
 
   await desktop.evaluate(() => desktopTest.approval().replace());
-  await start(a, "logs-a-new-id");
+  await start(a, "restart-a-new-id");
   await expect(access).toContainText("2".repeat(64));
-  await button("Разрешить доступ").click();
-  await settled("logs-a-new-id").toBe("ok");
-  const result = await report();
-  expect(result).toMatchObject({
-    reads: ["1".repeat(64), "1".repeat(64), "2".repeat(64)],
-    restarts: [],
-  });
-  expect(JSON.stringify(result.journal)).not.toContain("fixture private logs");
+  await button("Отклонить").click();
+  await settled("restart-a-new-id").toBe("denied");
+  expect((await report()).restarts).toEqual(["1".repeat(64)]);
 });
 
 test("edits, form replies, revocation and unknown outcomes through the desktop bridge", async ({
@@ -360,27 +313,6 @@ test("edits, form replies, revocation and unknown outcomes through the desktop b
   await form.getByRole("textbox", { name: /Образец/ }).fill("тест");
   await form.getByRole("button", { name: "Отправить" }).click();
   await settled("form").toBe("form");
-
-  await desktop.evaluate((_, id) => desktopTest.approval().start(id, "logs-revision"), chat);
-  await page.getByRole("button", { name: "Разрешить доступ", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Чтение по шаблону" })).toBeVisible();
-  const templateId = await page.evaluate(async () => {
-    const prompt = (await window.ide.snapshot()).chats[0]?.prompts?.[0];
-    return prompt?.kind === "template" ? prompt.templateId : "";
-  });
-  await desktop.evaluate(() => desktopTest.approval().removeTool());
-  await settled("logs-revision").toBe("denied");
-  expect(
-    await page.evaluate(
-      (id) =>
-        window.ide.decideTemplate(id, true).then(
-          () => false,
-          () => true,
-        ),
-      templateId,
-    ),
-  ).toBe(true);
-  expect(await report()).toMatchObject({ grantCount: 0, reads: [] });
 });
 
 test("SSH client names follow the same review as other unknown commands", async ({ desktop }) => {

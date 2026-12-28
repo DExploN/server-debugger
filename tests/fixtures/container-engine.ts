@@ -11,11 +11,6 @@ export const nginx: ContainerInstance = {
   service: "nginx",
 };
 
-export function privateContainerLog(serverId: string, read = 1): string {
-  return `fixture private logs ${serverId} #${read}
-<img src="https://fixture.invalid/${serverId}" onerror="window.fixtureExecuted=true">`;
-}
-
 export function createContainerEngine() {
   const commands: { serverId: string; text: string }[] = [];
   const instances = new Map<string, ContainerInstance>(
@@ -23,8 +18,6 @@ export function createContainerEngine() {
   );
   const fingerprints = new Map<string, string>();
   const restarts: string[] = [];
-  const reads: string[] = [];
-  const readsByServer = new Map<string, number>();
   const bad = new Set<string>();
   const executable = "/usr/bin/docker --host=unix:///var/run/docker.sock container";
   const engine = remoteEngine(
@@ -73,13 +66,7 @@ export function createContainerEngine() {
         ) &&
         operand
       ) {
-        if (text === `${executable} logs --since=2m --tail=50 -- ${operand}`) {
-          reads.push(operand);
-          const read = (readsByServer.get(serverId) ?? 0) + 1;
-          readsByServer.set(serverId, read);
-          output = privateContainerLog(serverId, read);
-          code = 0;
-        } else if (text === `${executable} restart -- ${operand}`) {
+        if (text === `${executable} restart -- ${operand}`) {
           restarts.push(operand);
           output = operand;
           code = 0;
@@ -97,7 +84,6 @@ export function createContainerEngine() {
   return {
     engine,
     commands,
-    reads,
     restarts,
     bad,
     fingerprints,

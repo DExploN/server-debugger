@@ -105,9 +105,7 @@ test("preserves access requests in one document and revokes them on reload", asy
   expect(bridge).toEqual({
     methods: [
       "cancelModels",
-      "changePair",
       "closeChat",
-      "compareFiles",
       "decideContainer",
       "decideTemplate",
       "exportTerminal",
@@ -120,7 +118,6 @@ test("preserves access requests in one document and revokes them on reload", asy
       "readTerminal",
       "replyFields",
       "replyPrompt",
-      "requestCopy",
       "resume",
       "sendMessage",
       "setModel",

@@ -85,7 +85,6 @@ export const mandatoryIntegration = [
   "ssh-trust",
   "ssh-exec",
   "paths",
-  "sftp",
   "pipeline",
   "plugin-stop",
   "sessions",

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -27,8 +28,10 @@ test("starts and closes the current portable application from an isolated direct
   const graph = JSON.parse(await readFile(join(appPath, "dist/main/graph.json"), "utf8")) as {
     chunks: Array<{ modules: string[] }>;
   };
-  expect(graph.chunks.flatMap(({ modules }) => modules)).not.toContainEqual(
-    expect.stringMatching(/^src\/(?:host|application)\/db\//),
+  const modules = graph.chunks.flatMap((chunk) => chunk.modules);
+  expect(modules).not.toContainEqual(expect.stringMatching(/^src\/(?:host|application)\/db\//));
+  expect(modules).not.toContainEqual(
+    expect.stringMatching(/plugins\/nginx-(?:compare|logs)\/|src\/host\/ssh\/sftp\.ts/),
   );
 
   const env = await privateDesktopEnv(profile);
@@ -87,6 +90,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await writeFile(join(directory, "fixture"), "existing plugin data");
   }
+  const launcher = join(dirname(profile), "fixture-launcher");
+  const diagnostics = join(dirname(profile), "fixture-diagnostics");
+  await writeFile(
+    launcher,
+    '#!/bin/bash\nexec /opt/server-debugger/start "$@" 2> >(tee "$SD_FIXTURE_DIAGNOSTICS" >&2)\n',
+    { mode: 0o700 },
+  );
   const sessions = new Set();
   const archives = join(profile, "archives");
   const historicalPath = join(archives, "historical.jsonl");
@@ -106,7 +116,61 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   };
   await mkdir(archives, { mode: 0o700 });
   await writeFile(historicalPath, JSON.stringify(historic) + "\n", { mode: 0o600 });
+  const entry = "export default () => 'fixture';";
+  const contract = JSON.stringify([{ args: {}, stdout: "fixture" }]);
+  const digest = (contents: string) => createHash("sha256").update(contents).digest("hex");
+  const string = { type: "string", required: true, minLength: 1, maxLength: 128 };
+  const retired = {
+    "nginx-compare": {
+      input: { from_server_id: string, from_path: string, to_server_id: string, to_path: string },
+      capabilities: ["sftp"],
+      templates: [],
+      streams: [],
+      result: { type: "json", maxBytes: 1024 },
+    },
+    "nginx-logs": {
+      input: { target: string, container: string },
+      capabilities: ["ssh"],
+      templates: [
+        {
+          id: "nginx-logs",
+          target: "target",
+          executable: "/usr/bin/docker",
+          args: ["logs", "--since=2m", "--tail=50"],
+        },
+      ],
+      streams: ["stdout", "stderr"],
+      result: { type: "text", maxBytes: 65536 },
+    },
+  };
   for (const phase of ["fresh-profile", "same-profile"]) {
+    for (const [id, declaration] of Object.entries(retired)) {
+      const bundle = join(project, "plugins", id);
+      await mkdir(join(bundle, "tests"), { recursive: true, mode: 0o700 });
+      await writeFile(join(bundle, "index.ts"), entry);
+      await writeFile(join(bundle, "tests/contract.json"), contract);
+      await writeFile(
+        join(bundle, "plugin.json"),
+        JSON.stringify({
+          id,
+          name: id,
+          description: "Retired test bundle",
+          version: "1.0.0",
+          sdkVersion: "1.0.0",
+          ...(phase === "fresh-profile"
+            ? declaration
+            : {
+                input: {},
+                capabilities: [],
+                templates: [],
+                streams: [],
+                result: { type: "text", maxBytes: 1024 },
+                entry: "index.ts",
+                files: { "index.ts": digest(entry), "tests/contract.json": digest(contract) },
+              }),
+        }),
+      );
+    }
     if (phase === "same-profile") {
       await writeFile(join(profile, "targets.json"), oldTargets, { mode: 0o600 });
       await writeFile(join(profile, "config"), oldConfig, { mode: 0o600 });
@@ -114,12 +178,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const preferred = phase === "same-profile" ? "alternate" : "";
     const desktop = await _electron.launch({
       cwd: project,
-      executablePath: join(packagePath, "start"),
+      executablePath: launcher,
       args: [],
       chromiumSandbox: false,
       env: {
         ...env,
         SD_PLUGIN_PROJECT: project,
+        SD_FIXTURE_DIAGNOSTICS: diagnostics,
         SD_CODEX_LOCAL: codex,
         SD_CODEX_MODEL: preferred,
         CODEX_VERSION: "0.180.0",
@@ -129,6 +194,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     const exit = once(child, "exit");
     try {
       const page = await desktop.firstWindow();
+      for (const id of Object.keys(retired))
+        await expect
+          .poll(() => readFile(diagnostics, "utf8"))
+          .toContain(`Plugin ${id}: INVALID_MANIFEST`);
       await expect(page.getByRole("status")).toHaveText("В конфигурации SSH нет алиасов серверов.");
       expect(
         await desktop.evaluate(({ app }) => ({

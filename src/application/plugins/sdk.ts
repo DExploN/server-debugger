@@ -10,12 +10,11 @@ import type {
 } from "../../contracts/sdk";
 import { truncateValue, utf8Size } from "../../domain/disclosure";
 import { publicValue } from "../audit-fields";
-import type { createFiles } from "../files";
 import type { ActionGuard, ActionReply, DeliveredOutput } from "../ports";
 import type { createResults } from "../results";
 import { capResultData } from "../results";
 import type { Scope, Session } from "../session";
-import { catId, compareId, sshExecId } from "./catalog";
+import { catId, sshExecId } from "./catalog";
 import type { createCatalog } from "./catalog";
 import { createForms } from "./forms";
 import type { FormPorts } from "./forms";
@@ -46,7 +45,6 @@ export interface SdkPorts {
   readonly catalog: Pick<ReturnType<typeof createCatalog>, "describe"> &
     Partial<Pick<ReturnType<typeof createCatalog>, "subscribe">>;
   readonly invokeTool: ReturnType<typeof createToolInvoker>;
-  readonly files: Pick<ReturnType<typeof createFiles>, "copy">;
   readonly results: Pick<
     ReturnType<typeof createResults>,
     "save" | "read" | "filterRows" | "reference" | "saveReference"
@@ -91,8 +89,6 @@ const capabilities = {
   invoke: "invoke",
   proposeSsh: "ssh-proposal",
   readFile: "files",
-  compare: "files",
-  writeFile: "files",
   runPipeline: "pipeline",
   form: "form",
   editor: "editor",
@@ -126,7 +122,6 @@ function actionReply(reply: ActionReply): SdkReply {
     ...(stdout !== undefined && { stdout }),
     ...(stderr !== undefined && { stderr }),
     ...(truncated && { truncated: true }),
-    ...(reply.comparison && { comparison: reply.comparison }),
     ...(reply.result && { result: capResultData(reply.result, 32768) }),
   };
 }
@@ -336,20 +331,6 @@ export function createSdk(ports: SdkPorts) {
       }
       case "readFile":
         return invoke(catId, { target: message.target, args: [message.path] });
-      case "compare":
-        return invoke(compareId, {
-          from_server_id: message.from.serverId,
-          from_path: message.from.path,
-          to_server_id: message.to.serverId,
-          to_path: message.to.path,
-        });
-      case "writeFile":
-        return actionReply(
-          await ports.files.copy(scope, message.diffId, {
-            key: { ...key, actionId: "sdk-file-copy" },
-            guard,
-          }),
-        );
       case "runPipeline":
         return invoke("_pipeline", message.args, message.revision);
       case "editor":

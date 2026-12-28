@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,19 +12,17 @@ import type { ActionReply } from "../../src/application/ports";
 import { createResults } from "../../src/application/results";
 import { createSession, type Scope } from "../../src/application/session";
 import { parseManifest, type ToolCall } from "../../src/contracts/plugin";
-import type { Plan } from "../../src/domain/action";
 import { evaluate, type Facts } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
-import { createSftp } from "../../src/host/ssh/sftp";
 import { createOperator } from "./operator";
 
 const targets = [
   { id: "server-1", alias: "test-prod" },
   { id: "server-2", alias: "test-stage" },
 ] as const;
-export const nginxConfig = "/etc/nginx/nginx.conf";
+export const stageProbe = "printf stage";
 export const logSearch = "/usr/bin/grep ' 502 ' /var/log/nginx/access.log";
 export const probeFile = "/usr/bin/grep '^sd-' /home/tester/work/acceptance";
 export const stderrCommand =
@@ -50,8 +47,7 @@ export async function initiate(directory: string, sessionId: string) {
       serverIds: new Set(session.snapshot().chats.find(({ id }) => id === scope.chatId)?.serverIds),
       containerDecisions: new Map(),
     },
-    resourceAccess: (resource) =>
-      resource.kind === "file" && resource.path === nginxConfig ? "allow" : "deny",
+    resourceAccess: () => "deny",
     isTemplateAllowed: () => false,
   });
   const operator = createOperator();
@@ -74,11 +70,9 @@ export async function initiate(directory: string, sessionId: string) {
     }),
   });
   const catalog = createCatalog(parseManifest);
-  for (const id of [sshExecId, "nginx-compare"]) {
-    assert.equal(catalog.register(await readPluginManifest(process.cwd(), id)).code, "OK");
-  }
+  assert.equal(catalog.register(await readPluginManifest(process.cwd(), sshExecId)).code, "OK");
   const sshPath = "/usr/bin/ssh";
-  const starts = { ssh: 0, sftp: 0 };
+  const starts = { ssh: 0 };
   const remoteStderr: Buffer[] = [];
   const ssh = createSshCommands({
     profile,
@@ -114,7 +108,7 @@ export async function initiate(directory: string, sessionId: string) {
       stream === "stdout" &&
       plan.action.kind === "ssh" &&
       plan.action.command.kind === "text" &&
-      [logSearch, probeFile].includes(plan.action.command.text)
+      [logSearch, probeFile, stageProbe].includes(plan.action.command.text)
         ? ["public"]
         : ["private"],
   });
@@ -133,16 +127,6 @@ export async function initiate(directory: string, sessionId: string) {
     ...ssh,
     ...execution,
   });
-  const openSftp = (root: string) =>
-    createSftp({
-      profile,
-      sshPath,
-      session,
-      controlledRoot: () => root,
-      onSftpStart: () => {
-        starts.sftp++;
-      },
-    });
   const invokeTool = createToolInvoker(catalog, execute);
   const protocol: unknown[] = [];
 
@@ -192,57 +176,6 @@ export async function initiate(directory: string, sessionId: string) {
     return JSON.parse(body) as ActionReply;
   }
 
-  async function download(scope: Scope, serverId: string, path: string) {
-    const file = { kind: "file", targetId: serverId, path, access: "read" } as const;
-    const open = openSftp("/etc/nginx");
-    let bytes: Uint8Array | undefined;
-    const callId = randomUUID();
-    // Compose a single audited SFTP read without starting a second comparison read.
-    const execute = createExecution({
-      ...execution,
-      executor: { start: () => assert.fail("Missing SFTP route") },
-      async prepareAction(_scope, _request, final) {
-        const route = await open(scope, [{ serverId, path }]);
-        const plan: Plan = {
-          scope,
-          callId,
-          utilityVersion: "1",
-          delivery: "private",
-          effect: "read",
-          routeFingerprint: route.fingerprint,
-          action: { kind: "sftp", source: file, targetIds: [serverId], resources: [file] },
-        };
-        if (!final) {
-          await route.release();
-          return { plan, facts: facts(scope) };
-        }
-        return {
-          plan,
-          facts: facts(scope),
-          local: {
-            start: (approved) =>
-              route.transfer(approved, {
-                kind: "read",
-                current: () => session.current(scope),
-                receive: (data) => {
-                  bytes = data;
-                },
-              }),
-            release: () => route.release(),
-          },
-        };
-      },
-    });
-    const reply = await execute(scope, {
-      key: { ...key(scope, callId), actionId: "read" },
-      utilityVersion: "1",
-      input: file,
-    });
-    assert.equal(reply.status, "ok");
-    assert.ok(bytes);
-    return Buffer.from(bytes).toString();
-  }
-
   return {
     session,
     approval,
@@ -251,7 +184,6 @@ export async function initiate(directory: string, sessionId: string) {
     starts,
     remoteStderr,
     protocol,
-    download,
     call,
     invoke,
     agent,

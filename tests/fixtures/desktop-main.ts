@@ -1,4 +1,3 @@
-import { operatorTurn } from "./operator-session";
 import { desktopApproval } from "./desktop-approval";
 import { createAgentSessions } from "../../src/application/agent/session";
 import { observeSshAliases } from "../../src/host/ssh/import";
@@ -49,7 +48,6 @@ const releasedResources: string[] = [];
 let closing: Promise<void>;
 let approvals: Awaited<ReturnType<typeof desktopApproval>>;
 let agent: ReturnType<typeof createAgentSessions>;
-let useOperator = false;
 let clock = Date.now;
 const now = () => clock();
 
@@ -81,13 +79,6 @@ const controls = {
   },
   setClock(ms: number) {
     clock = () => ms;
-  },
-  operator() {
-    useOperator = true;
-    session.invalidate();
-  },
-  comparison() {
-    return approvals.comparison.controls;
   },
   approval() {
     return approvals.controls;
@@ -170,13 +161,10 @@ app
             if (!authorized()) throw new Error("Fixture turn denied");
             if (importing) diagnosticAliases.set(scope.chatId, session.selectedAliases(scope));
             const id = crypto.randomUUID();
-            const messages = useOperator
-              ? await operatorTurn(approvals, scope, id, text)
-              : undefined;
             return {
               id,
               status: "completed",
-              messages: messages ?? [{ id: `${id}-user`, role: "user", text, complete: true }],
+              messages: [{ id: `${id}-user`, role: "user", text, complete: true }],
             };
           },
         });
@@ -194,7 +182,6 @@ app
         return modelRetry?.promise ?? models;
       },
       approval: approvals.prompts,
-      comparisons: approvals.comparison.comparisons,
       agent,
       readSession: async () => {
         firstRead.resolve();

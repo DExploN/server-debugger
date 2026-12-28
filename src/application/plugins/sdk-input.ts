@@ -3,7 +3,6 @@ import type { FormField, FormSpec, Scalar, SdkMessage } from "../../contracts/sd
 import { parseCommandInput } from "../command-input";
 import { hasFields } from "../fields";
 
-type File = Extract<SdkMessage, { op: "compare" }>["from"];
 type Args = Readonly<Record<string, Scalar>>;
 
 function bounded(value: unknown, max: number): value is string {
@@ -43,10 +42,6 @@ function path(value: unknown): value is string {
     value.startsWith("/") &&
     value.split("/").every((part) => part !== "." && part !== "..")
   );
-}
-
-function file(value: unknown): value is File {
-  return hasFields(value, "serverId", "path") && ref(value.serverId) && path(value.path);
 }
 
 export function sdkScalar(value: unknown): value is Scalar {
@@ -185,14 +180,6 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
     case "readFile":
       if (hasFields(data, "op", "target", "path") && ref(data.target) && path(data.path))
         return { op: data.op, target: data.target, path: data.path };
-      return;
-    case "compare":
-      if (hasFields(data, "op", "from", "to") && file(data.from) && file(data.to))
-        return { op: data.op, from: data.from, to: data.to };
-      return;
-    case "writeFile":
-      if (hasFields(data, "op", "diffId") && ref(data.diffId))
-        return { op: data.op, diffId: data.diffId };
       return;
     case "runPipeline":
       if (

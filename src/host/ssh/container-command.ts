@@ -20,9 +20,6 @@ const fields = [
 ];
 
 export function containerCommand(ref: ContainerRef, op: ContainerOp): string {
-  if (op.kind === "logs" && (ref.project !== "shop" || ref.service !== "nginx")) {
-    throw new Error("Container is outside the requested Compose service");
-  }
   return containerCommandText(ref.id, op);
 }
 

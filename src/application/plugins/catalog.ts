@@ -9,14 +9,12 @@ import {
   matchesReadUtility,
 } from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
-import { isNginxLogsTemplate, nginxLogsId } from "../../domain/container";
 import { isReadCommandId, readCommandRules } from "../../domain/read-command";
 import type { Scope } from "../session";
 
 export const sshExecId = "ssh-exec";
 export const catId = "cat";
 export const lsId = "ls";
-export const compareId = "nginx-compare";
 type PublishedTool = ToolSpec & { readonly revision: string; readonly edition?: string };
 export type CompiledBundle = Pick<PluginStart, "entry" | "modules">;
 interface Publication {
@@ -69,16 +67,8 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
             Object.keys(spec.input).length === 1 &&
             spec.input[template.target]?.type === "string" &&
             spec.input[template.target]?.required);
-      const isNginxLogs =
-        template?.target === "target" &&
-        isNginxLogsTemplate(template) &&
-        Object.keys(spec.input).length === 2 &&
-        spec.input.target?.type === "string" &&
-        spec.input.target.required &&
-        spec.input.container?.type === "string" &&
-        spec.input.container.required;
       const supported =
-        spec.id === sshExecId || spec.id === compareId
+        spec.id === sshExecId
           ? spec.templates.length === 0
           : template &&
             spec.templates.length === 1 &&
@@ -91,9 +81,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
                   spec.id === "sort" ||
                   spec.id === "tail"
                 ? pipelineInput(spec, spec.id) !== undefined
-                : spec.id === nginxLogsId
-                  ? isNginxLogs
-                  : isUtilityRead);
+                : isUtilityRead);
       if (spec.program ? !bundle : !supported || bundle) {
         return { code: "UNSUPPORTED", message: "Unsupported plugin implementation" } as const;
       }
@@ -218,7 +206,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         id,
         revision: tool.revision,
         input: JSON.parse(JSON.stringify(tool.input)) as ToolSpec["input"],
-        capabilities: tool.capabilities.filter((cap) => cap !== "sftp"),
+        capabilities: [...tool.capabilities],
       };
     },
     describe(this: void, _scope: Scope, id: string): PublishedTool | undefined {

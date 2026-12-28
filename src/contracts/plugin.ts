@@ -30,7 +30,7 @@ export interface ToolSpec extends ToolSummary {
   readonly version: string;
   readonly sdkVersion: string;
   readonly input: Readonly<Record<string, InputField>>;
-  readonly capabilities: readonly (SdkCapability | "sftp")[];
+  readonly capabilities: readonly SdkCapability[];
   readonly program?: PluginProgram;
   readonly allowedArgs?: readonly string[];
   readonly templates: readonly SshTemplate[];
@@ -261,7 +261,9 @@ export function parseManifest(raw: unknown): ToolSpec {
     id === "ssh-command" ||
     id === "container-restart" ||
     id === "sql-exec" ||
-    id === "postgres-locks"
+    id === "postgres-locks" ||
+    id === "nginx-compare" ||
+    id === "nginx-logs"
   )
     invalid("id");
   if (!text(name, 128)) invalid("name");
@@ -289,10 +291,7 @@ export function parseManifest(raw: unknown): ToolSpec {
       if (hasEntry) {
         const found = sdkCapabilities.find((item) => item === capability);
         if (found) return found;
-      } else {
-        const expected = id === "nginx-compare" ? "sftp" : "ssh";
-        if (capability === expected) return expected;
-      }
+      } else if (capability === "ssh") return capability;
       return invalid("capabilities");
     },
   );
@@ -349,33 +348,8 @@ export function parseManifest(raw: unknown): ToolSpec {
       ),
     };
     if (templates.length || streams.length || result.type !== "text") invalid("program");
-    if (
-      [
-        "hostname",
-        "ssh-exec",
-        "cat",
-        "ls",
-        "head",
-        "grep",
-        "sort",
-        "tail",
-        "nginx-compare",
-        "nginx-logs",
-      ].includes(id)
-    )
+    if (["hostname", "ssh-exec", "cat", "ls", "head", "grep", "sort", "tail"].includes(id))
       invalid("id");
-  } else if (id === "nginx-compare") {
-    if (templates.length !== 0 || !capabilities.includes("sftp")) invalid("capabilities");
-    if (result.type !== "json" || streams.length !== 0) invalid("result");
-    const fields = ["from_server_id", "from_path", "to_server_id", "to_path"] as const;
-    if (
-      fields.some((name) => {
-        const field = input[name];
-        return field?.type !== "string" || !field.required || field.minLength < 1;
-      }) ||
-      !hasFields(input, ...fields)
-    )
-      invalid("input");
   } else if (id === "ssh-exec") {
     if (templates.length !== 0) invalid("templates");
     if (!capabilities.includes("ssh")) invalid("capabilities");
