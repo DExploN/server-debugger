@@ -5,8 +5,8 @@ import type { SessionView } from "../../src/contracts/session";
 import { Shell } from "../../src/renderer/workbench/Shell";
 
 const servers = [
-  { id: "test-prod", label: "Prod" },
-  { id: "test-stage", label: "Stage" },
+  { id: "test-prod", label: "Prod", system: false, docker: false },
+  { id: "test-stage", label: "Stage", system: false, docker: false },
 ];
 
 let mount: HTMLElement;

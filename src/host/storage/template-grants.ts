@@ -1,17 +1,4 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { getuid } from "node:process";
+import { openPrivateSnapshot } from "./private-snapshot";
 import { reviewTemplate } from "../../application/templates";
 import type { Template, TemplateKey } from "../../application/templates";
 
@@ -85,47 +72,6 @@ function isReadTemplateKey(key: unknown): key is TemplateKey {
   );
 }
 
-function checkDirectory(directory: string, uid: number, privateDirectory = true): void {
-  const parent = dirname(directory);
-  if (parent !== directory) checkDirectory(parent, uid, false);
-
-  const info = lstatSync(directory);
-  const restricted = privateDirectory
-    ? info.uid === uid && (info.mode & 0o777) === 0o700
-    : (info.uid === uid || info.uid === 0) &&
-      ((info.mode & 0o022) === 0 || (info.mode & 0o1000) !== 0);
-  if (!info.isDirectory() || !restricted) {
-    throw new Error(`Unsafe template grants directory: ${directory}`);
-  }
-}
-
-function readSnapshot(file: string, uid: number): string | undefined {
-  checkDirectory(dirname(file), uid);
-  const entry = lstatSync(file, { throwIfNoEntry: false });
-  if (!entry) return undefined;
-  if (!entry.isFile() || entry.uid !== uid || entry.nlink !== 1 || (entry.mode & 0o777) !== 0o600) {
-    throw new Error("Unsafe template grants file");
-  }
-
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const opened = fstatSync(fd);
-    if (
-      !opened.isFile() ||
-      opened.dev !== entry.dev ||
-      opened.ino !== entry.ino ||
-      opened.uid !== entry.uid ||
-      opened.mode !== entry.mode ||
-      opened.nlink !== entry.nlink
-    ) {
-      throw new Error("Template grants file changed while opening");
-    }
-    return readFileSync(fd, "utf8");
-  } finally {
-    closeSync(fd);
-  }
-}
-
 function serializeGrants(keys: readonly TemplateKey[]): string {
   return JSON.stringify({ version: 1, keys });
 }
@@ -154,55 +100,27 @@ function parseGrants(snapshot: string | undefined): TemplateKey[] | null {
   return data.keys;
 }
 
-// shortcut: one trusted application process owns the profile, coordinate writes before sharing it.
 export async function openTemplateGrants(privateFile: string) {
-  const uid = getuid?.();
-  if (
-    uid === undefined ||
-    !constants.O_NOFOLLOW ||
-    !constants.O_NONBLOCK ||
-    !isAbsolute(privateFile) ||
-    privateFile !== resolve(privateFile) ||
-    privateFile.split(sep).some((part) => part.toLowerCase() === "plugins")
-  ) {
-    throw new Error("Expected a template grants path in the private profile outside plugins");
-  }
-  const file = privateFile;
-  const directory = dirname(file);
-  checkDirectory(directory, uid);
+  const { read, replace } = openPrivateSnapshot(privateFile);
 
   const saveTemplate = (shownKey: TemplateKey): void => {
     if (!isReadTemplateKey(shownKey)) {
       throw new Error("Expected the approved read template key");
     }
-    const snapshot = readSnapshot(file, uid);
+    const snapshot = read();
     const keys = parseGrants(snapshot);
     if (!keys) {
       throw new Error("Cannot update an unreadable template grants registry");
     }
     if (keys.includes(shownKey)) return;
 
-    const temporaryDirectory = mkdtempSync(join(directory, ".template-grants-"));
-    const temporaryFile = join(temporaryDirectory, "grants.json");
-    try {
-      writeFileSync(temporaryFile, serializeGrants([...keys, shownKey]), {
-        flag: "wx",
-        mode: 0o600,
-        flush: true,
-      });
-      if (readSnapshot(file, uid) !== snapshot) {
-        throw new Error("Template grants registry changed before replacement");
-      }
-      renameSync(temporaryFile, file);
-    } finally {
-      rmSync(temporaryDirectory, { recursive: true, force: true });
-    }
+    replace(snapshot, serializeGrants([...keys, shownKey]));
   };
 
   return {
     seed(template: Template) {
       try {
-        const keys = parseGrants(readSnapshot(file, uid));
+        const keys = parseGrants(read());
         if (
           !keys ||
           keys.some((key) => {
@@ -222,7 +140,7 @@ export async function openTemplateGrants(privateFile: string) {
     },
     has(this: void, key: TemplateKey): boolean {
       try {
-        return parseGrants(readSnapshot(file, uid))?.includes(key) ?? false;
+        return parseGrants(read())?.includes(key) ?? false;
       } catch {
         return false;
       }

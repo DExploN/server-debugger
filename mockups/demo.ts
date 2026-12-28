@@ -194,7 +194,15 @@ window.ide = {
       sessionId,
       revision,
       chats: current,
-      targetImport: { revision: 0, status: "ready", servers },
+      targetImport: {
+        revision: 0,
+        status: "ready",
+        servers: servers.map((server) => ({
+          ...server,
+          system: sudoEnabled(server.id, "system"),
+          docker: sudoEnabled(server.id, "docker"),
+        })),
+      },
     };
   },
   onChange(listener) {
@@ -226,6 +234,9 @@ window.ide = {
   },
   async listChats() {
     return [...chats.values()].map(({ id, title }) => ({ id, title }));
+  },
+  async applyServers() {
+    throw new Error("Server settings use the demo dialog");
   },
   async setServers(chatId, serverIds) {
     const chat = chats.get(chatId)!;

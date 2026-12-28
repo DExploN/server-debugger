@@ -1,9 +1,17 @@
 import type { Grants } from "../domain/access";
-import type { ModelView, SelectedModel } from "../contracts/session";
+import type {
+  ModelView,
+  SelectedModel,
+  ServerSettings,
+  ServerSudo,
+  ServerView,
+  SudoGroup,
+} from "../contracts/session";
 import type { ActionGuard } from "./approval";
 import { createTerminalJournal } from "./terminal";
 
 export type ChatId = string;
+const sudoGroups: readonly SudoGroup[] = ["system", "docker"];
 
 declare function setTimeout(callback: () => void, delay: number): unknown;
 declare function clearTimeout(timer: unknown): void;
@@ -18,6 +26,25 @@ export type TargetImport = Readonly<{ targets: readonly Target[]; revision: numb
     | Readonly<{ status: "loading" | "ready" }>
     | Readonly<{ status: "unavailable"; reason: "unreadable" | "invalid-config" | "closed" }>
   );
+
+export interface SudoEndpoint {
+  readonly hostname: string;
+  readonly port: number;
+  readonly user: string;
+}
+
+export type SudoGrant = ServerSudo & SudoEndpoint;
+
+interface SudoSettings {
+  readonly grants: readonly SudoGrant[];
+  save(grants: readonly SudoGrant[]): void;
+  resolve(target: Target, snapshot: TargetImport): Promise<SudoEndpoint>;
+  report(error: unknown): void;
+}
+
+function sameEndpoint(a: SudoEndpoint, b: SudoEndpoint) {
+  return a.hostname === b.hostname && a.port === b.port && a.user === b.user;
+}
 
 export interface Scope {
   readonly sessionId: string;
@@ -48,7 +75,7 @@ interface SessionSnapshot {
   targetImport?: {
     revision: number;
     status: TargetImport["status"];
-    servers: { id: string; label: string }[];
+    servers: ServerView[];
   };
   chats: {
     id: ChatId;
@@ -73,6 +100,9 @@ export interface Session {
   updateModels(models: readonly ModelView[]): void;
   setModel(id: ChatId, modelId: string, effort: string): void;
   selectedModel(id: ChatId): SelectedModel | undefined;
+  applyServers(this: void, settings: ServerSettings, authorized: () => boolean): Promise<void>;
+  sudoRevision(this: void, id: string, group: SudoGroup): number;
+  verifySudoRoute(this: void, id: string, endpoint: SudoEndpoint): boolean;
   setServers(id: ChatId, ids: readonly string[], revision?: number): void;
   updateTargets(this: void, snapshot: TargetImport): void;
   selectedAliases(this: void, scope: Scope): readonly string[];
@@ -357,12 +387,18 @@ export function createSession(
   targets: readonly Target[] | TargetImport,
   sessionId = `local:${++nextSessionId}`,
   preferredModel?: string,
+  sudo?: SudoSettings,
 ): Session {
   let imported = "status" in targets ? targets : undefined;
   let registry = new Map(
     ("status" in targets ? targets.targets : targets).map((target) => [target.id, target]),
   );
   let registryRevision = 0;
+  let sudoGrants = new Map(sudo?.grants.map((grant) => [grant.id, grant]));
+  const sudoRevisions = new Map<string, number>();
+  let sudoRevision = 0;
+  let checkingRoutes = false;
+  let sudoDirty = false;
   const chats = new Map<ChatId, Chat>();
   let models: Map<string, ModelView> | undefined;
   const scopes = new WeakMap<Scope, { chat: Chat; state: ScopeState }>();
@@ -552,6 +588,91 @@ export function createSession(
     return model;
   }
 
+  function validateSelection(id: ChatId, ids: readonly string[], seen?: number) {
+    const chat = chats.get(id);
+    if (!chat) throw new Error("Unknown chat");
+    if (
+      imported &&
+      (seen === undefined ||
+        !Number.isSafeInteger(seen) ||
+        seen < Math.max(registryRevision, chat.selectionRevision) ||
+        seen > revision)
+    ) {
+      throw new Error("Server selection is stale");
+    }
+    const previous = chat.grants.serverIds;
+    const serverIds = new Set(ids);
+    if (
+      [...serverIds].some(
+        (id) => !registry.has(id) || (imported && imported.status !== "ready" && !previous.has(id)),
+      )
+    ) {
+      throw new Error("Unknown or unavailable target");
+    }
+    return { chat, serverIds };
+  }
+
+  function applySelection(id: ChatId, chat: Chat, serverIds: ReadonlySet<string>) {
+    const previous = chat.grants.serverIds;
+    if (serverIds.size === previous.size && [...serverIds].every((id) => previous.has(id)))
+      return [];
+    chat.selectionRevision = revision + 1;
+    const revoked = replaceSelection(id, chat, serverIds);
+    terminal.retireInvalid(id);
+    return revoked;
+  }
+
+  function commitSudo(next: Map<string, SudoGrant>, revoke = false) {
+    try {
+      sudo?.save([...next.values()]);
+      sudoDirty = false;
+    } catch (error) {
+      if (!revoke) throw error;
+      // An invalidated route stays revoked in this session even if storage fails.
+      sudoDirty = true;
+      sudo?.report(error);
+    }
+    for (const id of new Set([...sudoGrants.keys(), ...next.keys()])) {
+      for (const group of sudoGroups) {
+        if ((sudoGrants.get(id)?.[group] ?? false) === (next.get(id)?.[group] ?? false)) continue;
+        sudoRevisions.set(`${id}:${group}`, revision + 1);
+        sudoRevision = revision + 1;
+      }
+    }
+    sudoGrants = next;
+  }
+
+  function verifySudoRoute(id: string, endpoint: SudoEndpoint) {
+    const grant = sudoGrants.get(id);
+    if (!grant || sameEndpoint(grant, endpoint)) return true;
+    const next = new Map(sudoGrants);
+    next.delete(id);
+    commitSudo(next, true);
+    changed();
+    return false;
+  }
+
+  async function checkSudoRoutes() {
+    if (!sudo || checkingRoutes) return;
+    checkingRoutes = true;
+    try {
+      let snapshot: TargetImport | undefined;
+      do {
+        snapshot = imported;
+        if (snapshot?.status !== "ready" || closingSession) return;
+        for (const id of sudoGrants.keys()) {
+          if (imported !== snapshot || closingSession) break;
+          const target = registry.get(id);
+          if (!target) continue;
+          const route = await sudo.resolve(target, snapshot).catch(() => undefined);
+          if (route && imported === snapshot && !closingSession) verifySudoRoute(id, route);
+        }
+      } while (snapshot !== imported);
+    } finally {
+      checkingRoutes = false;
+    }
+  }
+
   return {
     terminal,
     updateModels(catalog) {
@@ -598,36 +719,62 @@ export function createSession(
       changed();
       return id;
     },
-    setServers(id, ids, seen) {
-      const chat = chats.get(id);
-      if (!chat) throw new Error("Unknown chat");
-      if (
-        imported &&
-        (seen === undefined ||
-          !Number.isSafeInteger(seen) ||
-          seen < Math.max(registryRevision, chat.selectionRevision) ||
-          seen > revision)
-      ) {
-        throw new Error("Server selection is stale");
-      }
-      const previous = chat.grants.serverIds;
-      const serverIds = new Set(ids);
-      if (
-        [...serverIds].some(
-          (id) =>
-            !registry.has(id) || (imported && imported.status !== "ready" && !previous.has(id)),
+    sudoRevision(id, group) {
+      return sudoRevisions.get(`${id}:${group}`) ?? 0;
+    },
+    verifySudoRoute,
+    async applyServers(settings, authorized) {
+      if (!sudo) throw new Error("Server settings are unavailable");
+      const { chatId, serverIds: ids, revision: seen, importRevision } = settings;
+      const snapshot = imported;
+      function validate() {
+        if (
+          !authorized() ||
+          !snapshot ||
+          imported !== snapshot ||
+          importRevision !== snapshot.revision ||
+          seen < sudoRevision
         )
-      ) {
-        throw new Error("Unknown or unavailable target");
-      }
-      if (serverIds.size === previous.size && [...serverIds].every((id) => previous.has(id))) {
-        return;
+          throw new Error("Server settings are stale");
+        return validateSelection(chatId, ids, seen);
       }
 
-      chat.selectionRevision = revision + 1;
-      const revoked = replaceSelection(id, chat, serverIds);
-      terminal.retireInvalid(id);
-      changed();
+      validate();
+      const next = new Map(sudoGrants);
+      let edited = false;
+      for (const { id, system, docker } of settings.sudo) {
+        const target = registry.get(id);
+        const grant = sudoGrants.get(id);
+        if (!target && !(snapshot?.status === "unavailable" && grant))
+          throw new Error("Unknown target");
+        if (system === (grant?.system ?? false) && docker === (grant?.docker ?? false)) continue;
+        edited = true;
+        if (!system && !docker) {
+          next.delete(id);
+          continue;
+        }
+        let route = grant;
+        if ((system && !grant?.system) || (docker && !grant?.docker)) {
+          if (snapshot?.status !== "ready" || !target) throw new Error("SSH import is unavailable");
+          const endpoint = await sudo.resolve(target, snapshot);
+          validate();
+          if (!verifySudoRoute(id, endpoint)) throw new Error("SSH endpoint changed");
+          route = { id, ...endpoint, system, docker };
+        }
+        if (!route) throw new Error("Missing SSH endpoint");
+        next.set(id, { ...route, system, docker });
+      }
+
+      const { chat, serverIds } = validate();
+      if (edited || sudoDirty) commitSudo(next);
+      const revoked = applySelection(chatId, chat, serverIds);
+      if (edited || revoked.length) changed();
+      for (const state of revoked) notifyRevoked(state);
+    },
+    setServers(id, ids, seen) {
+      const { chat, serverIds } = validateSelection(id, ids, seen);
+      const revoked = applySelection(id, chat, serverIds);
+      if (revoked.length) changed();
       for (const state of revoked) notifyRevoked(state);
     },
     updateTargets(snapshot) {
@@ -636,6 +783,8 @@ export function createSession(
       imported = snapshot;
       if (snapshot.status === "ready") {
         registry = new Map(snapshot.targets.map((target) => [target.id, target]));
+        const next = new Map([...sudoGrants].filter(([id]) => registry.has(id)));
+        if (next.size !== sudoGrants.size || sudoDirty) commitSudo(next, true);
       }
       registryRevision = revision + 1;
       const revoked: ScopeState[] = [];
@@ -651,6 +800,7 @@ export function createSession(
       }
       changed();
       for (const state of revoked) notifyRevoked(state);
+      void checkSudoRoutes().catch((error: unknown) => sudo?.report(error));
     },
     selectedAliases(scope) {
       const action = actionScope(scope) ?? scope;
@@ -691,6 +841,12 @@ export function createSession(
     decideContainer: requests.decideContainer,
     cancelContainerRequests: requests.cancelContainerRequests,
     snapshot() {
+      const targets = [...registry.values()];
+      if (imported?.status === "unavailable") {
+        for (const id of sudoGrants.keys()) {
+          if (!registry.has(id)) targets.push({ id, alias: id });
+        }
+      }
       return {
         sessionId,
         revision,
@@ -698,7 +854,12 @@ export function createSession(
           targetImport: {
             revision: imported.revision,
             status: imported.status,
-            servers: [...registry.values()].map(({ id, alias }) => ({ id, label: alias })),
+            servers: targets.map(({ id, alias }) => ({
+              id,
+              label: alias,
+              system: sudoGrants.get(id)?.system ?? false,
+              docker: sudoGrants.get(id)?.docker ?? false,
+            })),
           },
         }),
         chats: Array.from(chats, ([id, chat]) => ({

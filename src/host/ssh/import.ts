@@ -310,7 +310,7 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
   }
 
   const files = await visit(join(directory, "config"), true, () => true, []);
-  if (pin) files.push(...(await visit("/etc/ssh/ssh_config", true, () => true, [], true)));
+  files.push(...(await visit("/etc/ssh/ssh_config", true, () => true, [], true)));
   for (const [path, previous] of inputs) {
     if (stamp(await inspect(path)) !== previous)
       throw new Error("SSH configuration changed during import");
@@ -375,10 +375,11 @@ export function observeSshAliases(home: string, changed: (snapshot: TargetImport
   return {
     snapshot: () => snapshot,
     refresh,
-    async configuration(pin: (bytes: Buffer) => string) {
-      const { configuration } = await readAliases(home, pin);
-      if (!configuration) throw new Error("SSH configuration is unavailable");
-      return configuration;
+    async configuration(pin: (bytes: Buffer) => string, expected: TargetImport) {
+      const input = await readAliases(home, pin);
+      if (!input.configuration || expected !== snapshot || input.key !== key)
+        throw new Error("SSH configuration changed during preparation");
+      return input.configuration;
     },
     close() {
       if (stopped) return;

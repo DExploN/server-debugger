@@ -126,9 +126,16 @@ const validTail = tailPlan("/fixture/logs/access.log");
 const { action, ...tail } = validTail;
 
 function commandFixture(manifest: unknown, ...children: unknown[]) {
-  const session = createSession([target], "ssh-output");
+  return checkedFixture(createSession([target], "ssh-output"), manifest, ...children);
+}
+
+function checkedFixture(
+  session: ReturnType<typeof createSession>,
+  manifest: unknown,
+  ...children: unknown[]
+) {
   const chat = session.openChat("Checked commands");
-  session.setServers(chat, [target.id]);
+  session.setServers(chat, [target.id], session.snapshot().revision);
   const scope = session.contextScope(chat);
   const catalog = createCatalog(parseManifest);
   const tool = catalog.registerStock(manifest, "fixture");
@@ -469,7 +476,7 @@ test("rejects unsupported compositions and stale commands before transport", () 
     { ...pipeline, revision: "2" },
     {
       ...pipeline,
-      args: [{ ...read, revision: read.revision.replace(/^6-/, "5-") }, pipeline.args[1]],
+      args: [{ ...read, revision: `stale-${read.revision}` }, pipeline.args[1]],
     },
   ].entries()) {
     expect(prepareCall(stale, `stale-${index}`)).toMatchObject({
@@ -500,6 +507,72 @@ test("a checked command cannot start after the chat revokes its target", async (
     reason: "CANCELLED",
   });
   expect(spawn).not.toHaveBeenCalled();
+});
+
+test("sudo revocation in another chat cancels pending checked commands and preserves an active send", async () => {
+  const imported = { status: "ready", targets: [target], revision: 1 } as const;
+  const session = createSession(imported, "ssh-output", undefined, {
+    grants: [{ ...target, system: true, docker: false }],
+    save: () => {},
+    resolve: async () => target,
+    report: () => {},
+  });
+  onTestFinished(() => session.close());
+  const { prepare, prepareCall, call } = checkedFixture(session, ls, hostname);
+  const other = session.openChat("Settings");
+  const pending = prepare(["/fixture"]);
+  const active = prepareCall(call("ls", ["/fixture"]), "running");
+  const ordinary = prepareCall(call("hostname", []), "ordinary");
+  assertPrepared(pending);
+  assertPrepared(active);
+  assertPrepared(ordinary);
+  const { child, kill, spawn } = transport();
+  const result = startReadCommand(target, active, { spawn });
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+  expect(spawn.mock.calls[0]?.[1].at(-1)).toBe("exec ls -- '/fixture'");
+  child.stdout.write("fixture\n");
+  await session.applyServers(
+    {
+      chatId: other,
+      serverIds: [],
+      sudo: [{ id: target.id, system: false, docker: false }],
+      revision: session.snapshot().revision,
+      importRevision: imported.revision,
+    },
+    () => true,
+  );
+  expect(pending.claim()).toBe(false);
+  expect(prepare(["/fixture"])).toMatchObject({ status: "denied" });
+  expect(ordinary.guard.current()).toBe(true);
+  expect(active.guard.afterStart?.()).toBe(true);
+  expect(kill).not.toHaveBeenCalled();
+  child.stdout.end();
+  child.stderr.end();
+  child.emit("close", 0, null);
+  expect(await result).toMatchObject({ status: "ok", stdout: { value: "fixture\n" } });
+
+  await session.applyServers(
+    {
+      chatId: other,
+      serverIds: [],
+      sudo: [{ id: target.id, system: true, docker: false }],
+      revision: session.snapshot().revision,
+      importRevision: imported.revision,
+    },
+    () => true,
+  );
+  const awaitingSend = prepareCall(call("ls", ["/fixture"]), "route-change");
+  assertPrepared(awaitingSend);
+  const changedRoute = {
+    ...target,
+    refresh: async () => session.verifySudoRoute(target.id, { ...target, port: 2200 }),
+  };
+  const blocked = transport();
+  expect(await startReadCommand(changedRoute, awaitingSend, { spawn: blocked.spawn })).toEqual({
+    status: "notSent",
+    reason: "PERMISSION",
+  });
+  expect(blocked.spawn).not.toHaveBeenCalled();
 });
 
 test.each<{ name: string; plan: Plan }>([

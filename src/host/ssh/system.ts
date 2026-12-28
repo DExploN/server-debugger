@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isIP } from "node:net";
-import type { Scope, Session, Target } from "../../application/session";
+import type { Scope, Session, SudoEndpoint, Target, TargetImport } from "../../application/session";
 import type { BeginTerminal } from "../../application/terminal";
 import { hasSelectedTarget } from "../../application/targets";
 import { closeSshInputs, pinSshInput } from "./anonymous";
@@ -46,6 +46,7 @@ export interface SystemSsh {
     "snapshot" | "refresh" | "configuration"
   >;
   readonly env?: Readonly<NodeJS.ProcessEnv>;
+  verifySudoRoute?(id: string, endpoint: SudoEndpoint): boolean;
 }
 
 const safeHost = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,253}$/;
@@ -176,13 +177,29 @@ async function readInput(path: string, privateKey: boolean): Promise<Buffer | un
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''").replaceAll("%", "%%") + "'";
 
+function endpoint(alias: string, fields: ReadonlyMap<string, string>): SudoEndpoint {
+  const hostname = fields.get("hostname") ?? "";
+  const user = fields.get("user") ?? "";
+  const port = Number(fields.get("port"));
+  if (
+    fields.get("host") !== alias ||
+    !(safeHost.test(hostname) || isIP(hostname)) ||
+    !safeUser.test(user) ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535
+  )
+    throw new Error("Unsupported effective SSH endpoint");
+  return { hostname, user, port };
+}
+
 export function systemTargetResolver(
   settings: SystemSsh,
   session: Pick<Session, "current" | "snapshot" | "terminal">,
   sshPath: string,
   readConfig: ReadConfig,
   checkBinary: () => Promise<void>,
-): (scope: Scope, id: string) => Promise<PinnedTarget> {
+) {
   const { aliases } = settings;
   const env: Readonly<NodeJS.ProcessEnv> = Object.freeze({
     ...(settings.env ?? process.env),
@@ -231,17 +248,9 @@ export function systemTargetResolver(
       if (key !== "identityfile" && key !== "certificatefile" && (values.get(key)?.length ?? 0) > 1)
         throw new Error(`Ambiguous SSH setting: ${key}`);
     }
-    const hostname = fields.get("hostname") ?? "";
-    const user = fields.get("user") ?? "";
-    const port = Number(fields.get("port"));
+    const { hostname, user, port } = endpoint(alias, fields);
     const keyAlias = fields.get("hostkeyalias");
     if (
-      fields.get("host") !== alias ||
-      !(safeHost.test(hostname) || isIP(hostname)) ||
-      !safeUser.test(user) ||
-      !Number.isInteger(port) ||
-      port < 1 ||
-      port > 65535 ||
       (keyAlias !== undefined && !safeHost.test(keyAlias)) ||
       ![undefined, "none"].includes(fields.get("remotecommand")) ||
       ![undefined, "default"].includes(fields.get("sessiontype")) ||
@@ -403,7 +412,28 @@ export function systemTargetResolver(
     };
   }
 
-  return async (scope, id) => {
+  async function resolveEndpoint(target: Target, snapshot: TargetImport) {
+    if (snapshot.status !== "ready" || !snapshot.targets.includes(target))
+      throw new Error("SSH target is unavailable");
+    await checkBinary();
+    const handles: number[] = [];
+    try {
+      const input = await aliases.configuration((bytes) => pinSshInput(bytes, handles), snapshot);
+      const values = effective(
+        await readConfig(sshPath, ["-G", "-F", input, ...fixed, "--", target.alias], env),
+      );
+      await aliases.refresh();
+      if (aliases.snapshot() !== snapshot) throw new Error("SSH configuration changed");
+      return endpoint(
+        target.alias,
+        new Map([...values].map(([key, entries]) => [key, entries[0]!])),
+      );
+    } finally {
+      closeSshInputs(handles);
+    }
+  }
+
+  async function resolve(scope: Scope, id: string): Promise<PinnedTarget> {
     const selected = () => hasSelectedTarget(session, scope, id);
     if (!selected()) throw new Error("SSH target is not granted");
     const snapshot = await aliases.refresh();
@@ -415,7 +445,7 @@ export function systemTargetResolver(
     await checkBinary();
     const handles: number[] = [];
     try {
-      const input = await aliases.configuration((bytes) => pinSshInput(bytes, handles));
+      const input = await aliases.configuration((bytes) => pinSshInput(bytes, handles), snapshot);
       const { args, key, ...resolved } = await route(
         target.alias,
         current,
@@ -427,6 +457,8 @@ export function systemTargetResolver(
       );
       await aliases.refresh();
       if (!current()) throw new Error("SSH configuration changed during preparation");
+      if (settings.verifySudoRoute?.(id, resolved) === false)
+        throw new Error("Server sudo permissions changed with the SSH endpoint");
       const nodeFingerprint = createHash("sha256")
         .update(JSON.stringify([sshPath, key]))
         .digest("hex");
@@ -457,7 +489,7 @@ export function systemTargetResolver(
         current: () => !released && current(),
         async refresh() {
           await aliases.refresh();
-          return !released && current();
+          return !released && current() && settings.verifySudoRoute?.(id, resolved) !== false;
         },
         release() {
           released = true;
@@ -473,5 +505,6 @@ export function systemTargetResolver(
       closeSshInputs(handles);
       throw error;
     }
-  };
+  }
+  return { resolve, resolveEndpoint };
 }

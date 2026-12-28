@@ -56,6 +56,9 @@ export function setup(
     updateModels: vi.fn(),
     setModel: vi.fn(),
     setServers: vi.fn(),
+    applyServers: vi.fn<NonNullable<Parameters<typeof registerIpc>[0]["actions"]["applyServers"]>>(
+      async () => {},
+    ),
     decideContainer: vi.fn(),
     closeChat: vi.fn(() => Promise.resolve()),
   };

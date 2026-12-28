@@ -73,6 +73,10 @@ export const ide: Ide = {
     if ((await window.ide.setModel(chatId, modelId, effort)) !== undefined)
       throw new Error("Invalid model selection response");
   },
+  async applyServers(settings) {
+    if ((await window.ide.applyServers(settings)) !== undefined)
+      throw new Error("Invalid server settings response");
+  },
   async setServers(chatId, serverIds, revision) {
     if ((await window.ide.setServers(chatId, serverIds, revision)) !== undefined) {
       throw new Error("Invalid server selection response");

@@ -20,6 +20,7 @@ export const sessionChannels = {
   listModels: "session:listModels:v1",
   cancelModels: "session:cancelModels:v1",
   setModel: "session:setModel:v1",
+  applyServers: "session:applyServers:v1",
   setServers: "session:setServers:v1",
   decideContainer: "session:decideContainer:v1",
   closeChat: "session:closeChat:v1",
@@ -56,9 +57,47 @@ interface ChatView {
   readonly prompts?: readonly Exclude<WorkbenchPrompt, { kind: "container" }>[];
 }
 
-export interface ServerView {
+export type SudoGroup = "system" | "docker";
+interface SudoFlags {
+  readonly system: boolean;
+  readonly docker: boolean;
+}
+
+export interface ServerSudo extends SudoFlags {
   readonly id: string;
+}
+
+export interface ServerView extends ServerSudo {
   readonly label: string;
+}
+
+export interface ServerSettings {
+  readonly chatId: string;
+  readonly serverIds: readonly string[];
+  readonly sudo: readonly ServerSudo[];
+  readonly revision: number;
+  readonly importRevision: number;
+}
+
+export function isServerSettings(value: unknown): value is ServerSettings {
+  return (
+    hasFields(value, "chatId", "serverIds", "sudo", "revision", "importRevision") &&
+    isSessionIdentifier(value.chatId) &&
+    isServerSelection(value.serverIds) &&
+    isArrayOf(value.sudo, isServerSudo, 256) &&
+    new Set(value.sudo.map(({ id }) => id)).size === value.sudo.length &&
+    isSessionRevision(value.revision) &&
+    isSessionRevision(value.importRevision)
+  );
+}
+
+function isServerSudo(value: unknown): value is ServerSudo {
+  return (
+    hasFields(value, "id", "system", "docker") &&
+    isSessionIdentifier(value.id) &&
+    typeof value.system === "boolean" &&
+    typeof value.docker === "boolean"
+  );
 }
 
 export interface ModelView {
@@ -115,13 +154,14 @@ export interface Ide extends AgentActions, ApprovalActions, TerminalActions {
   cancelModels(requestId: string): Promise<void>;
   openChat(title: string): Promise<string>;
   setModel(chatId: string, modelId: string, effort: string): Promise<void>;
+  applyServers(settings: ServerSettings): Promise<void>;
   setServers(chatId: string, serverIds: readonly string[], revision?: number): Promise<void>;
   decideContainer(requestId: string, allow: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
 }
 
 export function isServerSelection(value: unknown): value is readonly string[] {
-  return isArrayOf(value, isSessionIdentifier, 256);
+  return isArrayOf(value, isSessionIdentifier, 256) && new Set(value).size === value.length;
 }
 
 function isContainerRequest(value: unknown): value is ContainerRequestView {
@@ -171,9 +211,11 @@ function isChat(value: unknown): value is ChatView {
 
 function isServer(value: unknown): value is ServerView {
   return (
-    hasFields(value, "id", "label") &&
+    hasFields(value, "id", "label", "system", "docker") &&
     isSessionIdentifier(value.id) &&
-    isSessionIdentifier(value.label)
+    isSessionIdentifier(value.label) &&
+    typeof value.system === "boolean" &&
+    typeof value.docker === "boolean"
   );
 }
 

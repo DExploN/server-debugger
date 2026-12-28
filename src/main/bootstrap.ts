@@ -1,4 +1,6 @@
 import { createWorkbenchApproval } from "./approval";
+import { openServerSudo } from "../host/storage/server-sudo";
+import { createSystemTargetResolver } from "../host/ssh/target";
 import { openTemplateGrants } from "../host/storage/template-grants";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
@@ -45,10 +47,24 @@ async function startDesktop() {
   await app.whenReady();
   const sessionId = randomUUID();
   const home = app.getPath("home");
+  const reportSudoError = (error: unknown) =>
+    console.warn("Server sudo registry unavailable", error);
+  const sudo = (() => {
+    try {
+      return openServerSudo(join(app.getPath("userData"), "server-sudo.json"));
+    } catch (error) {
+      reportSudoError(error);
+    }
+  })();
   const session = createSession(
     { status: "loading", revision: 0, targets: [] },
     sessionId,
     process.env.SD_CODEX_MODEL,
+    sudo && {
+      ...sudo,
+      resolve: (target, snapshot) => sshTargets.resolveEndpoint(target, snapshot),
+      report: reportSudoError,
+    },
   );
   const catalog = createCatalog(parseManifest);
   const templateGrants = await openTemplateGrants(
@@ -155,7 +171,12 @@ async function startDesktop() {
     },
   });
   const aliases = observeSshAliases(home, session.updateTargets);
-  const transport = { system: { aliases }, sshPath, session };
+  const transport = {
+    system: { aliases, verifySudoRoute: session.verifySudoRoute },
+    sshPath,
+    session,
+  };
+  const sshTargets = createSystemTargetResolver(transport);
   const ssh = createSshCommands({ ...transport, catalog, facts });
   const { approval } = prompts;
   const authorizeReplay = (scope: Scope, key: { sessionId: string; chatId: string }) =>

@@ -6,6 +6,7 @@ import {
   hasFields,
   isModelCatalog,
   isServerSelection,
+  isServerSettings,
   isSessionIdentifier,
   isSessionRevision,
   isSessionView,
@@ -88,6 +89,7 @@ function currentBinding() {
 
 type MutationChannel = (typeof sessionChannels)[
   | "setServers"
+  | "applyServers"
   | "exportTerminal"
   | "cancelModels"
   | "setModel"
@@ -333,6 +335,10 @@ const ide: Ide = {
     )
       throw new TypeError("Invalid chat or model selection");
     await mutate(sessionChannels.setModel, { chatId, modelId, effort });
+  },
+  async applyServers(settings) {
+    if (!isServerSettings(settings)) throw new TypeError("Invalid server settings");
+    await mutate(sessionChannels.applyServers, { settings });
   },
   async setServers(chatId, serverIds, revision) {
     if (

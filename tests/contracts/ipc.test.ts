@@ -328,3 +328,40 @@ test("retired database and studio channels and decisions are rejected by the Des
     }),
   ).toBe(false);
 });
+
+test("server settings validate their document and reject a stale async edit", async () => {
+  const { actions, bind, contents, invoke } = setup();
+  const first = await bind("settings");
+  const settings = {
+    chatId: "chat-id",
+    serverIds: ["stage"],
+    revision: 2,
+    importRevision: 1,
+    sudo: [{ id: "stage", system: true, docker: false }],
+  };
+  expect(
+    await invoke("applyServers", { ...first, settings }, frame(30, contents.mainFrame)),
+  ).toEqual(denied);
+  for (const invalid of [
+    { ...settings, sudo: [settings.sudo[0], settings.sudo[0]] },
+    { ...settings, serverIds: ["stage", "stage"] },
+    { ...settings, sudo: [{ ...settings.sudo[0], system: "true" }] },
+    { ...settings, importRevision: -1 },
+  ]) {
+    expect(await invoke("applyServers", { ...first, settings: invalid })).toEqual(denied);
+  }
+  expect(actions.applyServers).not.toHaveBeenCalled();
+  const resumed = Promise.withResolvers<void>();
+  const committed = vi.fn();
+  actions.applyServers.mockImplementationOnce(async (_settings, current) => {
+    await resumed.promise;
+    if (current()) committed();
+  });
+  const pending = invoke("applyServers", { ...first, settings });
+  expect(actions.applyServers).toHaveBeenCalledOnce();
+  const second = await bind("new-settings");
+  resumed.resolve();
+  expect(await pending).toEqual(denied);
+  expect(committed).not.toHaveBeenCalled();
+  expect(await invoke("applyServers", { ...second, settings })).toEqual(accepted);
+});

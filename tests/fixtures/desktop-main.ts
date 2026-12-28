@@ -59,7 +59,7 @@ function snapshot(): SessionView {
     targetImport: current.targetImport ?? {
       revision: 0,
       status: "ready",
-      servers: targets.map(({ id, alias }) => ({ id, label: alias })),
+      servers: targets.map(({ id, alias }) => ({ id, label: alias, system: false, docker: false })),
     },
     chats: current.chats.map((chat) => {
       const view = agent.snapshot(chat.id);

@@ -17,6 +17,7 @@ import {
   hasFields,
   isModelCatalog,
   isServerSelection,
+  isServerSettings,
   isSessionIdentifier,
   isSessionRevision,
   isSessionView,
@@ -40,7 +41,7 @@ interface Services {
     Session,
     "openChat" | "updateModels" | "setModel" | "setServers" | "decideContainer" | "closeChat"
   > &
-    Partial<Pick<Session, "cancelContainerRequests">>;
+    Partial<Pick<Session, "cancelContainerRequests" | "applyServers">>;
 }
 
 interface Binding {
@@ -88,6 +89,7 @@ export function registerIpc({
   let subscription: Subscription | undefined;
   let terminalSubscription: TerminalSubscription | undefined;
   let openingChat: AbortController | undefined;
+  let applyingServers = false;
   let catalogRequest: { id: string; controller: AbortController } | undefined;
   let exportRequest: AbortController | undefined;
 
@@ -393,6 +395,19 @@ export function registerIpc({
       "chatId",
       "modelId",
       "effort",
+    ),
+    [sessionChannels.applyServers]: serviceAction(
+      actions.applyServers,
+      async (apply, { settings }, current) => {
+        if (applyingServers || !isServerSettings(settings)) return denied;
+        applyingServers = true;
+        try {
+          return await complete(apply(settings, current));
+        } finally {
+          applyingServers = false;
+        }
+      },
+      "settings",
     ),
     [sessionChannels.setServers]: withAction(
       (value) => {

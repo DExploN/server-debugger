@@ -36,6 +36,8 @@
 | Отзыв доступа в окне | `pnpm verify submit desktop tests/e2e/window.spec.ts --case "preserves access requests in one document and revokes them on reload"` |
 | Преобразование аргументов плагина | `pnpm verify local unit tests/unit/catalog.test.ts --case "cat maps model input to a pinned SSH read"` |
 
+Настройки sudo покрывают [проверки профиля и смены маршрута](../../../tests/unit/server-sudo.test.ts), [контракт документа окна](../../../tests/contracts/ipc.test.ts) и [отзыв до отправки и сохранение результата запущенной команды](../../../tests/unit/ssh-output.test.ts). Проверки используют синтетические параметры OpenSSH и управляемый запуск. Сценарий `pipeline` дополнительно проверяет обычное чтение по реальному OpenSSH.
+
 [Контракт лимита CPU](../../../tests/contracts/plugin-runtime.test.ts) проверяет завершение процесса до допуска запроса SDK и сохранение действующего вызова в другом чате. Вызов в другом чате получает текущую ревизию `hostname` через SDK и выполняет команду с этой ревизией.
 
 В `ssh-exec` девять проверок с подменой транспорта выполняются один раз с вариантом `streams`. На реальном SSH остаются раздельные потоки и потеря соединения после записи.

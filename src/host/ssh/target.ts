@@ -365,16 +365,18 @@ type TargetOptions = {
   readConfig?: ReadConfig;
 } & ({ profile: SshProfile; system?: never } | { system: SystemSsh; profile?: never });
 
+export function createSystemTargetResolver(options: Extract<TargetOptions, { system: SystemSsh }>) {
+  return systemTargetResolver(
+    options.system,
+    options.session,
+    options.sshPath,
+    options.readConfig ?? readWithSsh,
+    () => checkSshBinary(options.sshPath),
+  );
+}
+
 export function createTargetResolver(options: TargetOptions) {
-  if (options.system) {
-    return systemTargetResolver(
-      options.system,
-      options.session,
-      options.sshPath,
-      options.readConfig ?? readWithSsh,
-      () => checkSshBinary(options.sshPath),
-    );
-  }
+  if (options.system) return createSystemTargetResolver(options).resolve;
   return createProfileResolver(options);
 }
 

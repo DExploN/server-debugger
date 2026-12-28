@@ -63,7 +63,7 @@ export async function startReadCommand(
   const limits = composition.composed ? composition.limits(input.command) : undefined;
   const signal = {
     get revoked() {
-      return !guard.current();
+      return !(guard.afterStart?.() ?? guard.current());
     },
     subscribe: (cancel: () => void) => guard.subscribe(cancel),
   };
@@ -238,6 +238,8 @@ export async function startCommand(
     });
     if (signal.revoked) return { status: "notSent", reason: "CANCELLED" };
     diagnostics ??= await prepareSshDiagnostics(target);
+    if (target.refresh && !(await target.refresh()))
+      return { status: "notSent", reason: "PERMISSION" };
 
     const channel = diagnostics;
     diagnostics = undefined;
