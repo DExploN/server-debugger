@@ -284,6 +284,7 @@ svg {
 
 .compose-actions {
   display: flex;
+  margin-top: 10px;
   align-items: center;
   flex-wrap: wrap;
   gap: 1px;

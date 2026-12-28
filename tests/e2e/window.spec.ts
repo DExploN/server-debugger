@@ -12,6 +12,18 @@ test("creates and switches models by chat, then restores the selection on reload
   desktop,
 }) => {
   const page = await desktop.firstWindow();
+  async function resizeWindow(width: number, height: number) {
+    await desktop.evaluate(
+      ({ BrowserWindow }, { width, height }) => {
+        BrowserWindow.getAllWindows()[0]?.setContentSize(width, height);
+      },
+      { width, height },
+    );
+    await expect
+      .poll(() => page.evaluate(() => [innerWidth, innerHeight]))
+      .toEqual([width, height]);
+  }
+  await resizeWindow(1200, 900);
   const newChat = page.locator("button.new-chat");
   const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
   async function openNewChat() {
@@ -38,7 +50,46 @@ test("creates and switches models by chat, then restores the selection on reload
     server: stage.id,
   });
   const draft = page.getByRole("textbox", { name: "Сообщение" });
+  const terminalToggle = page.getByRole("button", { name: "Терминал", exact: true });
+  const terminal = page.getByRole("region", { name: "Терминал", exact: true });
+  async function focusedDraftLayout() {
+    await draft.focus();
+    const layout = await draft.evaluate((field) => {
+      const rect = field.getBoundingClientRect();
+      const actions = document.querySelector(".compose-actions")!;
+      const outline = getComputedStyle(field);
+      const outlineWidth = parseFloat(outline.outlineWidth);
+      const outlineBottom = rect.bottom + outlineWidth + parseFloat(outline.outlineOffset);
+      return {
+        focusVisible:
+          field.matches(":focus-visible") && outline.outlineStyle === "solid" && outlineWidth > 0,
+        gap: actions.getBoundingClientRect().top - rect.bottom,
+        clearance:
+          Math.min(
+            actions.querySelector(".model-trigger")!.getBoundingClientRect().top,
+            actions.querySelector(".send")!.getBoundingClientRect().top,
+          ) - outlineBottom,
+        height: rect.height,
+        width: rect.width,
+        scrolling: field.scrollHeight > field.clientHeight,
+      };
+    });
+    expect(layout.focusVisible).toBe(true);
+    expect(layout.clearance).toBeGreaterThan(0);
+    expect(layout.gap).toBe(10);
+    return layout;
+  }
+  await expect(terminal).toBeVisible();
+  expect(await focusedDraftLayout()).toMatchObject({ height: 42, scrolling: false });
   await draft.fill("Черновик первого чата");
+  await draft.press("Shift+Enter");
+  await expect(draft).toHaveValue("Черновик первого чата\n");
+  const message = "Черновик первого чата\nВторая строка\nТретья строка";
+  await draft.fill(message);
+  const multiline = await focusedDraftLayout();
+  expect(multiline.height).toBeGreaterThan(42);
+  expect(multiline.height).toBeLessThan(110);
+  expect(multiline.scrolling).toBe(false);
   await desktop.evaluate(() => desktopTest.holdModelRetry());
   await fixture.press("Enter");
   const retry = page.getByRole("button", { name: "Повторить загрузку" });
@@ -67,7 +118,7 @@ test("creates and switches models by chat, then restores the selection on reload
   await effort.press("Escape");
   await expect(astra).toBeFocused();
   await expect(effort).toHaveCount(0);
-  await expect(draft).toHaveValue("Черновик первого чата");
+  await expect(draft).toHaveValue(message);
   await expect
     .poll(async () => (await snapshot()).chats[0])
     .toMatchObject({
@@ -75,18 +126,41 @@ test("creates and switches models by chat, then restores the selection on reload
       model: { id: "astra", effort: "high" },
     });
 
+  await draft.fill(message.repeat(8));
+  const tall = await focusedDraftLayout();
+  expect(tall).toMatchObject({ height: 110, scrolling: true });
+  await page.getByRole("separator", { name: "Ширина терминала" }).press("End");
+  expect((await focusedDraftLayout()).width).toBeLessThan(tall.width);
+  await terminalToggle.click();
+  await expect(terminal).toBeHidden();
+  expect((await focusedDraftLayout()).width).toBeGreaterThan(tall.width);
+  await resizeWindow(800, 550);
+  await terminalToggle.click();
+  await expect(terminal).toBeFocused();
+  expect(await focusedDraftLayout()).toMatchObject({ height: 110, scrolling: true });
+  await draft.fill("");
+  expect(await focusedDraftLayout()).toMatchObject({ height: 36, scrolling: false });
+  await draft.fill(message);
+  await resizeWindow(1200, 900);
+  await expect(newChat).toBeVisible();
+
   await openNewChat();
   await expect(fixture).toBeVisible();
   if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
   await page.locator("#chats button").first().click();
   await expect(astra).toBeVisible();
-  await expect(draft).toHaveValue("Черновик первого чата");
+  await expect(draft).toHaveValue(message);
   await page.reload();
   await expect(astra).toBeVisible();
   expect((await snapshot()).chats.map(({ model }) => [model?.id, model?.effort])).toEqual([
     ["astra", "high"],
     ["fixture", "medium"],
   ]);
+  await draft.fill(message);
+  await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeEnabled();
+  await draft.press("Enter");
+  await expect(page.locator(".chat-message.user")).toHaveText(message);
+  await expect(draft).toHaveValue("");
 });
 
 test("preserves access requests in one document and revokes them on reload", async ({
