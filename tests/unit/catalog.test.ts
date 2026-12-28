@@ -857,7 +857,7 @@ test("Codex describes checked arguments from the same option lists as execution"
     "ps",
     "sort",
     "tail",
-    ...systemSamples.map(({ id }) => id),
+    ...snapshotSamples.map(({ id }) => id),
   ];
   const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: vi.fn() });
   for (const id of ids) {
@@ -902,7 +902,7 @@ test("the manifest leaves the underscore namespace to the command core", () => {
   expect(catalog.register({ ...listManifest, id: "_pipeline" })).toMatchObject({ code: "INVALID" });
 });
 
-const systemSamples = [
+const snapshotSamples = [
   {
     id: "journalctl",
     calls: [
@@ -989,9 +989,53 @@ const systemSamples = [
       [{ _concat: ["/", "a"] }],
     ],
   },
+  {
+    id: "docker-stats",
+    calls: [
+      [[], "docker stats --no-stream"],
+      [["worker_1"], "docker stats --no-stream -- 'worker_1'"],
+      [["--", "deadbeef"], "docker stats --no-stream -- 'deadbeef'"],
+    ],
+    invalid: [
+      ["--"],
+      ["--no-stream=false"],
+      ["--no-stream"],
+      ["--all"],
+      ["--format=json"],
+      ["worker_1", "worker_2"],
+      ["--", "-worker"],
+      [{ _concat: ["work", "er"] }],
+    ],
+  },
+  {
+    id: "docker-network-inspect",
+    calls: [
+      [["project_default"], "docker network inspect -- 'project_default'"],
+      [["_backend"], "docker network inspect -- '_backend'"],
+      [["--", "cafebabe"], "docker network inspect -- 'cafebabe'"],
+    ],
+    invalid: [
+      [],
+      ["--"],
+      ["-bridge"],
+      ["--", "-bridge"],
+      ["a b"],
+      ["bridge\n"],
+      ["bridge*"],
+      ["bridge?"],
+      ["bridge[12]"],
+      ["group/bridge"],
+      ["bridge", "overlay"],
+      ["--context=other", "bridge"],
+      ["--host=unix:///tmp/other.sock", "bridge"],
+      ["--verbose", "bridge"],
+      ["ls", "bridge"],
+      [{ _raw: "bridge" }],
+    ],
+  },
 ] as const;
 
-test.each(systemSamples)("checks exact $id arguments and authority", async (sample) => {
+test.each(snapshotSamples)("checks exact $id arguments and authority", async (sample) => {
   const endpoint = { hostname: "fixture.invalid", port: 22, user: "tester" };
   const session = createSession({ status: "ready", revision: 1, targets }, undefined, undefined, {
     grants: [],
@@ -999,7 +1043,7 @@ test.each(systemSamples)("checks exact $id arguments and authority", async (samp
     resolve: async () => endpoint,
     report: () => {},
   });
-  const chatId = session.openChat("System snapshots");
+  const chatId = session.openChat("Snapshots");
   session.setServers(chatId, [prod.id], session.snapshot().revision);
   const scope = session.contextScope(chatId);
   const catalog = createCatalog(parseManifest);
@@ -1024,23 +1068,27 @@ test.each(systemSamples)("checks exact $id arguments and authority", async (samp
   const request = (callId: string, { toolId, revision, args }: ReturnType<typeof nested>) =>
     prepare(callId, { toolId, revision, args: { target: prod.alias, args } }, guard);
   try {
-    for (const system of [false, true]) {
-      if (system) {
-        await session.applyServers(
-          {
-            chatId,
-            serverIds: [prod.id],
-            revision: session.snapshot().revision,
-            importRevision: 1,
-            sudo: [{ id: prod.id, system, docker: false }],
-          },
-          () => true,
-        );
-      }
+    const dockerSnapshot = sample.id.startsWith("docker-");
+    for (const [system, docker] of [
+      [false, false],
+      [dockerSnapshot, !dockerSnapshot],
+      [!dockerSnapshot, dockerSnapshot],
+    ] as const) {
+      await session.applyServers(
+        {
+          chatId,
+          serverIds: [prod.id],
+          revision: session.snapshot().revision,
+          importRevision: 1,
+          sudo: [{ id: prod.id, system, docker }],
+        },
+        () => true,
+      );
+      const elevated = dockerSnapshot ? docker : system;
       for (const [index, [args, command]] of sample.calls.entries()) {
-        const checked = request(`${system}-${index}`, nested(tool, args));
+        const checked = request(`${system}-${docker}-${index}`, nested(tool, args));
         if (checked.status !== "prepared") throw new Error(JSON.stringify(checked));
-        expect(checkedCommand(checked)).toBe(`exec ${system ? "sudo -n -k -- " : ""}${command}`);
+        expect(checkedCommand(checked)).toBe(`exec ${elevated ? "sudo -n -k -- " : ""}${command}`);
         expect(checked.composition.limits(checked.input.command)).toEqual({
           maxBytes: 131072,
           streams: ["stdout", "stderr"],
@@ -1050,8 +1098,15 @@ test.each(systemSamples)("checks exact $id arguments and authority", async (samp
     const [template] = manifest.templates;
     if (!template) throw new Error("Missing fixed template");
     for (const replacement of [
+      { ...template, id: "other" },
       { ...template, executable: "other" },
       { ...template, args: [...template.args.slice(1), "--help"] },
+      ...(dockerSnapshot
+        ? [
+            { ...template, args: template.args.slice(0, 1) },
+            { ...template, args: [...template.args].reverse() },
+          ]
+        : []),
     ]) {
       const changed = { ...tool, templates: [replacement] };
       expect(catalog.register({ ...manifest, templates: [replacement] })).toMatchObject({
@@ -1108,6 +1163,36 @@ test.each(systemSamples)("checks exact $id arguments and authority", async (samp
   } finally {
     await session.close();
   }
+});
+
+test("Docker network inspection returns configuration and connected containers to the selected chat", async ({
+  profile,
+  onTestFinished,
+}) => {
+  const { a, b, catalog, executor, invokeTool, publish, session } =
+    await openCatalogFixture(profile);
+  onTestFinished(() => session.close());
+  const tool = catalog.registerStock(await pluginManifest("docker-network-inspect"), "fixture");
+  const stdout = JSON.stringify([
+    {
+      Name: "project_default",
+      Driver: "bridge",
+      IPAM: { Config: [{ Subnet: "192.0.2.0/24" }] },
+      Containers: { ["a".repeat(64)]: { Name: "worker_1", IPv4Address: "192.0.2.2/24" } },
+    },
+  ]);
+  executor.complete({ status: "ok", stdout: { value: stdout, sources: ["private"] } });
+  const args = { target: prod.alias, args: ["project_default"] };
+  expect(
+    await invokeTool(a, call(a, tool.id, tool.revision, "network", args), { diagnostic: true }),
+  ).toMatchObject({ status: "ok", output: { stdout: { value: stdout } } });
+  expect(
+    await invokeTool(b, call(b, tool.id, tool.revision, "foreign-network", args), {
+      diagnostic: true,
+    }),
+  ).toMatchObject({ status: "denied" });
+  expect(executor.starts).toHaveLength(1);
+  expect(publish).not.toHaveBeenCalled();
 });
 
 test("an inactive service preserves the SSH exit code and both streams for the agent and terminal", async ({

@@ -20,6 +20,8 @@ const dockerSubcommands = {
   "docker-inspect": ["container", "inspect"],
   "docker-logs": ["logs"],
   "docker-exec": ["exec"],
+  "docker-stats": ["stats", "--no-stream"],
+  "docker-network-inspect": ["network", "inspect"],
 } as const;
 
 const systemSnapshots = {
@@ -148,6 +150,18 @@ const rules = {
     flags: "",
     values: "",
   },
+  "docker-stats": {
+    description:
+      "Read one resource usage snapshot. Pass [] for all running containers or one literal container name or ID.",
+    flags: "",
+    values: "",
+  },
+  "docker-network-inspect": {
+    description:
+      "Read the configuration and connected containers of one literal network name or ID.",
+    flags: "",
+    values: "",
+  },
   ls: {
     description: "List files or directories by absolute path. Hidden names depend on flags.",
     flags: "-a -A -l -h -d -t -S -r -i -n -1",
@@ -213,7 +227,7 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-export const readCommandRevision = "8";
+export const readCommandRevision = "9";
 export const rawPathPattern = "^[A-Za-z0-9_./+-]+(?![\\s\\S])";
 const rawPathPart = new RegExp(rawPathPattern);
 
@@ -507,6 +521,25 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
   const operandIndex = index;
   if (id === "docker-ps") {
     if (separator || index !== args.length) return refuse("positional arguments are forbidden");
+  } else if (id === "docker-stats") {
+    if (
+      (separator || args.length > 0) &&
+      (args.length !== index + 1 || !isContainerName(args[index]))
+    )
+      return refuse("expected no arguments or one literal container name or ID");
+  } else if (id === "docker-network-inspect") {
+    const network = args[index];
+    // Docker inserts the name into a single API path segment.
+    if (
+      args.length !== index + 1 ||
+      typeof network !== "string" ||
+      !network ||
+      network.startsWith("-") ||
+      network === "." ||
+      network === ".." ||
+      /[\s\p{Cc}*?[\]{}\\/%#]/u.test(network)
+    )
+      return refuse("expected one literal network name or ID");
   } else if (isDockerReadId(id)) {
     const container = args[index];
     if (args.length !== index + 1 || !isContainerName(container))

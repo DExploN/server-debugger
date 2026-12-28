@@ -1,6 +1,8 @@
 import { expect, test, vi } from "vitest";
 import dockerExec from "../../plugins/docker-exec/plugin.json";
 import dockerLogs from "../../plugins/docker-logs/plugin.json";
+import dockerNetworkInspect from "../../plugins/docker-network-inspect/plugin.json";
+import dockerStats from "../../plugins/docker-stats/plugin.json";
 import printenv from "../../plugins/printenv/plugin.json";
 import journalctl from "../../plugins/journalctl/plugin.json";
 import stat from "../../plugins/stat/plugin.json";
@@ -62,6 +64,26 @@ test("SDK Docker reads share command validation and keep private logs out of SDK
     invalid,
   );
   expect(await handle({ ...read, args: { ...read.args, target: stage.alias } })).toEqual(denied);
+  for (const [manifest, args, invalidArgs] of [
+    [dockerStats, [], ["--no-stream=false"]],
+    [dockerNetworkInspect, ["project_default"], ["project_default", "other"]],
+  ] as const) {
+    const tool = f.catalog.registerStock(manifest, "fixture");
+    expect(await handle({ op: "commandRevision", toolId: tool.id })).toEqual({
+      ok: true,
+      revision: tool.revision,
+    });
+    const request = {
+      ...read,
+      toolId: tool.id,
+      revision: tool.revision,
+      args: { target: prod.alias, args },
+    };
+    expect(await handle(request)).toEqual({ ok: true, status: "ok", stdout: publicRow });
+    expect(await handle({ ...request, args: { ...request.args, args: invalidArgs } })).toEqual(
+      invalid,
+    );
+  }
   const exec = f.catalog.registerStock(dockerExec, "fixture");
   const cat = f.catalog.describe(f.scope, "cat")!;
   expect(
@@ -75,7 +97,7 @@ test("SDK Docker reads share command validation and keep private logs out of SDK
       },
     }),
   ).toEqual(denied);
-  expect(f.sshStarts).toHaveBeenCalledOnce();
+  expect(f.sshStarts).toHaveBeenCalledTimes(3);
   expect(f.actionPrompts).toHaveLength(0);
 });
 

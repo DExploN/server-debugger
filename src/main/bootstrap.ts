@@ -28,7 +28,9 @@ import shippedDf from "../../plugins/df/plugin.json";
 import shippedDockerExec from "../../plugins/docker-exec/plugin.json";
 import shippedDockerInspect from "../../plugins/docker-inspect/plugin.json";
 import shippedDockerLogs from "../../plugins/docker-logs/plugin.json";
+import shippedDockerNetworkInspect from "../../plugins/docker-network-inspect/plugin.json";
 import shippedDockerPs from "../../plugins/docker-ps/plugin.json";
+import shippedDockerStats from "../../plugins/docker-stats/plugin.json";
 import shippedDu from "../../plugins/du/plugin.json";
 import shippedHead from "../../plugins/head/plugin.json";
 import shippedGrep from "../../plugins/grep/plugin.json";
@@ -90,7 +92,9 @@ async function startDesktop() {
     shippedDockerExec,
     shippedDockerInspect,
     shippedDockerLogs,
+    shippedDockerNetworkInspect,
     shippedDockerPs,
+    shippedDockerStats,
     shippedDu,
     shippedLs,
     shippedHead,

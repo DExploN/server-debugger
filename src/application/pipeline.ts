@@ -1,7 +1,7 @@
 import type { CommandArgument, CommandCall, CommandStage } from "../contracts/command";
 import type { DataClass } from "../domain/disclosure";
 import type { PipelineLimits } from "../domain/pipeline";
-import { isSystemSnapshotId, readSudoGroup } from "../domain/read-command";
+import { isDockerReadId, isSystemSnapshotId, readSudoGroup } from "../domain/read-command";
 import type { SudoGroup } from "../contracts/session";
 import { checkReadCommand } from "../domain/policy";
 import { commandCalls, commandParts } from "./command-input";
@@ -52,6 +52,11 @@ export function planReadCommand(
       return { status: "denied", code: "UNAVAILABLE" } as const;
     if (tool.revision !== call.revision) return stale;
     const [template] = tool.templates;
+    if (
+      (isDockerReadId(call.toolId) || isSystemSnapshotId(call.toolId)) &&
+      template?.id !== call.toolId
+    )
+      return invalid("Untrusted command declaration");
     const checked = checkReadCommand(
       {
         id: call.toolId,
@@ -64,7 +69,9 @@ export function planReadCommand(
     );
     if (!checked.ok) return invalid(checked.reason);
     if (
-      isSystemSnapshotId(checked.id) &&
+      (isSystemSnapshotId(checked.id) ||
+        checked.id === "docker-stats" ||
+        checked.id === "docker-network-inspect") &&
       (container || (call !== root && (root.kind !== "pipeline" || call !== root.args[0])))
     )
       return invalid(`${checked.id}: use alone or first in an outer pipeline`);
