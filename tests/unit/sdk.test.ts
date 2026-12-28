@@ -2,6 +2,9 @@ import { expect, test, vi } from "vitest";
 import dockerExec from "../../plugins/docker-exec/plugin.json";
 import dockerLogs from "../../plugins/docker-logs/plugin.json";
 import printenv from "../../plugins/printenv/plugin.json";
+import journalctl from "../../plugins/journalctl/plugin.json";
+import stat from "../../plugins/stat/plugin.json";
+import { readCommandRevision } from "../../src/domain/read-command";
 import { privateOutput, publicRow, sdkFixture, secretOutput, source } from "../fixtures/sdk";
 import { prod, stage } from "../fixtures/session";
 const privateRow = "synthetic-private-row";
@@ -10,12 +13,43 @@ const secretRow = "synthetic-secret-row";
 const ssh = {
   op: "ssh",
   toolId: "hostname",
-  revision: "6-1",
+  revision: `${readCommandRevision}-1`,
   args: { target: prod.alias, args: [] },
 };
 const child = (toolId = "child") => ({ op: "invoke", toolId, args: {} });
 const invalid = { ok: false, code: "INVALID" };
 const denied = { ok: false, code: "DENIED" };
+
+test("SDK system snapshots preserve validation, file grants and output classification", async () => {
+  const f = await sdkFixture({ grants: ["ssh"] });
+  const log = f.catalog.registerStock(journalctl, "fixture");
+  const metadata = f.catalog.registerStock(stat, "fixture");
+  const handle = (message: unknown) => f.sdk.handleSdk(f.root, message);
+  expect(await handle({ op: "commandRevision", toolId: log.id })).toEqual({
+    ok: true,
+    revision: log.revision,
+  });
+  const read = {
+    op: "ssh",
+    toolId: log.id,
+    revision: log.revision,
+    args: { target: prod.alias, args: ["25"] },
+  };
+  expect(await handle(read)).toEqual({ ok: true, status: "ok", stdout: publicRow });
+  expect(await handle({ ...read, args: { target: prod.alias, args: ["25", "-f"] } })).toEqual(
+    invalid,
+  );
+  expect(await handle({ op: "commandRevision", toolId: metadata.id })).toEqual(denied);
+  expect(
+    await handle({
+      ...read,
+      toolId: metadata.id,
+      revision: metadata.revision,
+      args: { target: prod.alias, args: [source.path] },
+    }),
+  ).toEqual(denied);
+  expect(f.sshStarts).toHaveBeenCalledOnce();
+});
 
 test("SDK Docker reads share command validation and keep private logs out of SDK replies", async () => {
   const f = await sdkFixture({ grants: ["ssh"] });

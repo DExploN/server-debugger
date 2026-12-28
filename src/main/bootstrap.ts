@@ -37,6 +37,16 @@ import shippedTail from "../../plugins/tail/plugin.json";
 import shippedLs from "../../plugins/ls/plugin.json";
 import shippedPrintenv from "../../plugins/printenv/plugin.json";
 import shippedPs from "../../plugins/ps/plugin.json";
+import shippedJournalctl from "../../plugins/journalctl/plugin.json";
+import shippedDmesg from "../../plugins/dmesg/plugin.json";
+import shippedSystemctlStatus from "../../plugins/systemctl-status/plugin.json";
+import shippedSystemctlShow from "../../plugins/systemctl-show/plugin.json";
+import shippedSs from "../../plugins/ss/plugin.json";
+import shippedLsof from "../../plugins/lsof/plugin.json";
+import shippedLsblk from "../../plugins/lsblk/plugin.json";
+import shippedFindmnt from "../../plugins/findmnt/plugin.json";
+import shippedStat from "../../plugins/stat/plugin.json";
+import shippedGetfacl from "../../plugins/getfacl/plugin.json";
 
 async function startDesktop() {
   prepareDesktop();
@@ -89,6 +99,16 @@ async function startDesktop() {
     shippedTail,
     shippedPrintenv,
     shippedPs,
+    shippedJournalctl,
+    shippedDmesg,
+    shippedSystemctlStatus,
+    shippedSystemctlShow,
+    shippedSs,
+    shippedLsof,
+    shippedLsblk,
+    shippedFindmnt,
+    shippedStat,
+    shippedGetfacl,
   ]) {
     catalog.registerStock(
       manifest,

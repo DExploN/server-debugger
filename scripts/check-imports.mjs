@@ -40,7 +40,7 @@ const feature = (path) => /^renderer\/features\/([^/]+)\//.exec(path)?.[1];
 function layerOf(path) {
   // Only the declarations compiled into the desktop package are trusted from this directory.
   if (
-    /^plugins\/(?:cat|df|docker-(?:exec|inspect|logs|ps)|du|grep|head|hostname|ls|printenv|ps|sort|tail)\/plugin\.json$/.test(
+    /^plugins\/(?:cat|df|dmesg|docker-(?:exec|inspect|logs|ps)|du|findmnt|getfacl|grep|head|hostname|journalctl|ls|lsblk|lsof|printenv|ps|sort|ss|stat|systemctl-(?:show|status)|tail)\/plugin\.json$/.test(
       path,
     )
   )

@@ -22,6 +22,80 @@ const dockerSubcommands = {
   "docker-exec": ["exec"],
 } as const;
 
+const systemSnapshots = {
+  journalctl: {
+    prefix: ["--no-pager", "-n"],
+    description:
+      'Read recent journal entries. Pass ["N"] with 1–1000 lines, optionally followed by "-u" and one literal .service name.',
+    flags: "",
+    values: "-u",
+  },
+  dmesg: {
+    prefix: ["--color=never"],
+    description: "Read the kernel message buffer. Pass no arguments.",
+    flags: "",
+    values: "",
+  },
+  "systemctl-status": {
+    executable: "systemctl",
+    prefix: ["--no-pager", "status"],
+    description: "Check the state and recent messages of one literal .service unit.",
+    flags: "",
+    values: "",
+  },
+  "systemctl-show": {
+    executable: "systemctl",
+    prefix: ["--no-pager", "show"],
+    description: "Read the properties of one literal .service unit.",
+    flags: "",
+    values: "",
+  },
+  ss: {
+    prefix: [],
+    description:
+      'Inspect TCP/UDP sockets and associated processes. Pass ["-lntup"] for listeners or ["-antup"] for all.',
+    flags: "-l -a -n -t -u -p",
+    values: "",
+  },
+  lsof: {
+    prefix: ["-nP"],
+    description:
+      'Pass ["-p","PID"] for open files of one process or ["+L1"] for open unlinked files.',
+    flags: "",
+    values: "-p",
+  },
+  lsblk: {
+    prefix: [],
+    description:
+      'List block devices. Pass ["-f"] for filesystem information or [] for the device list.',
+    flags: "-f",
+    values: "",
+  },
+  findmnt: {
+    prefix: [],
+    description: "List current mounts. Pass no arguments.",
+    flags: "",
+    values: "",
+  },
+  stat: {
+    prefix: ["--"],
+    description:
+      "Read metadata for one absolute path. Omit a trailing slash to inspect a final symlink itself.",
+    flags: "",
+    values: "",
+  },
+  getfacl: {
+    prefix: ["--"],
+    description: "Read permissions and ACLs for one absolute path.",
+    flags: "",
+    values: "",
+  },
+} as const;
+
+export function isSystemSnapshotId(id: string): id is keyof typeof systemSnapshots {
+  return Object.hasOwn(systemSnapshots, id);
+}
+
 export const dockerExecUtilities = [
   "ls",
   "cat",
@@ -38,7 +112,10 @@ export const dockerExecUtilities = [
 export function readSudoGroup(id: string, stdin: boolean, container: boolean) {
   if (container) return;
   if (isDockerReadId(id)) return "docker";
-  if (!stdin && ["ps", "ls", "du", "df", "cat", "head", "tail", "grep"].includes(id))
+  if (
+    !stdin &&
+    (isSystemSnapshotId(id) || ["ps", "ls", "du", "df", "cat", "head", "tail", "grep"].includes(id))
+  )
     return "system";
 }
 
@@ -47,6 +124,7 @@ export function isDockerReadId(id: string): id is keyof typeof dockerSubcommands
 }
 
 const rules = {
+  ...systemSnapshots,
   "docker-ps": {
     description: "List running containers. Use -a to include stopped containers.",
     flags: "-a",
@@ -135,7 +213,7 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-export const readCommandRevision = "7";
+export const readCommandRevision = "8";
 export const rawPathPattern = "^[A-Za-z0-9_./+-]+(?![\\s\\S])";
 const rawPathPart = new RegExp(rawPathPattern);
 
@@ -147,16 +225,24 @@ export function readCommandRules(
 ) {
   if (!isReadCommandId(toolId) || !allowedArgs || executable === undefined) return;
   const id = toolId;
-  const prefix = isDockerReadId(id) ? dockerSubcommands[id] : undefined;
+  const rule = rules[id];
+  const prefix = isDockerReadId(id)
+    ? dockerSubcommands[id]
+    : "prefix" in rule
+      ? rule.prefix
+      : undefined;
+  const expectedExecutable = isDockerReadId(id)
+    ? "docker"
+    : "executable" in rule
+      ? rule.executable
+      : id;
   if (
-    prefix
-      ? executable !== "docker" ||
-        templateArgs?.length !== prefix.length ||
-        !prefix.every((word, index) => templateArgs[index] === word)
-      : executable !== id
+    executable !== expectedExecutable ||
+    (prefix &&
+      (templateArgs?.length !== prefix.length ||
+        !prefix.every((word, index) => templateArgs[index] === word)))
   )
     return;
-  const rule = rules[id];
   const flags = new Set(rule.flags.split(" ").filter(Boolean));
   const values = new Set(rule.values.split(" ").filter(Boolean));
   const options = [...flags, ...values].sort();
@@ -184,6 +270,51 @@ export function readCommandRules(
 
 function decimal(value: string, min: number, max: number) {
   return /^[0-9]+$/.test(value) && Number(value) >= min && Number(value) <= max;
+}
+
+function serviceUnit(value: ReadCommandWord | undefined) {
+  return (
+    typeof value === "string" &&
+    value.length <= 255 &&
+    /^(?!-)(?:[A-Za-z0-9_.:-]|\\x[0-9a-fA-F]{2})+(?:@(?:[A-Za-z0-9_.:-]|\\x[0-9a-fA-F]{2})*)?\.service$/.test(
+      value,
+    )
+  );
+}
+
+function validSnapshotArgs(id: keyof typeof systemSnapshots, args: readonly ReadCommandWord[]) {
+  const [first, second, third] = args;
+  switch (id) {
+    case "journalctl":
+      return (
+        typeof first === "string" &&
+        /^[1-9][0-9]{0,3}$/.test(first) &&
+        Number(first) <= 1000 &&
+        (args.length === 1 || (args.length === 3 && second === "-u" && serviceUnit(third)))
+      );
+    case "systemctl-status":
+    case "systemctl-show":
+      return args.length === 1 && serviceUnit(first);
+    case "dmesg":
+    case "findmnt":
+      return args.length === 0;
+    case "ss":
+      return args.length === 1 && (first === "-lntup" || first === "-antup");
+    case "lsof":
+      return (
+        (args.length === 1 && first === "+L1") ||
+        (args.length === 2 &&
+          first === "-p" &&
+          typeof second === "string" &&
+          decimal(second, 1, 2_147_483_647))
+      );
+    case "lsblk":
+      return args.length === 0 || (args.length === 1 && first === "-f");
+    case "stat":
+      return args.length === 1 && sshReadPath(first) && (first === "/" || !first.endsWith("/"));
+    case "getfacl":
+      return args.length === 1 && sshReadPath(first);
+  }
 }
 
 function staticValue(position: Position, value: string) {
@@ -297,6 +428,20 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
     )
   )
     return refuse("invalid argument text");
+  if (isSystemSnapshotId(id)) {
+    if (stdin) return refuse("incompatible stdin mode");
+    if (!validSnapshotArgs(id, args)) return refuse("expected the documented snapshot arguments");
+    return {
+      ok: true,
+      id,
+      executable,
+      prefix,
+      args,
+      key,
+      operandIndex: args.length,
+      separator: false,
+    } as const;
+  }
   const used = new Set<string>();
   const outputFields = new Set<string>();
   let index = 0;

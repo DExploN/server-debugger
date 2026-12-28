@@ -97,7 +97,7 @@ const capabilities = {
   save: "results",
   filter: "results",
 } satisfies Record<SdkMessage["op"], SdkCapability>;
-const fileCommands = new Set(["cat", "ls", "grep", "head", "tail", "sort"]);
+const fileCommands = new Set(["cat", "ls", "grep", "head", "tail", "sort", "stat", "getfacl"]);
 
 function actionReply(reply: ActionReply): SdkReply {
   if (reply.status === "denied") {

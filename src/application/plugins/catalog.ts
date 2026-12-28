@@ -12,6 +12,7 @@ import { pipelineInput } from "../pipeline-contract";
 import {
   isDockerReadId,
   isReadCommandId,
+  isSystemSnapshotId,
   readCommandRevision,
   readCommandRules,
 } from "../../domain/read-command";
@@ -64,7 +65,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       const operand = read?.operand;
       const isUtilityRead =
         template &&
-        (isDockerReadId(spec.id)
+        (isDockerReadId(spec.id) || isSystemSnapshotId(spec.id)
           ? template.id === spec.id &&
             template.target === "target" &&
             Object.keys(spec.input).length === 1

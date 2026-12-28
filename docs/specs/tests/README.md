@@ -35,6 +35,7 @@
 | Готовность SSH на обоих вариантах топологии | `pnpm verify integration ready-one ready-two` |
 | Отзыв доступа в окне | `pnpm verify submit desktop tests/e2e/window.spec.ts --case "preserves access requests in one document and revokes them on reload"` |
 | Преобразование аргументов плагина | `pnpm verify local unit tests/unit/catalog.test.ts --case "cat maps model input to a pinned SSH read"` |
+| Формы и границы системных снимков, код и потоки неактивной службы | `pnpm verify local unit tests/unit/catalog.test.ts` |
 
 Настройки sudo покрывают [проверки профиля и смены маршрута](../../../tests/unit/server-sudo.test.ts), [контракт документа окна](../../../tests/contracts/ipc.test.ts) и [отзыв до отправки и сохранение результата запущенной команды](../../../tests/unit/ssh-output.test.ts). Проверки используют синтетические параметры OpenSSH и управляемый запуск. Сценарий `ssh-window` проверяет подсказки при наведении и клавиатурном фокусе в узком окне с длинным списком, отмену правок, применение sudo к невыбранному серверу, видимость флага во втором чате и восстановление после перезапуска. Трасса подтверждает отсутствие отправленных команд на этих шагах. Сценарий `pipeline` проверяет обычное чтение по реальному OpenSSH и отказ до запуска при попытке повысить права для чтения ссылки на специальный файл.
 

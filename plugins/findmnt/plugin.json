@@ -1,0 +1,35 @@
+{
+  "id": "findmnt",
+  "name": "List mounts",
+  "description": "Inspect current mounts.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": [],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "findmnt",
+      "target": "target",
+      "executable": "findmnt",
+      "args": []
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

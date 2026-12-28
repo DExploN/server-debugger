@@ -1,0 +1,35 @@
+{
+  "id": "lsof",
+  "name": "List open files",
+  "description": "Inspect open files of one process or open unlinked files.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": ["-p"],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "lsof",
+      "target": "target",
+      "executable": "lsof",
+      "args": ["-nP"]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "dmesg",
+  "name": "Read kernel messages",
+  "description": "Read the current kernel message buffer.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": [],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "dmesg",
+      "target": "target",
+      "executable": "dmesg",
+      "args": ["--color=never"]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

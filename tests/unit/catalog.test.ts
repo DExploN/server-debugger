@@ -1,9 +1,12 @@
 import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
 import catManifest from "../../plugins/cat/plugin.json";
+import dfManifest from "../../plugins/df/plugin.json";
 import dockerExecManifest from "../../plugins/docker-exec/plugin.json";
 import dockerInspectManifest from "../../plugins/docker-inspect/plugin.json";
 import dockerLogsManifest from "../../plugins/docker-logs/plugin.json";
@@ -18,17 +21,22 @@ import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
+import type { Outcome } from "../../src/application/audit-types";
+import type { PreparedCommand } from "../../src/application/ports";
+import { planReadCommand } from "../../src/application/pipeline";
 import { createCatalog } from "../../src/application/plugins/catalog";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";
 import { createSession, type Scope } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { parseManifest } from "../../src/contracts/plugin";
 import { evaluate, type Facts } from "../../src/domain/policy";
+import { readCommandRevision } from "../../src/domain/read-command";
 import { attachDynamicTools, diagnosticTools } from "../../src/host/codex/dynamic";
 import { systemPrompt } from "../../src/host/codex/system-prompt";
 import { openAudit } from "../../src/host/audit/jsonl";
 import { readPluginManifest } from "../../src/host/plugins/read";
 import { checkedCommand } from "../../src/host/ssh/checked-command";
+import { startReadCommand } from "../../src/host/ssh/command";
 import { controlledExecutor } from "../fixtures/executor";
 import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
 import { settleIO } from "../fixtures/codex/peer";
@@ -45,7 +53,13 @@ const test = base.extend<{ profile: string }>({
   },
 });
 
-async function openCatalogFixture(profile: string) {
+async function openCatalogFixture(
+  profile: string,
+  startChecked?: (
+    command: PreparedCommand,
+    session: ReturnType<typeof createSession>,
+  ) => Promise<Outcome>,
+) {
   const sessionId = "catalog";
   const session = createSession(targets, sessionId);
   const chatA = session.openChat("A");
@@ -86,6 +100,10 @@ async function openCatalogFixture(profile: string) {
     timeoutMs: 2000,
   });
   const catalog = createCatalog(parseManifest);
+  const prepare = createToolPreparation(catalog, {
+    resolveTarget: (alias: string) => targets.find((target) => target.alias === alias),
+    facts,
+  });
   const execute = vi.fn(
     createExecution({
       session,
@@ -95,10 +113,19 @@ async function openCatalogFixture(profile: string) {
       maxPending: 8,
       authorizeReplay: (scope: Scope, key: { sessionId: string; chatId: string }) =>
         key.sessionId === scope.sessionId && key.chatId === scope.chatId,
-      prepareAction: createToolPreparation(catalog, {
-        resolveTarget: (alias: string) => targets.find((target) => target.alias === alias),
-        facts,
-      }),
+      async prepareAction(scope, request, final) {
+        const prepared = await prepare(scope, request, final);
+        const command = request.preparedCommand;
+        return prepared && !("status" in prepared) && final && startChecked && command
+          ? {
+              ...prepared,
+              local: {
+                start: () => startChecked(command, session),
+                release: () => Promise.resolve(),
+              },
+            }
+          : prepared;
+      },
     }),
   );
   const invokeTool = createToolInvoker(catalog, execute, { session });
@@ -119,6 +146,12 @@ function call(scope: Scope, toolId: string, revision: string, callId: string, ar
     revision,
     args,
   };
+}
+
+async function pluginManifest(id: string): Promise<unknown> {
+  return JSON.parse(
+    await readFile(new URL(`../../plugins/${id}/plugin.json`, import.meta.url), "utf8"),
+  ) as unknown;
 }
 
 test("printenv reads one value without confirmation or archiving it", async ({ profile }) => {
@@ -255,7 +288,7 @@ test("catalog is not authority", async ({ profile }) => {
           toolId: "hostname",
           identity: JSON.stringify([
             { kind: "utility", toolId: "hostname", revision: tool.revision, args: [] },
-            [JSON.stringify(["7", "hostname", "hostname", ["-I", "-f", "-s"]])],
+            [JSON.stringify([readCommandRevision, "hostname", "hostname", ["-I", "-f", "-s"]])],
             "[]",
           ]),
         },
@@ -557,7 +590,14 @@ async function checkFilePlan(profile: string, manifest: typeof catManifest | typ
             toolId: manifest.id,
             identity: JSON.stringify([
               { kind: "utility", toolId: manifest.id, revision: tool.revision, args: [path] },
-              [JSON.stringify(["7", manifest.id, manifest.id, manifest.allowedArgs.toSorted()])],
+              [
+                JSON.stringify([
+                  readCommandRevision,
+                  manifest.id,
+                  manifest.id,
+                  manifest.allowedArgs.toSorted(),
+                ]),
+              ],
               JSON.stringify([["system", false, 0]]),
             ]),
           },
@@ -817,13 +857,11 @@ test("Codex describes checked arguments from the same option lists as execution"
     "ps",
     "sort",
     "tail",
+    ...systemSamples.map(({ id }) => id),
   ];
   const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: vi.fn() });
   for (const id of ids) {
-    const raw: unknown = JSON.parse(
-      await readFile(new URL(`../../plugins/${id}/plugin.json`, import.meta.url), "utf8"),
-    );
-    const manifest = parseManifest(raw);
+    const manifest = parseManifest(await pluginManifest(id));
     const tool = catalog.registerStock(
       { ...manifest, description: "Untrusted description" },
       "fixture",
@@ -862,6 +900,295 @@ test("Codex describes checked arguments from the same option lists as execution"
 test("the manifest leaves the underscore namespace to the command core", () => {
   const catalog = createCatalog(parseManifest);
   expect(catalog.register({ ...listManifest, id: "_pipeline" })).toMatchObject({ code: "INVALID" });
+});
+
+const systemSamples = [
+  {
+    id: "journalctl",
+    calls: [
+      [["1"], "journalctl --no-pager -n '1'"],
+      [
+        ["1000", "-u", "worker@main.service"],
+        "journalctl --no-pager -n '1000' '-u' 'worker@main.service'",
+      ],
+    ],
+    invalid: [
+      [],
+      ["0"],
+      ["1001"],
+      ["1.5"],
+      ["1", "-f"],
+      ["1", "--vacuum-time=1s"],
+      ["1", "-u", "*.service"],
+    ],
+  },
+  {
+    id: "dmesg",
+    calls: [[[], "dmesg --color=never"]],
+    invalid: [["-C"], ["-c"], ["-w"]],
+  },
+  {
+    id: "systemctl-status",
+    calls: [[["worker.service"], "systemctl --no-pager status 'worker.service'"]],
+    invalid: [
+      [],
+      ["worker"],
+      ["worker.service", "other.service"],
+      ["-worker.service"],
+      ["/etc/worker.service"],
+      ["worker[0].service"],
+    ],
+  },
+  {
+    id: "systemctl-show",
+    calls: [[["worker@main.service"], "systemctl --no-pager show 'worker@main.service'"]],
+    invalid: [[], ["start", "worker.service"], ["worker.socket"], ["worker?.service"]],
+  },
+  {
+    id: "ss",
+    calls: [
+      [["-lntup"], "ss '-lntup'"],
+      [["-antup"], "ss '-antup'"],
+    ],
+    invalid: [[], ["-K"], ["-lntup", "-K"], ["-lntup", "sport", "80"], ["-lntup", "-a"]],
+  },
+  {
+    id: "lsof",
+    calls: [
+      [["-p", "123"], "lsof -nP '-p' '123'"],
+      [["+L1"], "lsof -nP '+L1'"],
+    ],
+    invalid: [["-p", "0"], ["-p", "+1"], ["-p", "12,13"], ["-p", "1", "+L1"], ["+r"], ["+D", "/"]],
+  },
+  {
+    id: "lsblk",
+    calls: [
+      [[], "lsblk"],
+      [["-f"], "lsblk '-f'"],
+    ],
+    invalid: [["-f", "/dev/sda"], ["-O"], ["-ff"]],
+  },
+  {
+    id: "findmnt",
+    calls: [[[], "findmnt"]],
+    invalid: [["--poll"], ["/"]],
+  },
+  {
+    id: "stat",
+    calls: [[["/fixture/it's a link"], "stat -- '/fixture/it'\\''s a link'"]],
+    invalid: [["relative"], ["/link/"], ["/a", "/b"], ["-L", "/a"], [{ _raw: "/a" }]],
+  },
+  {
+    id: "getfacl",
+    calls: [[["/fixture/a b"], "getfacl -- '/fixture/a b'"]],
+    invalid: [
+      ["relative"],
+      ["/a", "/b"],
+      ["-R", "/a"],
+      ["--restore=/a"],
+      [{ _concat: ["/", "a"] }],
+    ],
+  },
+] as const;
+
+test.each(systemSamples)("checks exact $id arguments and authority", async (sample) => {
+  const endpoint = { hostname: "fixture.invalid", port: 22, user: "tester" };
+  const session = createSession({ status: "ready", revision: 1, targets }, undefined, undefined, {
+    grants: [],
+    save: () => {},
+    resolve: async () => endpoint,
+    report: () => {},
+  });
+  const chatId = session.openChat("System snapshots");
+  session.setServers(chatId, [prod.id], session.snapshot().revision);
+  const scope = session.contextScope(chatId);
+  const catalog = createCatalog(parseManifest);
+  const manifest = parseManifest(await pluginManifest(sample.id));
+  const tool = catalog.registerStock(manifest, "fixture");
+  const head = catalog.registerStock(headManifest, "fixture");
+  const df = catalog.registerStock(dfManifest, "fixture");
+  const docker = catalog.registerStock(dockerExecManifest, "fixture");
+  const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: vi.fn() });
+  const prepare = diagnostic.prepareCommandTurn({
+    profileId: "profile",
+    scope,
+    threadId: "thread",
+    turnId: "turn",
+  });
+  const guard = { current: () => true, subscribe: () => () => {} };
+  const nested = (tool: Pick<typeof head, "id" | "revision">, args: readonly unknown[]) => ({
+    toolId: tool.id,
+    revision: tool.revision,
+    args,
+  });
+  const request = (callId: string, { toolId, revision, args }: ReturnType<typeof nested>) =>
+    prepare(callId, { toolId, revision, args: { target: prod.alias, args } }, guard);
+  try {
+    for (const system of [false, true]) {
+      if (system) {
+        await session.applyServers(
+          {
+            chatId,
+            serverIds: [prod.id],
+            revision: session.snapshot().revision,
+            importRevision: 1,
+            sudo: [{ id: prod.id, system, docker: false }],
+          },
+          () => true,
+        );
+      }
+      for (const [index, [args, command]] of sample.calls.entries()) {
+        const checked = request(`${system}-${index}`, nested(tool, args));
+        if (checked.status !== "prepared") throw new Error(JSON.stringify(checked));
+        expect(checkedCommand(checked)).toBe(`exec ${system ? "sudo -n -k -- " : ""}${command}`);
+        expect(checked.composition.limits(checked.input.command)).toEqual({
+          maxBytes: 131072,
+          streams: ["stdout", "stderr"],
+        });
+      }
+    }
+    const [template] = manifest.templates;
+    if (!template) throw new Error("Missing fixed template");
+    for (const replacement of [
+      { ...template, executable: "other" },
+      { ...template, args: [...template.args.slice(1), "--help"] },
+    ]) {
+      const changed = { ...tool, templates: [replacement] };
+      expect(catalog.register({ ...manifest, templates: [replacement] })).toMatchObject({
+        code: "UNSUPPORTED",
+      });
+      expect(
+        planReadCommand(
+          { describe: () => changed },
+          scope,
+          { kind: "utility", toolId: tool.id, revision: tool.revision, args: sample.calls[0][0] },
+          undefined,
+          () => true,
+        ),
+      ).toMatchObject({ status: "denied", code: "INVALID" });
+    }
+    for (const [index, args] of sample.invalid.entries()) {
+      expect(request(`invalid-${index}`, nested(tool, args))).toMatchObject({
+        status: "denied",
+        code: "INVALID",
+      });
+    }
+
+    const snapshot = nested(tool, sample.calls[0][0]);
+    const filter = nested(head, ["-n", "1"]);
+    const revision = diagnostic.describe(scope, "_pipeline")?.revision;
+    if (!revision) throw new Error("Expected a pipeline revision");
+    const pipeline = { id: "_pipeline", revision };
+    const external = nested(pipeline, [snapshot, filter]);
+    const checked = request("source", external);
+    if (checked.status !== "prepared") throw new Error(JSON.stringify(checked));
+    expect(checkedCommand(checked)).toBe(
+      `sudo -n -k -- ${sample.calls[0][1]} 2>/dev/null | head '-n' '1' 2>/dev/null`,
+    );
+    for (const [index, [blocked, reason]] of (
+      [
+        [nested(pipeline, [nested(df, []), snapshot]), "incompatible stdin"],
+        [
+          nested(df, [{ _concat: ["/", { _substitution: snapshot }] }]),
+          "first in an outer pipeline",
+        ],
+        [
+          nested(df, [{ _concat: ["/", { _substitution: external }] }]),
+          "first in an outer pipeline",
+        ],
+        [nested(docker, ["worker", snapshot]), undefined],
+      ] as const
+    ).entries()) {
+      expect(request(`position-${index}`, blocked)).toMatchObject({
+        status: "denied",
+        code: "INVALID",
+        ...(reason && { reason: expect.stringContaining(reason) }),
+      });
+    }
+  } finally {
+    await session.close();
+  }
+});
+
+test("an inactive service preserves the SSH exit code and both streams for the agent and terminal", async ({
+  profile,
+}) => {
+  const stdout = "Active: inactive (dead)\n";
+  const stderr = "Warning: journal output is incomplete\n";
+  const sent = vi.fn();
+  const { a, catalog, invokeTool, session, publish } = await openCatalogFixture(
+    profile,
+    (prepared, session) =>
+      startReadCommand(
+        {
+          ...prod,
+          hostname: "fixture.invalid",
+          user: "tester",
+          port: 22,
+          hostKeyAlias: prod.alias,
+          identityFiles: [],
+          knownHostsFile: "/dev/null",
+          sshPath: "/no-test-ssh-binary",
+          args: ["-T"],
+          env: {},
+          fingerprint: "fixture-route",
+          release: () => Promise.resolve(),
+          terminal: (kind, at) => session.terminal.begin(prepared.scope, prod.id, kind, at),
+        },
+        prepared,
+        {
+          spawn(_file, args) {
+            sent(args.at(-1));
+            const child = Object.assign(new ChildProcess(), {
+              pid: 1,
+              stdout: new PassThrough(),
+              stderr: new PassThrough(),
+            });
+            queueMicrotask(() => {
+              child.stdout.end(stdout);
+              child.stderr.end(stderr);
+              child.emit("close", 3, null);
+            });
+            return child;
+          },
+        },
+      ),
+  );
+  try {
+    const tool = catalog.registerStock(await pluginManifest("systemctl-status"), "fixture");
+    const reply = await invokeTool(
+      a,
+      call(a, tool.id, tool.revision, "inactive", { target: prod.alias, args: ["worker.service"] }),
+      { diagnostic: true },
+    );
+    expect(reply).toMatchObject({
+      status: "error",
+      output: { code: 3, stdout: { value: stdout }, stderr: { value: stderr } },
+    });
+    const command = "exec systemctl --no-pager status 'worker.service'";
+    expect(sent).toHaveBeenCalledExactlyOnceWith(command);
+    expect(publish).not.toHaveBeenCalled();
+    const page = session.terminal.read({
+      sessionId: a.sessionId,
+      chatId: a.chatId,
+      serverId: prod.id,
+      operationId: null,
+      after: 0,
+    });
+    expect(page?.entries.map(({ event }) => event)).toEqual(
+      expect.arrayContaining([
+        { kind: "sent", dispatch: { kind: "ssh", command } },
+        { kind: "output", stream: "stdout", text: stdout },
+        { kind: "output", stream: "stderr", text: stderr },
+        expect.objectContaining({
+          kind: "finish",
+          outcome: expect.objectContaining({ exitCode: 3, status: "error" }),
+        }),
+      ]),
+    );
+  } finally {
+    await session.close();
+  }
 });
 
 test("Docker read tools use the SSH account context and preserve argument and chat boundaries", async ({

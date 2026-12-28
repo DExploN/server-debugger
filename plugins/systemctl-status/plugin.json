@@ -1,0 +1,35 @@
+{
+  "id": "systemctl-status",
+  "name": "Read systemd service status",
+  "description": "Inspect the state and recent messages of one service.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": [],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "systemctl-status",
+      "target": "target",
+      "executable": "systemctl",
+      "args": ["--no-pager", "status"]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

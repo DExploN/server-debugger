@@ -1,0 +1,35 @@
+{
+  "id": "ss",
+  "name": "Read socket status",
+  "description": "Inspect TCP and UDP sockets and associated processes.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": ["-l", "-a", "-n", "-t", "-u", "-p"],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": [
+    "ssh"
+  ],
+  "templates": [
+    {
+      "id": "ss",
+      "target": "target",
+      "executable": "ss",
+      "args": []
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": [
+    "stdout",
+    "stderr"
+  ]
+}

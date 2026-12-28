@@ -1,7 +1,7 @@
 import type { CommandArgument, CommandCall, CommandStage } from "../contracts/command";
 import type { DataClass } from "../domain/disclosure";
 import type { PipelineLimits } from "../domain/pipeline";
-import { readSudoGroup } from "../domain/read-command";
+import { isSystemSnapshotId, readSudoGroup } from "../domain/read-command";
 import type { SudoGroup } from "../contracts/session";
 import { checkReadCommand } from "../domain/policy";
 import { commandCalls, commandParts } from "./command-input";
@@ -63,6 +63,11 @@ export function planReadCommand(
       stdin,
     );
     if (!checked.ok) return invalid(checked.reason);
+    if (
+      isSystemSnapshotId(checked.id) &&
+      (container || (call !== root && (root.kind !== "pipeline" || call !== root.args[0])))
+    )
+      return invalid(`${checked.id}: use alone or first in an outer pipeline`);
     if (composed && checked.id === "printenv")
       return invalid("Environment values are forbidden in composed commands");
     if (
