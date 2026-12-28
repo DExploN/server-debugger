@@ -224,13 +224,6 @@ test("reaps CPU exhaustion before admitting SDK work and preserves another chat"
   ]);
   const limited = invocation();
   const f = await sdkFixture();
-  await expect(runtime.runPlugin(guest, limited, { ...limits, cpuMs: 1 })).resolves.toEqual({
-    ok: false,
-    code: "COMPUTE_LIMIT",
-  });
-  expect(limited.handleSdk).not.toHaveBeenCalled();
-  expect(limited.revoke).toHaveBeenCalledOnce();
-  expect(runtime.liveWorkers).toBe(0);
   const other = f.sdk.begin(
     f.foreign,
     { ...f.key, chatId: f.foreign.chatId, callId: "health" },
@@ -238,11 +231,21 @@ test("reaps CPU exhaustion before admitting SDK work and preserves another chat"
     "v1",
   );
   assert.ok(other);
+  limited.revoke.mockImplementation(() => f.sdk.end(f.root));
+  await expect(runtime.runPlugin(guest, limited, { ...limits, cpuMs: 1 })).resolves.toEqual({
+    ok: false,
+    code: "COMPUTE_LIMIT",
+  });
+  expect(limited.handleSdk).not.toHaveBeenCalled();
+  expect(limited.revoke).toHaveBeenCalledOnce();
+  expect(runtime.liveWorkers).toBe(0);
+  const command = await f.sdk.handleSdk(other, { op: "commandRevision", toolId: hostname.id });
+  assert.ok(command.ok && command.revision);
   expect(
     await f.sdk.handleSdk(other, {
       op: "ssh",
-      toolId: "hostname",
-      revision: "1",
+      toolId: hostname.id,
+      revision: command.revision,
       args: { target: prod.alias, args: [] },
     }),
   ).toMatchObject({ ok: true, stdout: publicRow });

@@ -99,6 +99,7 @@ function fakeRun(root, options = {}) {
     },
     controller: {
       prepare: options.prepare,
+      exec: options.exec,
       endpoint: options.endpoint ?? engine.endpoint,
       async connect(endpoint) {
         calls.connections.push(endpoint);
@@ -245,16 +246,17 @@ await test("fail closed and preserve both failures", { timeout: 5000 }, async (t
     ["", "t15-protected-marker", "exec", "DISCLOSURE"],
   ]) {
     const runtime = createRuntime(root, localEngine, {
-      async docker() {
+      async docker(args) {
+        if (args.at(-1) === "build:plugin-sandbox") return "";
         throw Object.assign(new Error("PRIVATE_DIAGNOSTICS"), { stdout, stderr });
       },
     });
     const failure = await fakeRun(root, {
+      exec: runtime.exec,
       testFailure: (scope) => runtime.runTests(scope, ["paths"]),
     }).run(selection);
     assert.equal(failure.error, code);
-    assert.equal(failure.testFailure.caseId, "paths");
-    assert.equal(failure.testFailure.phase, phase);
+    assert.deepEqual(failure.testFailure, { caseId: "paths", phase });
     assert.ok(!/PRIVATE_DIAGNOSTICS|t15-protected-marker/.test(JSON.stringify(failure)));
   }
 
