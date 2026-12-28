@@ -222,10 +222,6 @@ export function openSsh(
           ? ["-o", `ProxyCommand=2>${proxy.path} && exec ${target.proxyCommand}`]
           : []),
         ...target.args,
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "LogLevel=ERROR",
         "-E",
         diagnostics.path,
         "--",

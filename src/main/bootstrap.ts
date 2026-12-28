@@ -119,7 +119,6 @@ async function startDesktop() {
       createHash("sha256").update(JSON.stringify(manifest)).digest("hex"),
     );
   }
-  const sshPath = "/usr/bin/ssh";
   function facts(scope: Scope) {
     const { targetImport } = session.snapshot();
     return {
@@ -197,7 +196,6 @@ async function startDesktop() {
   const aliases = observeSshAliases(home, session.updateTargets);
   const transport = {
     system: { aliases, verifySudoRoute: session.verifySudoRoute },
-    sshPath,
     session,
   };
   const sshTargets = createSystemTargetResolver(transport);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { test } from "node:test";
 import type { Intent } from "../../src/application/audit-types";
@@ -38,6 +38,8 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   assert.match(marker, /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
   const expectedHostname = process.env.SD_SSH_TRUST_HOSTNAME;
   assert.ok(expectedHostname);
+  const sshPath = process.env.SD_SSH_TRUST_BIN;
+  assert.ok(sshPath);
 
   const hook = registerSourceImports();
   const [
@@ -51,6 +53,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     { openAudit },
     { createSshHostname },
     { observeSshAliases },
+    { createSystemTargetResolver },
   ] = await Promise.all([
     import("../../src/application/execute"),
     import("../../src/application/plugins/invoke"),
@@ -62,6 +65,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/import"),
+    import("../../src/host/ssh/target"),
   ]).finally(() => hook.deregister());
 
   const directory = await mkdtemp(join("/tmp", "ssh-trust-"));
@@ -150,6 +154,20 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
   session.setServers(chat, [target.id], session.snapshot().revision);
   const scope = session.scope(chat);
   try {
+    if (scenario === "trusted") {
+      const missingSsh = createSystemTargetResolver({
+        system: { aliases, env: { PATH: join(directory, "missing") } },
+        session,
+      });
+      await assert.rejects(missingSsh.resolve(scope, target.id), /ssh was not found on PATH/);
+      await symlink(sshPath, join(directory, "ssh"));
+      const untrustedSsh = createSystemTargetResolver({
+        system: { aliases, env: { PATH: directory } },
+        session,
+        readConfig: () => assert.fail("An untrusted PATH entry must be rejected before SSH runs"),
+      });
+      await assert.rejects(untrustedSsh.resolve(scope, target.id), /Untrusted SSH path/);
+    }
     const trustBefore = await readFile(knownHosts);
     const auditOptions = {
       sessionId: scope.sessionId,
@@ -189,19 +207,27 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     const ssh = createSshHostname({
       system: {
         aliases,
-        env: { ...process.env, SSH_AUTH_SOCK: scenario === "agent" ? agentSocket : undefined },
+        env: {
+          ...process.env,
+          PATH: join(dirname(sshPath), "bin"),
+          SSH_AUTH_SOCK: scenario === "agent" ? agentSocket : undefined,
+        },
       },
-      sshPath: "/usr/bin/ssh",
       session,
       catalog,
       facts,
       reportRefusal: (refusal) => refusals.push(refusal),
       spawn(file, args, options) {
-        assert.equal(file, "/usr/bin/ssh");
+        assert.equal(file, sshPath);
         assert.equal(options?.shell, false);
         assert.equal(options?.detached, true);
         assert.equal(options?.env?.SSH_ASKPASS_REQUIRE, "never");
         assert.ok(args.includes("StrictHostKeyChecking=yes"));
+        for (const policy of ["ClearAllForwardings=yes", "LogLevel=ERROR"]) {
+          const index = args.indexOf(policy);
+          assert.equal(args[index - 1], "-o");
+          assert.equal(args.lastIndexOf(policy), index);
+        }
         if (scenario === "trusted" || scenario === "relative-missing") {
           const configIndex = args.indexOf("-F");
           assert.ok(configIndex >= 0);

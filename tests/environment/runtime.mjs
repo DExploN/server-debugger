@@ -23,7 +23,7 @@ import { runSessionCases } from "./session-cases.mjs";
 import { scenarios } from "./scenarios.mjs";
 import { seed } from "./seed.mjs";
 import { prepareSsh, reachable } from "./ssh.mjs";
-import { prepareTrustServer, runTrustCases } from "./trust.mjs";
+import { prepareTrustServer, runTrustCases, trustSshPath } from "./trust.mjs";
 
 export const images = integrationImages();
 const runner = "test-runner";
@@ -497,6 +497,15 @@ export function createRuntime(root, engine, controller, signal) {
       scope.scenario = scenario;
       const { nodes } = scenarios[scenario];
       if (scenario === "ssh-trust") {
+        await privileged(scope, runner, [
+          "install",
+          "-D",
+          "-m",
+          "0755",
+          "/usr/bin/ssh",
+          trustSshPath,
+        ]);
+        await privileged(scope, runner, ["ln", "-sfn", ".", join(dirname(trustSshPath), "bin")]);
         const run = { exec: scope.exec };
         const trust = await prepareTrustServer(run);
         await prepareSsh(

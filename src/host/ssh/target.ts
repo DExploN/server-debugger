@@ -1,15 +1,21 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, type FileHandle } from "node:fs/promises";
+import { access, lstat, open, readlink, stat, type FileHandle } from "node:fs/promises";
 import { isIP } from "node:net";
-import { isAbsolute, join, normalize, relative, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import type { Scope, Session, Target } from "../../application/session";
 import type { BeginTerminal } from "../../application/terminal";
 import { hasSelectedTarget, parseTargets } from "../../application/targets";
 import { closeSshInputs, pinSshInput, sshFdPath } from "./anonymous";
-import { systemTargetResolver, type SystemSsh, type PinnedTarget, type ReadConfig } from "./system";
+import {
+  sshLaunchPolicy,
+  systemTargetResolver,
+  type SystemSsh,
+  type PinnedTarget,
+  type ReadConfig,
+} from "./system";
 
 export type { PinnedTarget } from "./system";
 
@@ -359,19 +365,71 @@ async function checkSshBinary(sshPath: string) {
   }
 }
 
+async function findSshBinary(searchPath: string | undefined): Promise<string> {
+  for (const directory of searchPath?.split(delimiter) ?? []) {
+    const candidate = `${directory || "."}/ssh`;
+    try {
+      if (!(await stat(candidate)).isFile()) continue;
+      await access(candidate, constants.X_OK);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "ELOOP")
+        continue;
+      throw error;
+    }
+    return trustedSshPath(candidate);
+  }
+  throw new Error("OpenSSH executable ssh was not found on PATH");
+}
+
+async function trustedSshPath(candidate: string): Promise<string> {
+  const absolute = isAbsolute(candidate) ? candidate : `${process.cwd()}/${candidate}`;
+  // Check each parent before following a link that could otherwise select another executable.
+  let remaining = absolute.split("/").filter(Boolean);
+  let directory = "/";
+  let links = 0;
+  while (remaining.length) {
+    const part = remaining.shift()!;
+    if (part === ".") continue;
+    if (part === "..") {
+      directory = dirname(directory);
+      continue;
+    }
+    const path = join(directory, part);
+    const entry = await lstat(path);
+    if (entry.uid !== 0) throw new Error("Untrusted SSH path");
+    if (entry.isSymbolicLink()) {
+      if (++links > 40) throw new Error("Too many links in SSH path");
+      const link = await readlink(path);
+      if (isAbsolute(link)) directory = "/";
+      remaining = [...link.split("/").filter(Boolean), ...remaining];
+      continue;
+    }
+    if (!remaining.length) return path;
+    if (!entry.isDirectory() || (entry.mode & 0o022) !== 0) throw new Error("Untrusted SSH path");
+    directory = path;
+  }
+  throw new Error("Untrusted SSH path");
+}
+
 type TargetOptions = {
-  sshPath: string;
   session: Pick<Session, "current" | "snapshot" | "terminal">;
   readConfig?: ReadConfig;
-} & ({ profile: SshProfile; system?: never } | { system: SystemSsh; profile?: never });
+} & (
+  | { profile: SshProfile; system?: never; sshPath: string }
+  | { system: SystemSsh; profile?: never; sshPath?: string }
+);
 
 export function createSystemTargetResolver(options: Extract<TargetOptions, { system: SystemSsh }>) {
   return systemTargetResolver(
     options.system,
     options.session,
-    options.sshPath,
     options.readConfig ?? readWithSsh,
-    () => checkSshBinary(options.sshPath),
+    async (env) => {
+      const sshPath = options.sshPath ?? (await findSshBinary(env.PATH));
+      await checkSshBinary(sshPath);
+      return sshPath;
+    },
   );
 }
 
@@ -430,6 +488,7 @@ function createProfileResolver({
         "-x",
         "-S",
         "none",
+        ...sshLaunchPolicy,
         ...Object.entries(requiredOptions).flatMap(([key, value]) => ["-o", `${key}=${value}`]),
       ]);
       if (!current()) throw new Error("SSH target grant was revoked");

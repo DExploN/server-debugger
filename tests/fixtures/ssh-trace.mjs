@@ -8,12 +8,12 @@ function strings(line) {
   );
 }
 
-export function sshCommands(trace) {
+export function sshCommands(trace, sshPath = "/usr/bin/ssh") {
   return trace.split("\n").flatMap((line) => {
     if (!/\bexecve\(/.test(line)) return [];
     const [file, ...args] = strings(line);
     const separator = args.lastIndexOf("--");
-    return file === "/usr/bin/ssh" && !args.includes("-G") && separator === args.length - 3
+    return file === sshPath && !args.includes("-G") && separator === args.length - 3
       ? [{ alias: args[separator + 1], command: args[separator + 2] }]
       : [];
   });

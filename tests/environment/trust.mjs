@@ -13,6 +13,7 @@ const authorizedKeys = `${serverDir}/authorized_keys`;
 const markerPath = `${serverDir}/trust-marker`;
 const startsDir = "/home/tester/fixtures/.starts";
 const commandPath = `${serverDir}/trust-hostname`;
+export const trustSshPath = "/opt/server-debugger-ssh/ssh";
 
 export async function prepareTrustServer(run) {
   await run.exec(server, ["install", "-d", "-m", "0700", serverDir, startsDir]);
@@ -84,6 +85,7 @@ export async function runTrustCases(run, test) {
       const trace = "/tmp/ssh-trust.trace";
       const before = await Promise.all(services.map((service) => read(service, trace)));
       await test([
+        `SD_SSH_TRUST_BIN=${trustSshPath}`,
         `SD_SSH_TRUST_CASE=${name}`,
         `SD_SSH_TRUST_MARKER=${marker}`,
         `SD_SSH_TRUST_HOSTNAME=${hostname}`,
@@ -92,7 +94,7 @@ export async function runTrustCases(run, test) {
       assert.equal(receipt.marker, marker);
       const clientTrace = await read(runner, "/output/ssh-trust.trace");
       assert.deepEqual(
-        sshCommands(clientTrace),
+        sshCommands(clientTrace, trustSshPath),
         name === "jump-token"
           ? []
           : [
@@ -106,7 +108,13 @@ export async function runTrustCases(run, test) {
         .split(tracedPath("/__ssh_call_begin__"))[1]
         ?.split(tracedPath("/__ssh_call_end__"))[0];
       assert.ok(duringCall, "SSH invocation was traced");
+      assert.ok(!duringCall.includes(tracedPath("/usr/bin/ssh")));
       if (name === "trusted") {
+        const launches = duringCall
+          .split("\n")
+          .filter((line) => line.includes(`execve("${tracedPath(trustSshPath)}"`));
+        assert.ok(launches.some((line) => line.includes(tracedPath("-G"))));
+        assert.ok(launches.some((line) => line.includes(tracedPath("-W"))));
         assert.ok(!duringCall.includes(tracedPath("./id_ed25519-cert.pub")));
         const sshProcesses = new Set();
         const opened = new Set();
@@ -118,8 +126,7 @@ export async function runTrustCases(run, test) {
         ];
         for (const line of duringCall.split("\n")) {
           const [pid] = line.split(/\s+/);
-          if (/\bexecve\(/.test(line) && line.includes(tracedPath("/usr/bin/ssh")))
-            sshProcesses.add(pid);
+          if (line.includes(`execve("${tracedPath(trustSshPath)}"`)) sshProcesses.add(pid);
           if (!/\bopen(?:at2?)?\(/.test(line)) continue;
           for (const path of credentials) {
             const relative = `"${tracedPath(path)}"`;

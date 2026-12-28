@@ -51,6 +51,7 @@ export interface SystemSsh {
 
 const safeHost = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,253}$/;
 const safeUser = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/;
+export const sshLaunchPolicy = ["-o", "ClearAllForwardings=yes", "-o", "LogLevel=ERROR"] as const;
 const fixed = [
   "-T",
   "-a",
@@ -61,8 +62,7 @@ const fixed = [
   "BatchMode=yes",
   "-o",
   "PreferredAuthentications=publickey",
-  "-o",
-  "ClearAllForwardings=yes",
+  ...sshLaunchPolicy,
   "-o",
   "ControlMaster=no",
   "-o",
@@ -81,8 +81,6 @@ const fixed = [
   "VerifyHostKeyDNS=no",
   "-o",
   "LogVerbose=none",
-  "-o",
-  "LogLevel=ERROR",
 ];
 const copiedOptions = new Set(
   `
@@ -190,9 +188,8 @@ function endpoint(alias: string, fields: ReadonlyMap<string, string>): SudoEndpo
 export function systemTargetResolver(
   settings: SystemSsh,
   session: Pick<Session, "current" | "snapshot" | "terminal">,
-  sshPath: string,
   readConfig: ReadConfig,
-  checkBinary: () => Promise<void>,
+  resolveBinary: (env: Readonly<NodeJS.ProcessEnv>) => Promise<string>,
 ) {
   const { aliases } = settings;
   const env: Readonly<NodeJS.ProcessEnv> = Object.freeze({
@@ -202,6 +199,7 @@ export function systemTargetResolver(
   });
 
   async function route(
+    sshPath: string,
     alias: string,
     current: () => boolean,
     chain: readonly string[],
@@ -340,6 +338,7 @@ export function systemTargetResolver(
       if (!jump || (jump[3] && (Number(jump[3]) < 1 || Number(jump[3]) > 65535)))
         throw new Error("Unsupported SSH jump endpoint");
       const upstream = await route(
+        sshPath,
         jump[2]!,
         current,
         [...chain, alias],
@@ -384,7 +383,7 @@ export function systemTargetResolver(
   async function resolveEndpoint(target: Target, snapshot: TargetImport) {
     if (snapshot.status !== "ready" || !snapshot.targets.includes(target))
       throw new Error("SSH target is unavailable");
-    await checkBinary();
+    const sshPath = await resolveBinary(env);
     const handles: number[] = [];
     try {
       const input = await aliases.configuration((bytes) => pinSshInput(bytes, handles), snapshot);
@@ -411,11 +410,12 @@ export function systemTargetResolver(
     const current = () => selected() && aliases.snapshot() === snapshot;
     if (!target || !current()) throw new Error("SSH target is not available");
 
-    await checkBinary();
+    const sshPath = await resolveBinary(env);
     const handles: number[] = [];
     try {
       const input = await aliases.configuration((bytes) => pinSshInput(bytes, handles), snapshot);
       const { args, key, ...resolved } = await route(
+        sshPath,
         target.alias,
         current,
         [],
