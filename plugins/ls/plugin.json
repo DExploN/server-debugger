@@ -14,7 +14,7 @@
     {
       "id": "ls",
       "target": "target",
-      "executable": "/usr/bin/ls",
+      "executable": "ls",
       "args": ["--", { "type": "path", "parameter": "path" }]
     }
   ],

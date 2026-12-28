@@ -18,7 +18,7 @@
     {
       "id": "ps",
       "target": "target",
-      "executable": "/usr/bin/ps",
+      "executable": "ps",
       "args": ["-eo", "pid,ppid,user,stat,rss,comm"]
     }
   ],

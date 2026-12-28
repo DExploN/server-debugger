@@ -477,7 +477,7 @@ const tail = {
     kind: "template",
     template: {
       utilityId: "log-tail",
-      executable: "/usr/bin/tail",
+      executable: "tail",
       description: "Read recent log lines",
       args: [
         "-n",

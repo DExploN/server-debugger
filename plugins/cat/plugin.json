@@ -24,7 +24,7 @@
     {
       "id": "cat",
       "target": "target",
-      "executable": "/usr/bin/cat",
+      "executable": "cat",
       "args": [
         "--",
         {

@@ -602,7 +602,7 @@ test("trusted cat output stays private outside the diagnostic recipient", async 
         parameters: { path },
         template: {
           utilityId: "cat",
-          executable: "/usr/bin/cat",
+          executable: "cat",
           description: "Read fixture file",
           effect: "read",
           args: ["--", { parameter: "path", type: "path" }],

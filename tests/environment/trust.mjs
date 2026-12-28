@@ -22,11 +22,11 @@ export async function prepareTrustServer(run) {
     commandPath,
     `#!/bin/sh
 set -eu
-test "\${SSH_ORIGINAL_COMMAND-}" = "exec /usr/bin/hostname"
+test "\${SSH_ORIGINAL_COMMAND-}" = "exec hostname"
 test -z "\${SSH_TTY-}\${SSH_AUTH_SOCK-}\${DISPLAY-}"
 read -r marker < "${markerPath}"
 printf '%s\\n' "$marker" >> "${startsDir}/$marker"
-exec /usr/bin/hostname
+exec hostname
 `,
   );
   await run.exec(server, ["chmod", "700", commandPath]);
@@ -83,7 +83,7 @@ export async function runTrustCases(run, test) {
           : [
               {
                 alias: name === "unconfirmed" ? "test-stage" : "test-prod",
-                command: "exec /usr/bin/hostname",
+                command: "exec hostname",
               },
             ],
       );

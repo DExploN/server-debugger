@@ -25,7 +25,7 @@ interface CommandOptions {
 }
 
 export function catCommand(path: string): string {
-  return `exec /usr/bin/cat -- ${quoteWord(path)}`;
+  return `exec cat -- ${quoteWord(path)}`;
 }
 
 function commandFailure(
@@ -179,7 +179,7 @@ function remoteCommand(target: PinnedTarget, plan: Plan) {
   const [flag, count, separator, path] = template.args;
   // shortcut: the remaining template is bounded tail, extend alongside policy.
   if (
-    template.executable !== "/usr/bin/tail" ||
+    template.executable !== "tail" ||
     template.args.length !== 4 ||
     flag !== "-n" ||
     typeof count !== "object" ||
@@ -217,7 +217,7 @@ function remoteCommand(target: PinnedTarget, plan: Plan) {
     return undefined;
   }
   const quoted = "'" + file.replaceAll("'", "'\\''") + "'";
-  return { text: `/usr/bin/tail -n ${lines} -- ${quoted}`, hostname: false };
+  return { text: `tail -n ${lines} -- ${quoted}`, hostname: false };
 }
 
 /** Run the final approved plan on a POSIX-shell target. Takes ownership of diagnostics only. */

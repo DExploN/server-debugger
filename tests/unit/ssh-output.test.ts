@@ -76,7 +76,7 @@ function tailPlan(path: string) {
         kind: "template",
         template: {
           utilityId: "tail-log",
-          executable: "/usr/bin/tail",
+          executable: "tail",
           description: "Read the latest log lines",
           args: [
             "-n",
@@ -105,7 +105,7 @@ test.each(["with space.log", "single'quote.log", "-n.log", "log; printf unexpect
         expect(args.at(-2)).toBe(target.alias);
         const command = args.at(-1);
         if (!command) throw new Error("Missing remote command");
-        expect(command).toMatch(/^\/usr\/bin\/tail -n 1 -- /);
+        expect(command).toMatch(/^tail -n 1 -- /);
         return spawn("/bin/sh", ["-c", command], options);
       });
       expect(await startCommand(target, tailPlan(path), { spawn: localShell })).toEqual({
@@ -154,7 +154,7 @@ function commandFixture(manifest: unknown, ...children: unknown[]) {
   );
   const call = (toolId: string, args: readonly unknown[]) => ({
     toolId,
-    revision: toolId === "_pipeline" ? "2" : revisions.get(toolId)!,
+    revision: toolId === "_pipeline" ? "3" : revisions.get(toolId)!,
     args,
   });
   return {
@@ -182,102 +182,102 @@ test.each([
     name: "ls literal",
     manifest: ls,
     args: ["-d", "/fixture dir/[a-c]*.log"],
-    command: "exec /usr/bin/ls '-d' -- '/fixture dir/[a-c]*.log'",
+    command: "exec ls '-d' -- '/fixture dir/[a-c]*.log'",
   },
   {
     name: "ls static raw fragment",
     manifest: ls,
     args: ["-d", { _concat: ["/fixture dir/", { _raw: "app.log" }] }],
-    command: "exec /usr/bin/ls '-d' -- '/fixture dir/app.log'",
+    command: "exec ls '-d' -- '/fixture dir/app.log'",
   },
   {
     name: "cat separate",
     manifest: cat,
     args: ["/fixture/first", "/second"],
-    command: "exec /usr/bin/cat -- '/fixture/first' '/second'",
+    command: "exec cat -- '/fixture/first' '/second'",
   },
   {
     name: "cat concat",
     manifest: cat,
     args: [{ _concat: ["/fixture/first", "/second"] }],
-    command: "exec /usr/bin/cat -- '/fixture/first/second'",
+    command: "exec cat -- '/fixture/first/second'",
   },
   {
     name: "grep",
     manifest: grep,
     args: ["-o", "--", "-' id=[0-9]\\+ ; > *", "/test's file"],
-    command: "exec /usr/bin/grep '-o' -- '-'\\'' id=[0-9]\\+ ; > *' '/test'\\''s file'",
+    command: "exec grep '-o' -- '-'\\'' id=[0-9]\\+ ; > *' '/test'\\''s file'",
     code: 1,
   },
   {
     name: "head",
     manifest: head,
     args: ["-n", "20", "/fixture"],
-    command: "exec /usr/bin/head '-n' '20' -- '/fixture'",
+    command: "exec head '-n' '20' -- '/fixture'",
   },
   {
     name: "tail",
     manifest: tailUtility,
     args: ["-c", "12", "/fixture"],
-    command: "exec /usr/bin/tail '-c' '12' -- '/fixture'",
+    command: "exec tail '-c' '12' -- '/fixture'",
   },
   {
     name: "ps",
     manifest: ps,
     args: ["-p", { _concat: ["12", "3"] }, "-o", "pid,comm"],
-    command: "exec /usr/bin/ps '-p' '123' '-o' 'pid,comm'",
+    command: "exec ps '-p' '123' '-o' 'pid,comm'",
   },
   {
     name: "df",
     manifest: df,
     args: ["--output=source,size", "/fixture"],
-    command: "exec /usr/bin/df '--output=source,size' -- '/fixture'",
+    command: "exec df '--output=source,size' -- '/fixture'",
   },
   {
     name: "du",
     manifest: du,
     args: ["-xs", "/fixture"],
-    command: "exec /usr/bin/du '-xs' -- '/fixture'",
+    command: "exec du '-xs' -- '/fixture'",
   },
   {
     name: "printenv",
     manifest: printenv,
     args: ["LANG"],
-    command: "exec /usr/bin/printenv -- 'LANG'",
+    command: "exec printenv -- 'LANG'",
   },
   {
     name: "hostname default",
     manifest: hostname,
     args: [],
-    command: "exec /usr/bin/hostname",
+    command: "exec hostname",
     stdout: "fixture\n",
   },
   {
     name: "hostname short",
     manifest: hostname,
     args: ["-s"],
-    command: "exec /usr/bin/hostname '-s'",
+    command: "exec hostname '-s'",
     stdout: "fixture\n",
   },
   {
     name: "hostname qualified",
     manifest: hostname,
     args: ["-f"],
-    command: "exec /usr/bin/hostname '-f'",
+    command: "exec hostname '-f'",
     stdout: "fixture.invalid\n",
   },
   {
     name: "hostname addresses",
     manifest: hostname,
     args: ["-II"],
-    command: "exec /usr/bin/hostname '-II'",
+    command: "exec hostname '-II'",
     stdout: "192.0.2.1 2001:db8::1 \n",
   },
   {
     name: "hostname invalid address",
     manifest: hostname,
     args: ["-I"],
-    command: "exec /usr/bin/hostname '-I'",
+    command: "exec hostname '-I'",
     stdout: "192.0.2.1 invalid \n",
     status: "error",
   },
@@ -330,15 +330,14 @@ test("maps checked compositions to exact SSH commands", async () => {
   const host = { _substitution: hostnameCall };
   const stages = [call("cat", ["/var/log/public-pattern"]), call("head", ["-n", "1"])];
   const requests = [
-    { request: hostnameCall, command: "exec /usr/bin/hostname '-s'" },
+    { request: hostnameCall, command: "exec hostname '-s'" },
     {
       request: call("_pipeline", stages),
-      command:
-        "/usr/bin/cat -- '/var/log/public-pattern' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null",
+      command: "cat -- '/var/log/public-pattern' 2>/dev/null | head '-n' '1' 2>/dev/null",
     },
     {
       request: call("grep", ["-F", host, "/var/log/app.log"]),
-      command: `/usr/bin/grep '-F' -- "$(/usr/bin/hostname '-s' 2>/dev/null)" '/var/log/app.log' 2>/dev/null`,
+      command: `grep '-F' -- "$(hostname '-s' 2>/dev/null)" '/var/log/app.log' 2>/dev/null`,
     },
     {
       request: call("grep", [
@@ -346,7 +345,7 @@ test("maps checked compositions to exact SSH commands", async () => {
         "user_id=[0-9]\\+",
         { _concat: ["/var/log/", host, { _raw: "/app.log" }] },
       ]),
-      command: `/usr/bin/grep '-o' -- 'user_id=[0-9]\\+' '/var/log/'"$(/usr/bin/hostname '-s' 2>/dev/null)"'/app.log' 2>/dev/null`,
+      command: `grep '-o' -- 'user_id=[0-9]\\+' '/var/log/'"$(hostname '-s' 2>/dev/null)"'/app.log' 2>/dev/null`,
     },
     {
       request: call("grep", [
@@ -354,7 +353,7 @@ test("maps checked compositions to exact SSH commands", async () => {
         { _substitution: call("_pipeline", stages) },
         "/var/log/app.log",
       ]),
-      command: `/usr/bin/grep '-F' -- "$(/usr/bin/cat -- '/var/log/public-pattern' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null)" '/var/log/app.log' 2>/dev/null`,
+      command: `grep '-F' -- "$(cat -- '/var/log/public-pattern' 2>/dev/null | head '-n' '1' 2>/dev/null)" '/var/log/app.log' 2>/dev/null`,
     },
   ];
   async function executePublic(index: string, request: ReturnType<typeof call>, spawn: SshSpawn) {
@@ -445,8 +444,11 @@ test("rejects unsupported compositions and stale commands before transport", () 
     });
   }
   for (const [index, stale] of [
-    { ...pipeline, revision: "1" },
-    { ...pipeline, args: [{ ...read, revision: "1" }, pipeline.args[1]] },
+    { ...pipeline, revision: "2" },
+    {
+      ...pipeline,
+      args: [{ ...read, revision: read.revision.replace(/^5-/, "4-") }, pipeline.args[1]],
+    },
   ].entries()) {
     expect(prepareCall(stale, `stale-${index}`)).toMatchObject({
       status: "denied",

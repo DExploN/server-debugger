@@ -69,7 +69,7 @@ function commandPrompt(
     proposal?.purpose ??
     (restart
       ? "Проверенная команда перезапустит один указанный экземпляр контейнера и может прервать его работу."
-      : template?.executable === "/usr/bin/hostname"
+      : template?.executable === "hostname"
         ? "Прочитать имя выбранного сервера"
         : (template?.description ?? "Выполнить предложенную SSH-команду"));
   return {

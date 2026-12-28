@@ -79,7 +79,7 @@ test("revokes the whole checked call with its source grant", ({ onTestFinished }
           {
             _substitution: {
               toolId: "_pipeline",
-              revision: "2",
+              revision: "3",
               args: [call(reader, ["/var/log/public-pattern"]), call(filter, ["-n", "1"])],
             },
           },
@@ -102,7 +102,7 @@ test("revokes the whole checked call with its source grant", ({ onTestFinished }
 });
 
 test.each(reads)("checked read policy preserves exact %s arguments", (id, options, args, stdin) => {
-  const executable = `/usr/bin/${id}`;
+  const executable = id;
   const allowedArgs = options.split(" ").filter(Boolean);
   const config = { id, executable, allowedArgs };
   const checked = checkReadCommand(config, args, stdin);
@@ -161,7 +161,7 @@ test("checked read policy rejects unsafe option values, operands and stdin combi
     const flags = reads.find(([utility]) => utility === id)?.[1] ?? "";
     expect(
       checkReadCommand(
-        { id, executable: `/usr/bin/${id}`, allowedArgs: flags.split(" ").filter(Boolean) },
+        { id, executable: id, allowedArgs: flags.split(" ").filter(Boolean) },
         args,
         stdin,
       ),
@@ -185,7 +185,7 @@ test("template approval is independent", async () => {
     const closed = "/closed";
     const template = {
       utilityId: "tail-log",
-      executable: "/usr/bin/tail",
+      executable: "tail",
       description: "Read the latest log lines",
       args: [
         "-n",

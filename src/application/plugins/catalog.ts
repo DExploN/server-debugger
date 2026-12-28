@@ -86,7 +86,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         return { code: "UNSUPPORTED", message: "Unsupported plugin implementation" } as const;
       }
       const publication = String(++generation);
-      const revision = spec.allowedArgs ? `${readCommandRevision}-${publication}` : publication;
+      const revision = template ? `${readCommandRevision}-${publication}` : publication;
       const contents = JSON.stringify([spec, edition, bundle]);
       const tool: PublishedTool = { ...spec, revision, ...(edition && { edition }) };
       return {

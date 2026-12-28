@@ -18,7 +18,7 @@
     {
       "id": "hostname",
       "target": "target",
-      "executable": "/usr/bin/hostname",
+      "executable": "hostname",
       "args": []
     }
   ],

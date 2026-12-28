@@ -47,7 +47,7 @@
     {
       "id": "grep",
       "target": "target",
-      "executable": "/usr/bin/grep",
+      "executable": "grep",
       "args": ["-aF", "--"]
     }
   ],

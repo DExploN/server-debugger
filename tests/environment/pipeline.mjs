@@ -34,7 +34,7 @@ export async function runPipelineCases(run, test) {
         printf "%s\\n" "literal path matched" > "prefix-a b* ' ;-suffix"
         test ! -e absent-input
         set +e
-        /usr/bin/cat -- absent-input 2>/dev/null | /usr/bin/head -n 1
+        cat -- absent-input 2>/dev/null | head -n 1
         printf '%s' "$?"
       `,
         "sh",

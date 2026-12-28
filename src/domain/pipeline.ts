@@ -13,11 +13,11 @@ export interface PipelineLimits {
 }
 
 const templates = {
-  cat: { executable: "/usr/bin/cat", args: ["--", { type: "path", parameter: "path" }] },
-  grep: { executable: "/usr/bin/grep", args: ["-aF", "--"] },
-  head: { executable: "/usr/bin/head", args: ["-n"] },
-  sort: { executable: "/usr/bin/sort", args: [] },
-  tail: { executable: "/usr/bin/tail", args: ["-n"] },
+  cat: { executable: "cat", args: ["--", { type: "path", parameter: "path" }] },
+  grep: { executable: "grep", args: ["-aF", "--"] },
+  head: { executable: "head", args: ["-n"] },
+  sort: { executable: "sort", args: [] },
+  tail: { executable: "tail", args: ["-n"] },
 } as const;
 
 export function pipelineTemplate<Id extends Stage["toolId"]>(id: Id) {

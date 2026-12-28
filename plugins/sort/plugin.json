@@ -11,7 +11,7 @@
     "unique": { "type": "boolean", "required": true }
   },
   "capabilities": ["ssh"],
-  "templates": [{ "id": "sort", "target": "target", "executable": "/usr/bin/sort", "args": [] }],
+  "templates": [{ "id": "sort", "target": "target", "executable": "sort", "args": [] }],
   "result": { "type": "text", "maxBytes": 65536 },
   "streams": ["stdout", "stderr"]
 }

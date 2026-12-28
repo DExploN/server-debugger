@@ -24,7 +24,7 @@
     {
       "id": "du",
       "target": "target",
-      "executable": "/usr/bin/du",
+      "executable": "du",
       "args": [
         "-x",
         "-B1",

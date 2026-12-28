@@ -1,5 +1,5 @@
 import type { createCatalog } from "../../application/plugins/catalog";
-import { ManifestError } from "../../contracts/plugin";
+import { ManifestError, shortExecutableRequired } from "../../contracts/plugin";
 import { buildPlugin, preparePlugin, type RunPlugin } from "./build";
 import { listPluginBundles, readPluginSnapshot } from "./read";
 
@@ -8,8 +8,10 @@ export { pluginLimits } from "./build";
 type Snapshot = Awaited<ReturnType<typeof readPluginSnapshot>>;
 
 function reason(error: unknown) {
-  if (error instanceof ManifestError)
+  if (error instanceof ManifestError) {
+    if (error.message === shortExecutableRequired) return error.message;
     return error.code === "INVALID" ? "INVALID_MANIFEST" : "UNSUPPORTED_SDK";
+  }
   if (error instanceof SyntaxError) return "INVALID_JSON";
   if (
     error instanceof Error &&

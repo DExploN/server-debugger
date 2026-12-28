@@ -209,7 +209,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       ({ event }) =>
         event.kind === "sent" &&
         event.dispatch.kind === "ssh" &&
-        event.dispatch.command === "exec /usr/bin/ls '-l' -- '/home/tester/work/listing'",
+        event.dispatch.command === "exec ls '-l' -- '/home/tester/work/listing'",
     );
     assert.ok(sent, "terminal must show the actual native ls command for this chat and server");
     assert.ok(

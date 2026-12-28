@@ -268,9 +268,24 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       const commands = terminal.locator(".terminal-dispatch");
       await expect(tab("test-prod")).toHaveAttribute("aria-pressed", "true");
       await expect(blocks).toHaveCount(2);
-      await expect(commands.nth(0)).toContainText("exec /usr/bin/ls");
+      await expect(commands.nth(0)).toHaveText(`exec ls '-1A' -- '${dirname(envPath)}'`);
       await expect(blocks.nth(0).getByLabel("Стандартный вывод")).toContainText(".env");
       await expect(blocks.nth(1).getByLabel("Стандартный вывод")).toContainText(readMarker);
+      script.turn(
+        "Проверь отсутствующую команду",
+        "head",
+        { target: "test-prod", args: ["-n", "1", envPath] },
+        (result) => {
+          assert.equal(result.status, "error");
+          return "Команда head отсутствует";
+        },
+      );
+      await send("Проверь отсутствующую команду");
+      await answer("Команда head отсутствует");
+      await expect(blocks).toHaveCount(3);
+      await expect(commands.nth(2)).toHaveText(`exec head '-n' '1' -- '${envPath}'`);
+      await expect(blocks.nth(2).getByLabel("Поток ошибок")).toContainText("head: not found");
+      await expect(blocks.nth(2).locator('[role="tooltip"]')).toContainText("Код завершения 127");
 
       await select("test-stage", true);
       expect((await snapshot()).chats.map(({ id, serverIds }) => ({ id, serverIds }))).toEqual([
@@ -398,8 +413,9 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await answer("Решение Отклоняем повтор");
       await read("Проверь эффект", "cat", "test-stage", effectPath, effects.allow);
       await expect(tab("test-prod")).toHaveAttribute("aria-pressed", "true");
-      await expect(blocks).toHaveCount(2);
+      await expect(blocks).toHaveCount(3);
       await expect(terminal).not.toContainText(effects.allow);
+      const prodCommands = await commands.allTextContents();
       await tab("test-stage").click();
       await expect(blocks).toHaveCount(2);
       expect(await commands.first().textContent()).toBe(approved);
@@ -410,9 +426,9 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         { alias: "test-stage", command: approved },
         { alias: "test-stage", command: await commands.nth(1).textContent() },
       ]);
-      expect(
-        launched.filter(({ alias }) => alias === "test-prod").map(({ command }) => command),
-      ).toHaveLength(2);
+      expect(launched.filter(({ alias }) => alias === "test-prod")).toEqual(
+        prodCommands.map((command) => ({ alias: "test-prod", command })),
+      );
       await commands.first().evaluate((node) => {
         const selection = window.getSelection()!;
         const range = document.createRange();

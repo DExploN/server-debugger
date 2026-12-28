@@ -125,7 +125,7 @@ test("command input parses the same utility inside substitutions and pipelines",
   const hostname = { toolId: "hostname", revision: "8", args: [] };
   const cat = { toolId: "cat", revision: "9", args: ["/var/run/app.pid"] };
   const head = { toolId: "head", revision: "4", args: ["-n", "1"] };
-  const pipeline = { toolId: "_pipeline", revision: "2", args: [cat, head] };
+  const pipeline = { toolId: "_pipeline", revision: "3", args: [cat, head] };
   const grep = {
     toolId: "grep",
     revision: "3",
@@ -187,7 +187,7 @@ test("command input rejects invalid nesting and bounded input before catalog loo
   ]) {
     expect(parseCommandInput({ ...leaf, args: { target: "production", args } })).toBeUndefined();
   }
-  const pipeline = { toolId: "_pipeline", revision: "2", args: [leaf, leaf] };
+  const pipeline = { toolId: "_pipeline", revision: "3", args: [leaf, leaf] };
   expect(
     parseCommandInput({ ...pipeline, args: { target: "production", args: [pipeline, leaf] } }),
   ).toBeUndefined();

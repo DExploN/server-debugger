@@ -62,7 +62,7 @@ test("legacy hostname alias editions require a fresh approval through the window
       expect(await run(b, "hostname-granted-b", "prod")).toBe("ok");
       await expect(prompt).toHaveCount(0);
       expect((await desktop.evaluate(() => desktopTest.approval().report())).executedTexts).toEqual(
-        Array<string>(3).fill("/usr/bin/hostname"),
+        Array<string>(3).fill("hostname"),
       );
     } finally {
       await desktop.close();

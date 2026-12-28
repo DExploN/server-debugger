@@ -185,7 +185,7 @@ test("cat keeps successful output private without an output classifier", async (
     expect(reply.status).toBe("ok");
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn.mock.lastCall?.[1].at(-1)).toBe(
-      "exec /usr/bin/cat -- '/outside/it'\\''s ; $(literal) | >'",
+      "exec cat -- '/outside/it'\\''s ; $(literal) | >'",
     );
     const journal = await readAudit();
     expect(JSON.stringify(reply)).not.toContain(marker);

@@ -552,9 +552,22 @@ export function createRuntime(root, engine, controller, signal) {
         };
         if (!scope.sshFixture) {
           const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
-          const { aliases, configPath } = await prepareSsh(run, nodes, () =>
-            scenario === "ssh-window" ? ["-E", windowFixture.sshLog, "-o", "LogLevel=VERBOSE"] : [],
-          );
+          const window = scenario === "ssh-window";
+          const { utilityPath, sshLog } = windowFixture;
+          if (window) {
+            await run.exec("server-1", ["install", "-d", utilityPath]);
+            await run.exec("server-1", ["install", "/usr/bin/ls", "/usr/bin/cat", utilityPath]);
+          }
+          const { aliases, configPath } = await prepareSsh(run, nodes, (service) => {
+            if (!window) return [];
+            return [
+              "-E",
+              sshLog,
+              "-o",
+              "LogLevel=VERBOSE",
+              ...(service === "server-1" ? ["-o", `SetEnv=PATH=${utilityPath}`] : []),
+            ];
+          });
           const config = await run.exec(runner, ["cat", configPath]);
           const configuredAliases = [
             ...new Set(
@@ -590,7 +603,8 @@ export function createRuntime(root, engine, controller, signal) {
             { timeout, signal, code: "READY" },
           );
           for (const alias of aliases) {
-            await run.exec(runner, [
+            const checkPath = window && alias === "test-prod";
+            const output = await run.exec(runner, [
               "/usr/bin/ssh",
               "-F",
               configPath,
@@ -599,8 +613,9 @@ export function createRuntime(root, engine, controller, signal) {
               "none",
               "--",
               alias,
-              "true",
+              checkPath ? "command -v ls && ! command -v head" : "true",
             ]);
+            if (checkPath) expect(output.trim() === `${utilityPath}/ls`, "READY");
           }
           const listeners = new Map(
             await Promise.all(
@@ -741,8 +756,9 @@ export function createRuntime(root, engine, controller, signal) {
         );
         for (const server of ["server-1", "server-2"]) {
           const log = await scope.exec(server, ["cat", sshLog]);
-          // Each target has one readiness command and two calls from the application.
-          expect((log.match(/^Starting session: command /gm) ?? []).length === 3, "ASSERT");
+          // Each target has one readiness command and the application's checked and approved calls.
+          const expected = server === "server-1" ? 4 : 3;
+          expect((log.match(/^Starting session: command /gm) ?? []).length === expected, "ASSERT");
         }
         const receipt = JSON.parse(
           await scope.exec(runner, ["cat", "/output/window-package.json"]),

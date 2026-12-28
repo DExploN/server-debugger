@@ -196,7 +196,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     session.setServers(other, [target.id], session.snapshot().revision);
     const call = (toolId: string, args: readonly unknown[]) => ({
       toolId,
-      revision: toolId === "_pipeline" ? "2" : revisions.get(toolId)!,
+      revision: toolId === "_pipeline" ? "3" : revisions.get(toolId)!,
       args,
     });
     const input = ({ toolId, revision, args }: ReturnType<typeof call>) => ({
@@ -212,14 +212,14 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       {
         name: "large",
         request: call("_pipeline", [call("cat", [`${fixtures}/input ' ;.env`]), head("10")]),
-        command: `/usr/bin/cat -- '${fixtures}/input '\\'' ;.env' 2>/dev/null | /usr/bin/head '-n' '10' 2>/dev/null`,
+        command: `cat -- '${fixtures}/input '\\'' ;.env' 2>/dev/null | head '-n' '10' 2>/dev/null`,
         stdout: "match | > first\nmiss\nmatch | > third\n" + "match | > outside\n".repeat(7),
         code: 0,
       },
       {
         name: "missing-stage",
         request: call("_pipeline", [read("absent-input"), head("1")]),
-        command: `/usr/bin/cat -- '${fixtures}/absent-input' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null`,
+        command: `cat -- '${fixtures}/absent-input' 2>/dev/null | head '-n' '1' 2>/dev/null`,
         stdout: "",
         code: 0,
       },
@@ -234,21 +234,21 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
             ],
           },
         ]),
-        command: `/usr/bin/cat -- '${fixtures}/prefix-'"$(/usr/bin/cat -- '${fixtures}/literal-directory' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null)"'-suffix' 2>/dev/null`,
+        command: `cat -- '${fixtures}/prefix-'"$(cat -- '${fixtures}/literal-directory' 2>/dev/null | head '-n' '1' 2>/dev/null)"'-suffix' 2>/dev/null`,
         stdout: "literal path matched\n",
         code: 0,
       },
       {
         name: "missing-source",
         request: call("grep", ["-F", source("absent-input"), `${fixtures}/literal-directory`]),
-        command: `/usr/bin/grep '-F' -- "$(/usr/bin/cat -- '${fixtures}/absent-input' 2>/dev/null)" '${fixtures}/literal-directory' 2>/dev/null`,
+        command: `grep '-F' -- "$(cat -- '${fixtures}/absent-input' 2>/dev/null)" '${fixtures}/literal-directory' 2>/dev/null`,
         stdout: "a b* ' ;\n",
         code: 0,
       },
       {
         name: "no-match",
         request: call("grep", ["-F", "missing marker", `${fixtures}/literal-directory`]),
-        command: `exec /usr/bin/grep '-F' -- 'missing marker' '${fixtures}/literal-directory'`,
+        command: `exec grep '-F' -- 'missing marker' '${fixtures}/literal-directory'`,
         stdout: "",
         code: 1,
       },
@@ -368,7 +368,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     : {
         key,
         toolId: "_pipeline",
-        revision: "2",
+        revision: "3",
         args: {
           target: target.alias,
           args: stages,

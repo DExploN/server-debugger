@@ -68,12 +68,8 @@ test("three different decisions", () => {
       id: "read",
       templateId: "template-read",
       effect: "read",
-      text: "/usr/bin/tail -n 5 -- /fixture",
-      arguments: [
-        "Исполняемый файл /usr/bin/tail",
-        "Постоянный аргумент -n",
-        "count = 5 (от 1 до 10)",
-      ],
+      text: "tail -n 5 -- /fixture",
+      arguments: ["Исполняемый файл tail", "Постоянный аргумент -n", "count = 5 (от 1 до 10)"],
     };
     render(template);
     expect(mount.textContent).toContain("count = 5 (от 1 до 10)");

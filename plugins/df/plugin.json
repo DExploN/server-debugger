@@ -24,7 +24,7 @@
     {
       "id": "df",
       "target": "target",
-      "executable": "/usr/bin/df",
+      "executable": "df",
       "args": [
         "-B1",
         "--output=source,size,used,avail,pcent,itotal,iused,iavail,ipcent,target",

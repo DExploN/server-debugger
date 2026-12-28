@@ -8,7 +8,7 @@ import { openTemplateGrants } from "../../src/host/storage/template-grants";
 
 const template = {
   utilityId: "read-log",
-  executable: "/usr/bin/tail",
+  executable: "tail",
   description: "Read recent log lines",
   args: ["-n", "10", "--", { parameter: "path", type: "path" }],
   effect: "read",
@@ -29,6 +29,9 @@ test("a private registry restores only the approved template", async () => {
   const file = join(root, "template-grants.json");
   const registry = await openTemplateGrants(file);
   expect(registry).not.toHaveProperty("allowTemplate");
+  const previous = { ...template, executable: "/usr/bin/tail" };
+  const previousReview = registry.review(previous);
+  previousReview.allowTemplate(previousReview.key);
   const review = registry.review(template);
   expect(review.key).toBe(savedKey);
   expect(registry.has(savedKey)).toBe(false);

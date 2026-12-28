@@ -68,7 +68,7 @@ export function matchesReadUtility(id: string, template: Pick<Template, "executa
   const spec = readUtilitySpec(id);
   if (
     !spec ||
-    template.executable !== `/usr/bin/${id}` ||
+    template.executable !== spec.id ||
     template.args.length !== spec.flags.length + Number(Boolean(spec.operand)) ||
     !spec.flags.every((flag, index) => template.args[index] === flag)
   )

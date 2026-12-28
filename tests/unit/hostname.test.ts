@@ -100,7 +100,7 @@ test("a legacy hostname alias keeps its reviewed template grant after a descript
       throw new Error("Expected a consent prompt for the hostname template");
     }
     const { template } = shown.action.command;
-    expect(template).toMatchObject({ executable: "/usr/bin/hostname", args: [], effect: "read" });
+    expect(template).toMatchObject({ executable: "hostname", args: [], effect: "read" });
     const review = grants.review(template);
     expect(grants.has(review.key)).toBe(false);
     expect(executor.starts).toHaveLength(0);

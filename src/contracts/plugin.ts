@@ -90,6 +90,8 @@ export class ManifestError extends Error {
   }
 }
 
+export const shortExecutableRequired = "Use a short utility name in templates.executable";
+
 const sdkVersion = "1.0.0";
 const manifestFields = [
   "id",
@@ -203,16 +205,15 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
   if (!pluginId(id) || !pluginId(target) || !Object.hasOwn(input, target)) invalid("templates");
   const field = input[target];
   if (field?.type !== "string" || !field.required) invalid("templates.target");
+  if (typeof executable === "string" && executable.startsWith("/"))
+    throw new ManifestError("INVALID", shortExecutableRequired);
   if (
     typeof executable !== "string" ||
     executable.length > 1024 ||
-    !/^(?:\/[a-zA-Z0-9_.-]+)+$/.test(executable) ||
-    executable.split("/").some((part) => part === "." || part === "..")
-  ) {
+    !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?![\s\S])/.test(executable)
+  )
     invalid("templates.executable");
-  }
-  const pathTool =
-    ["cat", "ls", "df", "du"].includes(toolId) && executable === `/usr/bin/${toolId}`;
+  const pathTool = ["cat", "ls", "df", "du"].includes(toolId) && executable === toolId;
   const args = list<SshTemplate["args"][number]>(raw.args, 64, "templates.args", (arg) => {
     if (
       pathTool &&
@@ -224,7 +225,7 @@ function parseTemplate(raw: unknown, input: ToolSpec["input"], toolId: string): 
     }
     if (
       toolId === "printenv" &&
-      executable === "/usr/bin/printenv" &&
+      executable === "printenv" &&
       hasFields(arg, "type", "parameter") &&
       arg.type === "variable" &&
       arg.parameter === "name"

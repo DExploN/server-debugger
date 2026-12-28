@@ -143,7 +143,9 @@ function assessSsh(
 
   if (command.kind !== "template") return "deny";
   const { template, parameters } = command;
-  if (!absolutePath(template.executable)) return "deny";
+  const hostname = isHostnameTemplate(template);
+  if (!hostname && template.executable !== "tail" && !absolutePath(template.executable))
+    return "deny";
 
   if (template.utilityId === "nginx-logs" || template.utilityId === "nginx-compare") return "deny";
   if (template.utilityId === containerRestartId) {
@@ -205,7 +207,7 @@ function assessSsh(
   );
   if (effect === "write" && !hasWrite) return stricter(verdict, "clarify");
   if (
-    isHostnameTemplate(template) &&
+    hostname &&
     action.targetIds.length === 1 &&
     action.containerId === undefined &&
     redirect === undefined &&
@@ -218,7 +220,7 @@ function assessSsh(
   // shortcut: file templates are checked by shape, add a verifier for each supported command.
   const [flag, count, separator, path] = template.args;
   if (
-    template.executable !== "/usr/bin/tail" ||
+    template.executable !== "tail" ||
     template.args.length !== 4 ||
     flag !== "-n" ||
     typeof count !== "object" ||

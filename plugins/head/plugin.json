@@ -24,7 +24,7 @@
     {
       "id": "head",
       "target": "target",
-      "executable": "/usr/bin/head",
+      "executable": "head",
       "args": ["-n"]
     }
   ],

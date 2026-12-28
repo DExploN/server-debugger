@@ -24,7 +24,7 @@
     {
       "id": "printenv",
       "target": "target",
-      "executable": "/usr/bin/printenv",
+      "executable": "printenv",
       "args": [
         "--",
         {

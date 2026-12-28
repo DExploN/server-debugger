@@ -152,7 +152,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
         assert.equal(file, "/usr/bin/ssh");
         assert.equal(options?.shell, false);
         assert.ok(args.includes("StrictHostKeyChecking=yes"));
-        assert.deepEqual(args.slice(-2), [target.alias, "exec /usr/bin/hostname"]);
+        assert.deepEqual(args.slice(-2), [target.alias, "exec hostname"]);
         const child = spawn(file, [...args], options);
         attempts++;
         return child;

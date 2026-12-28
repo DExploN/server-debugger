@@ -76,6 +76,15 @@ test("reload requires a fresh edition grant and discards unanswered decisions on
   }
   try {
     await watch.ready;
+    expect(current()?.templates).toEqual([
+      { id: "hostname", target: "target", executable: "hostname", args: [] },
+    ]);
+    const obsolete = call("old-revision");
+    expect(obsolete.revision).toMatch(/^5-/);
+    await expect(
+      invoke(f.scope, { ...obsolete, revision: obsolete.revision.slice(2) }),
+    ).resolves.toMatchObject({ status: "denied", code: "STALE" });
+    expect(start).not.toHaveBeenCalled();
     const pending = invoke(f.scope, call("old"));
     const old = await shown.promise;
     const initial = await prepare(f.scope, {
@@ -148,6 +157,16 @@ test("reload requires a fresh edition grant and discards unanswered decisions on
     await watch.scan();
     expect(current()).toMatchObject({ description: widened.description });
     expect(current()!.revision).not.toBe(beforeRemoval);
+    await files.write(
+      "plugin.json",
+      JSON.stringify({
+        ...widened,
+        templates: [{ ...widened.templates[0], executable: "/usr/bin/hostname" }],
+      }),
+    );
+    await watch.scan();
+    expect(report).toHaveBeenCalledWith(id, "Use a short utility name in templates.executable");
+    expect(current()).toBeUndefined();
     await files.write("plugin.json", "{");
     await watch.scan();
     expect(report).toHaveBeenCalledWith(id, "INVALID_JSON");

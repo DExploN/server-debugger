@@ -30,6 +30,7 @@
 | --- | --- |
 | Локальная ошибка контроллера | `pnpm verify local contracts tests/contracts/control.test.mjs --case "fail closed and preserve both failures"` |
 | Общая политика команд и её потребители | `pnpm verify submit unit tests/unit/policy.test.ts tests/unit/approval.test.ts tests/unit/pipeline.test.ts`; для результата на реальном транспорте — `pnpm verify integration ssh-exec` |
+| Локальный декларативный `hostname` и диагностика прежнего манифеста | `pnpm verify local unit tests/contracts/plugin-files.test.ts` |
 | Сквозная проверка собранного окна и журнала двух SSH-целей | `pnpm verify integration ssh-window` |
 | Готовность SSH на обоих вариантах топологии | `pnpm verify integration ready-one ready-two` |
 | Отзыв доступа в окне | `pnpm verify submit desktop tests/e2e/window.spec.ts --case "preserves access requests in one document and revokes them on reload"` |

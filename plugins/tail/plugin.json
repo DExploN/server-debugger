@@ -24,7 +24,7 @@
     {
       "id": "tail",
       "target": "target",
-      "executable": "/usr/bin/tail",
+      "executable": "tail",
       "args": ["-n"]
     }
   ],
