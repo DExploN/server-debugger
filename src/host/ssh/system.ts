@@ -98,14 +98,7 @@ const copiedOptions = new Set(
     .trim()
     .split(/\s+/),
 );
-const agentOption = "identityagent";
-const inputOptions = [
-  "identityfile",
-  "certificatefile",
-  "userknownhostsfile",
-  "globalknownhostsfile",
-  "revokedhostkeys",
-];
+const authenticationOptions = ["identityfile", "certificatefile", "identityagent"];
 const routeOptions = new Set([
   "host",
   "hostname",
@@ -114,13 +107,15 @@ const routeOptions = new Set([
   "hostkeyalias",
   "proxyjump",
   "proxycommand",
-  agentOption,
-  ...inputOptions,
+  "userknownhostsfile",
+  "globalknownhostsfile",
+  "revokedhostkeys",
+  ...authenticationOptions,
 ]);
 
 function effective(output: string) {
   const fields = new Map<string, string[]>();
-  for (const line of output.trimEnd().split("\n")) {
+  for (const line of output.replace(/\n$/, "").split("\n")) {
     const item = /^([a-z][a-z0-9]*) ([^\r\n]+)$/i.exec(line);
     if (!item) throw new Error("Invalid effective SSH configuration");
     const key = item[1]!.toLowerCase();
@@ -138,7 +133,7 @@ function optionPath(value: string): string {
   return path;
 }
 
-async function readInput(path: string, privateKey: boolean): Promise<Buffer | undefined> {
+async function readTrustFile(path: string): Promise<Buffer | undefined> {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
@@ -159,23 +154,22 @@ async function readInput(path: string, privateKey: boolean): Promise<Buffer | un
       before.mtimeNs !== after.mtimeNs
     )
       throw new Error("SSH input changed during preparation");
-    const bytes = buffer.subarray(0, bytesRead);
-    if (
-      privateKey &&
-      before.uid === BigInt(process.getuid!()) &&
-      (before.mode & 0o077n) !== 0n &&
-      !/^(?:ssh|sk|ecdsa)-[a-z0-9@._-]+ [a-z0-9+/]+=*(?: [^\r\n]*)?\r?\n?$/i.test(
-        bytes.toString("utf8"),
-      )
-    )
-      throw new Error("Unsafe SSH identity file permissions");
-    return bytes;
+    return buffer.subarray(0, bytesRead);
   } finally {
     await file.close();
   }
 }
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''").replaceAll("%", "%%") + "'";
+
+function authenticationValue(value: string) {
+  for (const character of value) {
+    if (character < " " && character !== "\t")
+      throw new Error("Unsupported SSH authentication value");
+  }
+  // These arguments are parsed by ssh_config, with path expansion performed later by OpenSSH.
+  return '"' + value.replace(/[\\'"]/g, "\\$&") + '"';
+}
 
 function endpoint(alias: string, fields: ReadonlyMap<string, string>): SudoEndpoint {
   const hostname = fields.get("hostname") ?? "";
@@ -289,47 +283,27 @@ export function systemTargetResolver(
     }
 
     const resources = createHash("sha256");
-    async function snapshot(value: string, privateKey = false) {
+    for (const key of authenticationOptions) {
+      for (const value of values.get(key) ?? []) {
+        // ProxyCommand changes the context of these tokens on OpenSSH versions with %j.
+        if (jumps.length && value.match(/%%|%[Cj]/g)?.some((token) => token !== "%%"))
+          throw new Error("SSH authentication path depends on ProxyJump");
+        configuration.push(`${key} ${authenticationValue(value)}`);
+      }
+    }
+
+    async function snapshot(value: string) {
       if (value === "none" || value === "/dev/null") return undefined;
       const path = optionPath(value);
-      const id = JSON.stringify([path, privateKey]);
-      if (!snapshots.has(id)) {
+      if (!snapshots.has(path)) {
         if (snapshots.size === 64) throw new Error("Too many SSH inputs");
-        const bytes = await readInput(path, privateKey);
-        snapshots.set(id, bytes && { bytes, path: pinSshInput(bytes, handles) });
+        const bytes = await readTrustFile(path);
+        snapshots.set(path, bytes && { bytes, path: pinSshInput(bytes, handles) });
       }
-      const pinned = snapshots.get(id);
-      resources.update(JSON.stringify([id, pinned?.bytes.length])).update(pinned?.bytes ?? "");
+      const pinned = snapshots.get(path);
+      resources.update(JSON.stringify([path, pinned?.bytes.length])).update(pinned?.bytes ?? "");
       return pinned?.path;
     }
-    const explicitCertificates = values.get("certificatefile");
-    const certificates: string[] = [];
-    let identityCount = 0;
-    for (const value of values.get("identityfile") ?? []) {
-      const path = await snapshot(value, true);
-      if (path) {
-        configuration.push(`IdentityFile ${path}`);
-        identityCount++;
-      }
-      if (value !== "none" && value !== "/dev/null") {
-        const publicKey = await snapshot(`${value}.pub`, true);
-        if (!path && publicKey) {
-          configuration.push(`IdentityFile ${publicKey}`);
-          identityCount++;
-        }
-        if (!explicitCertificates) {
-          const certificate = await snapshot(`${value}-cert.pub`);
-          if (certificate) certificates.push(certificate);
-        }
-      }
-    }
-    if (!identityCount) configuration.push("IdentityFile none");
-    for (const value of explicitCertificates ?? []) {
-      const certificate = await snapshot(value);
-      if (certificate) certificates.push(certificate);
-    }
-    if (explicitCertificates && !certificates.length) certificates.push("none");
-    for (const certificate of certificates) configuration.push(`CertificateFile ${certificate}`);
     let knownHostsFile = "none";
     for (const key of ["userknownhostsfile", "globalknownhostsfile"]) {
       const paths: string[] = [];
@@ -346,11 +320,6 @@ export function systemTargetResolver(
       if (!path) throw new Error("SSH revoked host keys are unavailable");
       configuration.push(`RevokedHostKeys ${path}`);
     }
-    const agent = fields.get(agentOption);
-    if (agent !== undefined && agent !== "none" && (agent !== "SSH_AUTH_SOCK" || env.SSH_AUTH_SOCK))
-      throw new Error("Cannot pin the SSH agent endpoint");
-    configuration.push("IdentityAgent none");
-
     const config = pinSshInput(Buffer.from(configuration.join("\n") + "\n"), handles);
     const pinned = [
       "-F",

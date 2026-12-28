@@ -43,10 +43,23 @@ export async function runTrustCases(run, test) {
   const enrolledClient = await read(server, authorizedKeys);
   const enrolledJump = await read(jump, authorizedKeys);
   const otherKey = await generateKey(run, runner, `${clientDir}/unrelated_ed25519`);
+  const ca = `${clientDir}/client_ca`;
+  const caKey = await generateKey(run, runner, ca);
+  await run.exec(runner, [
+    "ssh-keygen",
+    "-q",
+    "-s",
+    ca,
+    "-I",
+    "ssh-trust",
+    "-n",
+    "tester",
+    `${clientDir}/id_ed25519.pub`,
+  ]);
   const hostname = (await run.exec(server, ["/usr/bin/hostname"])).trimEnd();
 
   for (const [name, host, client, starts] of [
-    ["trusted", enrolledHost, enrolledClient, 1],
+    ["trusted", enrolledHost, `cert-authority ${caKey}\n`, 1],
     [
       "replaced",
       enrolledHost.replace(new RegExp(`^${server} .*$`, "m"), `${server} ${otherKey}`),
@@ -55,7 +68,9 @@ export async function runTrustCases(run, test) {
     ],
     ["auth", enrolledHost, otherKey + "\n", 0],
     ["jump-auth", enrolledHost, enrolledClient, 0],
-    ["agent-refused", enrolledHost, enrolledClient, 0],
+    ["agent", enrolledHost, enrolledClient, 1],
+    ["relative-missing", enrolledHost, enrolledClient, 0],
+    ["jump-token", enrolledHost, enrolledClient, 0],
     ["unconfirmed", enrolledHost, enrolledClient, 0],
   ]) {
     const marker = randomUUID();
@@ -78,7 +93,7 @@ export async function runTrustCases(run, test) {
       const clientTrace = await read(runner, "/output/ssh-trust.trace");
       assert.deepEqual(
         sshCommands(clientTrace),
-        name === "agent-refused"
+        name === "jump-token"
           ? []
           : [
               {
@@ -91,8 +106,33 @@ export async function runTrustCases(run, test) {
         .split(tracedPath("/__ssh_call_begin__"))[1]
         ?.split(tracedPath("/__ssh_call_end__"))[0];
       assert.ok(duringCall, "SSH invocation was traced");
-      if (name === "trusted")
-        assert.ok(!duringCall.includes(tracedPath(`${clientDir}/id_ed25519-cert.pub`)));
+      if (name === "trusted") {
+        assert.ok(!duringCall.includes(tracedPath("./id_ed25519-cert.pub")));
+        const sshProcesses = new Set();
+        const opened = new Set();
+        const credentials = [
+          "./id_ed25519",
+          "./id_ed25519.pub",
+          "./user's #certificate.pub",
+          './jump "public".pub',
+        ];
+        for (const line of duringCall.split("\n")) {
+          const [pid] = line.split(/\s+/);
+          if (/\bexecve\(/.test(line) && line.includes(tracedPath("/usr/bin/ssh")))
+            sshProcesses.add(pid);
+          if (!/\bopen(?:at2?)?\(/.test(line)) continue;
+          for (const path of credentials) {
+            const relative = `"${tracedPath(path)}"`;
+            const absolute = `"${tracedPath(`${clientDir}/${path.slice(2)}`)}"`;
+            if (line.includes(relative) || line.includes(absolute)) {
+              assert.ok(sshProcesses.has(pid), "Only OpenSSH opens client credentials");
+              opened.add(path);
+            }
+          }
+        }
+        for (const path of credentials.filter((path) => path !== "./id_ed25519.pub"))
+          assert.ok(opened.has(path), `OpenSSH opened ${path}`);
+      }
       const audit = new Set(["logs", receipt.sessionId, receipt.chat, `${receipt.alias}.jsonl`]);
       noTemporarySshFiles(duringCall, (path) => {
         const match = /^\/proc\/self\/fd\/\d+\/([^/]+)$/.exec(path);
@@ -101,7 +141,7 @@ export async function runTrustCases(run, test) {
       for (const [index, service] of services.entries()) {
         const after = await read(service, trace);
         const recipient = name === "unconfirmed" || name === "jump-auth" ? jump : server;
-        if (name !== "agent-refused" && service === recipient)
+        if (name !== "jump-token" && service === recipient)
           assert.ok(after.length > before[index].length, "Expected live SSH server trace");
         noTemporarySshFiles(
           after.slice(before[index].length),

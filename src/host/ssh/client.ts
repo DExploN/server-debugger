@@ -234,7 +234,9 @@ export function openSsh(
       ],
       {
         shell: false,
-        env: target.env,
+        // BatchMode does not suppress every OpenSSH prompt, such as a security key PIN.
+        detached: true,
+        env: { ...target.env, SSH_ASKPASS_REQUIRE: "never" },
         stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       },
     );
