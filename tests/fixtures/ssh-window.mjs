@@ -1,5 +1,5 @@
 export const windowFixture = {
-  utilityPath: "/home/tester/window-bin",
+  utilityPath: "/opt/server-debugger-test/window-bin",
   envPath: "/home/tester/fixtures/.env",
   readMarker: "S04_SYNTHETIC_ENV_VALUE",
   effectPath: "/home/tester/fixtures/effect.txt",

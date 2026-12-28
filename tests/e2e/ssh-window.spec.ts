@@ -270,6 +270,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     });
     const desktop = await launch();
     const child = desktop.process();
+    const authMarkers = ["synthetic-window", "BEGIN OPENSSH PRIVATE KEY"];
     const markers = [
       ".env",
       readMarker,
@@ -279,6 +280,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       details,
       feedbackMarker,
       revokedDraft,
+      ...authMarkers,
     ];
     function privateValuesAreAbsent(text: string) {
       for (const marker of markers)
@@ -489,7 +491,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await declineWithoutReason();
       await answer("Решение Перезапуск сервисов");
 
-      const approved = `cat >> '${effectPath}';\n# \x1b[31m \x7f \u0085`;
+      const approved = `cat >> '${effectPath}';\n/usr/bin/id -u;\n# \x1b[31m \x7f \u0085`;
       const stdin = effects.allow + "\n";
       await proposal("Отклоняем", "test-stage", approved, "deny", stdin);
       await declineWithoutReason();
@@ -513,6 +515,9 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await tab("test-stage").click();
       await expect(blocks).toHaveCount(2);
       expect(await commands.first().textContent()).toBe(approved);
+      expect(await blocks.first().getByLabel("Стандартный вывод").textContent()).toBe(
+        `${process.getuid?.()}\n`,
+      );
       const launched: { alias: string; command: string }[] = sshCommands(
         await readFile(trace, "utf8"),
       );
@@ -572,6 +577,58 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await expect(blocks).toHaveCount(2);
       for (const marker of [effects.deny, effects.revoke, feedbackMarker, revokedDraft])
         await expect(terminal).not.toContainText(marker);
+
+      await test.step("configured sudo runs through the enrolled OpenSSH routes", async () => {
+        await serverDialog.click();
+        const dialog = page.getByRole("dialog", { name: "Серверы" });
+        await dialog.getByRole("checkbox", { name: "test-stage", exact: true }).check();
+        await dialog.getByRole("checkbox", { name: "test-prod, sudo · Система" }).check();
+        await dialog.getByRole("button", { name: "Применить" }).click();
+        await expect(dialog).toHaveCount(0);
+        const launches = sshCommands(await readFile(trace, "utf8")).length;
+        const cases = [
+          {
+            alias: "test-prod",
+            tool: "ps",
+            args: ["-C", "ps", "-o", "uid", "--no-headers"],
+            command: "exec sudo -n -k -- ps '-C' 'ps' '-o' 'uid' '--no-headers'",
+            stdout: "0",
+            count: 4,
+          },
+          {
+            alias: "test-stage",
+            tool: "docker-ps",
+            args: [],
+            command: "exec sudo -n -k -- docker ps",
+            stdout: "synthetic docker uid=0",
+            count: 3,
+          },
+        ];
+        for (const { alias, tool, args, command, stdout, count } of cases) {
+          const prompt = `Проверь sudo на ${alias}`;
+          const reply = `${alias}: ${stdout}`;
+          script.turn(prompt, tool, { target: alias, args }, (result) => {
+            assert.equal(result.status, "ok");
+            const output = result.output as { stdout: { value: string } };
+            assert.equal(output.stdout.value.trim(), stdout);
+            return reply;
+          });
+          await send(prompt);
+          await answer(reply);
+          await tab(alias).click();
+          await expect(blocks).toHaveCount(count);
+          expect(await commands.last().textContent()).toBe(command);
+          expect((await blocks.last().getByLabel("Стандартный вывод").textContent())?.trim()).toBe(
+            stdout,
+          );
+          await expect(terminal).not.toContainText("a password is required");
+          for (const marker of authMarkers) await expect(terminal).not.toContainText(marker);
+        }
+        expect(sshCommands(await readFile(trace, "utf8")).slice(launches)).toEqual(
+          cases.map(({ alias, command }) => ({ alias, command })),
+        );
+        expect(script.failures).toEqual([]);
+      });
 
       const download = terminal.getByRole("button", { name: "Скачать лог" });
       const exportPath = join(home, "stage.txt");
@@ -633,7 +690,14 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       expect(encoded).not.toContain("\u0085");
       expect(exported).toContain(effects.allow + "\n");
       expect(exported).toContain("[exit 0 | ");
-      for (const marker of [readMarker, effects.deny, effects.revoke, feedbackMarker, revokedDraft])
+      for (const marker of [
+        readMarker,
+        effects.deny,
+        effects.revoke,
+        feedbackMarker,
+        revokedDraft,
+        ...authMarkers,
+      ])
         expect(exported).not.toContain(marker);
 
       const linkedPath = join(home, "linked-stage.txt");

@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS sandbox
 
 ARG RUNNER_UID
 ARG RUNNER_GID
@@ -33,3 +33,21 @@ COPY docker/ssh/sshd_config /etc/ssh/server-debugger-sshd_config
 ENV HOME=/home/tester
 USER tester:tester
 CMD ["sh"]
+
+FROM sandbox AS integration
+
+USER root
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --chown=0:0 --chmod=0440 docker/ssh/test-sudoers /etc/sudoers.d/server-debugger
+COPY --chown=0:0 --chmod=0755 docker/ssh/test-docker.sh /usr/bin/docker
+
+RUN visudo -c \
+    && install -d -o root -g root -m 0755 /opt/server-debugger-test/window-bin \
+    && ln -s /usr/bin/ls /usr/bin/cat /usr/bin/sudo /opt/server-debugger-test/window-bin/ \
+    && mkfifo -m 0620 /opt/server-debugger-test/docker-release \
+    && chgrp tester /opt/server-debugger-test/docker-release
+
+USER tester:tester

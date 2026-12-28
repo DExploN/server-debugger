@@ -22,6 +22,7 @@ export async function runPipelineCases(run, test) {
     "private-grep-tail",
     "grep-file",
     "checked",
+    "sudo",
     "symfony",
   ]) {
     if (scenario === "checked") {
@@ -54,6 +55,34 @@ export async function runPipelineCases(run, test) {
         prod,
         ["sh", "-ec", 'umask 077; cat > "$1"; chmod 700 "$1"', "sh", `${fixtures}/docker`],
         { input },
+      );
+      // Give Symfony its fixture PATH only after the sudo cases have finished.
+      await run.exec(prod, [
+        "/usr/sbin/sshd",
+        "-f",
+        "/etc/ssh/server-debugger-sshd_config",
+        "-p",
+        "2223",
+        "-o",
+        "PidFile=/home/tester/.ssh/sshd-symfony.pid",
+        "-o",
+        "SetEnv=PATH=/home/tester/fixtures:/usr/bin:/bin",
+      ]);
+      await run.exec("test-runner", [
+        "sed",
+        "-i",
+        "/^Host test-prod$/a Port 2223",
+        "/home/node/.ssh/config",
+      ]);
+      assert.equal(
+        await run.exec("test-runner", [
+          "/usr/bin/ssh",
+          "-T",
+          "--",
+          "test-prod",
+          "command -v docker",
+        ]),
+        `${fixtures}/docker\n`,
       );
     }
     await test([`SD_PIPELINE_CASE=${scenario}`]);

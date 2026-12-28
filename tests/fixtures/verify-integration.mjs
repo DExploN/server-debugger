@@ -44,6 +44,7 @@ export const integrationCases = {
       "private-grep-tail",
       "grep-file",
       "checked",
+      "sudo",
       "symfony",
     ],
   ),

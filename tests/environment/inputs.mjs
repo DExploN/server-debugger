@@ -44,6 +44,8 @@ export const dockerInputs = [
   "docker/ssh/Dockerfile",
   "docker/ssh/sandbox.yaml",
   "docker/ssh/sshd_config",
+  "docker/ssh/test-sudoers",
+  "docker/ssh/test-docker.sh",
 ];
 
 const extensions = new Set([

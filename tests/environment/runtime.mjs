@@ -521,6 +521,19 @@ export function createRuntime(root, engine, controller, signal) {
       }
       if (nodes) {
         const servers = ["server-1", "server-2"].slice(0, nodes);
+        if (scenario === "pipeline" || scenario === "ssh-window") {
+          for (const service of servers) {
+            await scope.exec(service, [
+              "sh",
+              "-ec",
+              `for path in / /usr /usr/bin /bin /usr/bin/cat /usr/bin/ls /usr/bin/ps /usr/bin/docker /usr/bin/sudo /opt /opt/server-debugger-test ${windowFixture.utilityPath}; do
+                test ! -w "$path"
+              done
+              test "$(stat -c '%u:%g:%a' /usr/bin/docker)" = 0:0:755
+              test -p /opt/server-debugger-test/docker-release`,
+            ]);
+          }
+        }
         const run = {
           nodes,
           signal,
@@ -553,21 +566,16 @@ export function createRuntime(root, engine, controller, signal) {
           const expectedAliases = ["test-prod", "test-stage"].slice(0, nodes);
           const window = scenario === "ssh-window";
           const { utilityPath, sshLog } = windowFixture;
-          if (window) {
-            await run.exec("server-1", ["install", "-d", utilityPath]);
-            await run.exec("server-1", ["install", "/usr/bin/ls", "/usr/bin/cat", utilityPath]);
-          }
           const { aliases, configPath } = await prepareSsh(run, nodes, (service) => {
-            if (scenario === "pipeline" && service === "server-1") {
-              return ["-o", "SetEnv=PATH=/home/tester/fixtures:/usr/bin:/bin"];
-            }
+            if (scenario === "pipeline") return ["-o", "SetEnv=PATH=/usr/bin:/bin"];
             if (!window) return [];
             return [
               "-E",
               sshLog,
               "-o",
               "LogLevel=VERBOSE",
-              ...(service === "server-1" ? ["-o", `SetEnv=PATH=${utilityPath}`] : []),
+              "-o",
+              `SetEnv=PATH=${service === "server-1" ? utilityPath : "/usr/bin:/bin"}`,
             ];
           });
           const config = await run.exec(runner, ["cat", configPath]);
@@ -605,7 +613,8 @@ export function createRuntime(root, engine, controller, signal) {
             { timeout, signal, code: "READY" },
           );
           for (const alias of aliases) {
-            const checkPath = window && alias === "test-prod";
+            const limitedPath = window && alias === "test-prod";
+            const checkSudo = scenario === "pipeline" || window;
             const output = await run.exec(runner, [
               "/usr/bin/ssh",
               "-F",
@@ -615,9 +624,18 @@ export function createRuntime(root, engine, controller, signal) {
               "none",
               "--",
               alias,
-              checkPath ? "command -v ls && ! command -v head" : "true",
+              limitedPath
+                ? "command -v ls && command -v cat && command -v sudo && ! command -v head"
+                : checkSudo
+                  ? "command -v sudo && command -v docker && command -v ps"
+                  : "true",
             ]);
-            if (checkPath) expect(output.trim() === `${utilityPath}/ls`, "READY");
+            if (checkSudo) {
+              const paths = limitedPath
+                ? ["ls", "cat", "sudo"].map((name) => `${utilityPath}/${name}`)
+                : ["/usr/bin/sudo", "/usr/bin/docker", "/usr/bin/ps"];
+              expect(output === paths.join("\n") + "\n", "READY");
+            }
           }
           const listeners = new Map(
             await Promise.all(
@@ -762,7 +780,7 @@ export function createRuntime(root, engine, controller, signal) {
         for (const server of ["server-1", "server-2"]) {
           const log = await scope.exec(server, ["cat", sshLog]);
           // Each target has one readiness command and the application's checked and approved calls.
-          const expected = server === "server-1" ? 4 : 3;
+          const expected = server === "server-1" ? 5 : 4;
           expect((log.match(/^Starting session: command /gm) ?? []).length === expected, "ASSERT");
         }
         const receipt = JSON.parse(

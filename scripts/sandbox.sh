@@ -36,7 +36,7 @@ done
 (( (8#$mode & 0077) == 0 )) || fail "Expected a private sandbox directory (0700)"
 config=$dir/config
 identity=$dir/id_ed25519
-image=server-debugger-ssh:$UID-$gid
+image=server-debugger-ssh-sandbox:$UID-$gid
 
 docker_cli() {
     env -i PATH=/usr/bin:/bin HOME="$dir" SD_SSH_IMAGE="$image" SD_USER="$UID:$gid" \
@@ -106,9 +106,9 @@ echo "Include $config"
 running=$(compose ps --status running --services)
 if [[ $action == up ]]; then
     if ! docker_cli image inspect "$image" >/dev/null 2>&1; then
-        env -u TAR_OPTIONS tar --no-recursion -cf - docker/ssh/Dockerfile docker/ssh/sshd_config |
+        env -u TAR_OPTIONS tar --no-recursion -cf - docker/ssh/Dockerfile docker/ssh/sshd_config docker/ssh/test-sudoers docker/ssh/test-docker.sh |
             docker_cli build --build-arg RUNNER_UID="$UID" --build-arg RUNNER_GID="$gid" \
-                -f docker/ssh/Dockerfile -t "$image" -
+                --target sandbox -f docker/ssh/Dockerfile -t "$image" -
     fi
     [[ -f $identity ]] || /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$identity"
     profile > "$config.tmp"

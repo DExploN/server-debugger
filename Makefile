@@ -124,7 +124,7 @@ prepare-integration: prepare-desktop
 	if test -e $(IMAGE_STATE) || test -L $(IMAGE_STATE); then stage "$$snapshot" $(IMAGE_STATE); fi; \
 	stage "$$snapshot" $(LOCKFILE) $(IMAGE_PINS) package.json docker/integration/.dockerignore \
 		docker/integration/Dockerfile docker/ssh/Dockerfile docker/runner/Dockerfile docker/codex/Dockerfile \
-		docker/ssh/sshd_config; \
+		docker/ssh/sshd_config docker/ssh/test-sudoers docker/ssh/test-docker.sh; \
 	$(docker_cli) build --builder default --platform linux/amd64 --build-arg RUNNER_IMAGE="$$runner_image" \
 		--build-arg CODEX_VERSION="$$codex_version" --target probe --tag "$$probe_image" \
 		- < "$$snapshot/docker/codex/Dockerfile"; \
@@ -134,7 +134,7 @@ prepare-integration: prepare-desktop
 		--build-arg CODEX_IMAGE="$$probe_image" -f docker/integration/Dockerfile \
 		--tag $$integration_image - < "$$cli_home/context.tar"; \
 	env -u TAR_OPTIONS tar -C "$$snapshot" -cf "$$cli_home/server.tar" \
-		docker/ssh/Dockerfile docker/ssh/sshd_config; \
+		docker/ssh/Dockerfile docker/ssh/sshd_config docker/ssh/test-sudoers docker/ssh/test-docker.sh; \
 	$(docker_cli) build --builder default $(build_user) -f docker/ssh/Dockerfile \
 		--tag $$ssh_image - < "$$cli_home/server.tar"; \
 	$(build_topology); \
