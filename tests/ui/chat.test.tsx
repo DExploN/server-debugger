@@ -153,6 +153,119 @@ test("draft and late replies stay with A", async () => {
   expect(listeners.size).toBe(0);
 });
 
+test("renders each assistant snapshot as inert Markdown and copies one code block", async ({
+  onTestFinished,
+}) => {
+  const setData = vi.fn();
+  const execCommand = vi.fn(() => {
+    const event = new Event("copy", { cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { setData } });
+    return !document.dispatchEvent(event);
+  });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+  onTestFinished(() => {
+    Reflect.deleteProperty(document, "execCommand");
+  });
+  await act(async () => root.render(<Shell />));
+  const original = "**Сообщение оператора**";
+  const snippet = "  echo hello  \n\n  done";
+  const update = (text: string, status: "inProgress" | "completed" | "interrupted" | "failed") =>
+    act(async () =>
+      change({
+        ...session,
+        revision: session.revision + 1,
+        chats: session.chats.map((chat) =>
+          chat.id === "A"
+            ? {
+                ...chat,
+                agent: {
+                  chatId: chat.id,
+                  availability: "connected",
+                  partial: false,
+                  turns: [
+                    {
+                      id: "formatting",
+                      status,
+                      messages: [
+                        { id: "user", role: "user", text: original, complete: true },
+                        { id: "reply", role: "assistant", text, complete: status !== "inProgress" },
+                        {
+                          id: "next",
+                          role: "assistant",
+                          text: "**Отдельный ответ**",
+                          complete: true,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              }
+            : chat,
+        ),
+      }),
+    );
+  const messages = mount.querySelector("#messages")!;
+  const incomplete = "### Снимок\n\n```sh\n" + snippet;
+  await update(incomplete, "inProgress");
+  expect(messages.querySelector(".user")?.textContent).toBe(original);
+  expect(messages.querySelector("pre")?.textContent).toBe(snippet);
+  expect(messages.querySelector("strong")?.textContent).toBe("Отдельный ответ");
+
+  const complete = [
+    incomplete + "\n```",
+    "> **жирный** и *курсив*, ~~зачёркнутый~~, `inline`",
+    "---",
+    "1. первый\n   - вложенный",
+    "| Имя | PID |\n| --- | ---: |\n| `sleep` | 7 |",
+    "```fixture-lang\n  без подсветки  \n```",
+    "```\n  без языка\n```",
+    "<script>fixture</script>\n\n<b>обычный текст</b>",
+    "[Файл](file:///fixture.txt) ![Схема](https://example.invalid/image.png)",
+  ].join("\n\n");
+  await update(complete, "completed");
+  expect(messages.querySelectorAll("h3")).toHaveLength(1);
+  expect(messages.querySelector("h3")?.textContent).toBe("Снимок");
+  expect(messages.querySelectorAll("pre")).toHaveLength(3);
+  expect(messages.querySelector("pre .hljs-built_in")?.textContent).toBe("echo");
+  expect([...messages.querySelectorAll("pre")].slice(1).map((pre) => pre.textContent)).toEqual([
+    "  без подсветки  ",
+    "  без языка",
+  ]);
+  expect(messages.querySelector("blockquote strong")?.textContent).toBe("жирный");
+  expect(messages.querySelector("blockquote em")?.textContent).toBe("курсив");
+  expect(messages.querySelector("blockquote del")?.textContent).toBe("зачёркнутый");
+  expect(messages.querySelector("ol ul li")?.textContent).toBe("вложенный");
+  expect(messages.querySelector("hr")).toBeTruthy();
+  expect(messages.querySelector("th[data-align=right]")?.textContent).toBe("PID");
+  expect(messages.querySelector("td code")?.textContent).toBe("sleep");
+  expect(messages.querySelector("a, script, b, img, iframe, [src], [href]")).toBeNull();
+  expect(messages.textContent).toContain("Файл");
+  expect(messages.textContent).toContain("Схема");
+
+  const code = messages.querySelector("figure")!;
+  const copy = () => code.querySelector("button")!.click();
+  await act(async () => copy());
+  expect(execCommand).toHaveBeenCalledExactlyOnceWith("copy");
+  expect(setData).toHaveBeenCalledExactlyOnceWith("text/plain", snippet);
+  expect(code.querySelector("[role=status]")?.textContent).toBe("Скопировано");
+  execCommand.mockReturnValueOnce(false);
+  await act(async () => copy());
+  expect(window.getSelection()?.toString()).toBe(snippet);
+  expect(code.querySelector("[role=status]")?.textContent).toContain("Ctrl+C");
+
+  await update(incomplete, "interrupted");
+  expect(messages.textContent).toContain("Ход остановлен.");
+  expect(messages.querySelector("pre")?.textContent).toBe(snippet);
+  act(() => button("B").click());
+  expect(mount.querySelector("#messages pre")).toBeNull();
+  await update(incomplete + "!", "failed");
+  act(() => button("A").click());
+  const restored = mount.querySelector("#messages")!;
+  expect(restored.textContent).toContain("Ход завершился с ошибкой.");
+  expect(restored.querySelector("pre")?.textContent).toBe(snippet + "!");
+  expect(restored.querySelector("strong")?.textContent).toBe("Отдельный ответ");
+});
+
 function enter(options: KeyboardEventInit = {}) {
   return draft().dispatchEvent(
     new KeyboardEvent("keydown", {

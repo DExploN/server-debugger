@@ -1,4 +1,5 @@
 import { Prompt } from "../approval/public";
+import { AssistantMessage } from "./AssistantMessage";
 import { useChat, type ChatProps } from "./store";
 
 export function Chat({ chatId }: ChatProps) {
@@ -14,11 +15,15 @@ export function Chat({ chatId }: ChatProps) {
       {chat?.agent?.partial && <p role="status">История чата неполная.</p>}
       {chat?.agent?.turns.map((turn) => (
         <section key={turn.id}>
-          {turn.messages.map(({ id, role, text }) => (
-            <p key={id} className={`chat-message ${role}`}>
-              {text}
-            </p>
-          ))}
+          {turn.messages.map(({ id, role, text }) =>
+            role === "assistant" ? (
+              <AssistantMessage key={id} text={text} />
+            ) : (
+              <p key={id} className={`chat-message ${role}`}>
+                {text}
+              </p>
+            ),
+          )}
           {turn.status === "failed" && <p>Ход завершился с ошибкой.</p>}
           {turn.status === "interrupted" && <p>Ход остановлен.</p>}
         </section>

@@ -559,6 +559,137 @@ svg {
   background: #eef3ff;
 }
 
+.chat-message.assistant {
+  white-space: normal;
+}
+
+.assistant > :first-child {
+  margin-top: 0;
+}
+
+.assistant :is(p, ul, ol, blockquote) {
+  margin-block: 0 12px;
+}
+
+.assistant :is(ul, ol) :is(ul, ol) {
+  margin-bottom: 0;
+}
+
+.assistant blockquote {
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid #d8dade;
+}
+
+.assistant hr {
+  border: 0;
+  border-top: 1px solid #d8dade;
+}
+
+.assistant code {
+  font-family: var(--mono);
+}
+
+.assistant :not(pre) > code {
+  padding: 1px 4px;
+  border: 1px solid #e5e8ef;
+  border-radius: 5px;
+  background: #f0f2f6;
+  color: #283955;
+  font-size: 0.9em;
+  box-decoration-break: clone;
+}
+
+.answer-code,
+.answer-table {
+  margin: 0 0 14px;
+  border: 1px solid #dfe3ea;
+  border-radius: 12px;
+}
+
+.answer-code {
+  background: #f7f8fb;
+}
+
+.answer-code figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 5px 15px;
+  border-bottom: 1px solid #e5e8ef;
+  color: #525f75;
+  font: 12px var(--mono);
+}
+
+.answer-code figcaption button {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.answer-code pre {
+  margin: 0;
+  padding: 12px 15px;
+  overflow: auto;
+  overflow-wrap: normal;
+  white-space: pre;
+  color: #202c41;
+  font: 13px/1.65 var(--mono);
+}
+
+.answer-code pre:focus-visible {
+  outline-offset: -2px;
+}
+
+.answer-code .hljs-comment {
+  color: #52647b;
+}
+.answer-code :is(.hljs-built_in, .hljs-keyword, .hljs-meta) {
+  color: #6f38b1;
+}
+.answer-code :is(.hljs-string, .hljs-number, .hljs-literal, .hljs-attr) {
+  color: #09664f;
+}
+
+.copy-status:not(:empty) {
+  padding: 0 15px 8px;
+  font-size: 12px;
+}
+
+.answer-table {
+  overflow: auto;
+}
+
+.answer-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.answer-table :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid #e7e9ef;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.answer-table th {
+  background: #f4f6fa;
+  color: #3c475a;
+}
+
+.answer-table :is(th, td)[data-align="right"] {
+  text-align: right;
+}
+
+.answer-table :is(th, td)[data-align="center"] {
+  text-align: center;
+}
+
+.answer-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
 .dialog-body pre {
   padding: 13px 15px;
   border-radius: 9px;

@@ -38,6 +38,7 @@ let modelRetry:
 const aliases = importing
   ? observeSshAliases(app.getPath("home"), session.updateTargets)
   : undefined;
+const nextReplies = new Map<string, readonly string[]>();
 const diagnosticAliases = new Map<string, readonly string[]>();
 const firstRead = Promise.withResolvers<void>();
 const entered = Promise.withResolvers<void>();
@@ -73,6 +74,9 @@ function snapshot(): SessionView {
 const controls = {
   async refreshTargets() {
     await aliases?.refresh();
+  },
+  replyOnce(chatId: string, replies: readonly string[]) {
+    nextReplies.set(chatId, replies);
   },
   diagnosticAliases(chatId: string) {
     return diagnosticAliases.get(chatId);
@@ -161,10 +165,20 @@ app
             if (!authorized()) throw new Error("Fixture turn denied");
             if (importing) diagnosticAliases.set(scope.chatId, session.selectedAliases(scope));
             const id = crypto.randomUUID();
+            const replies = nextReplies.get(scope.chatId) ?? [];
+            nextReplies.delete(scope.chatId);
             return {
               id,
               status: "completed",
-              messages: [{ id: `${id}-user`, role: "user", text, complete: true }],
+              messages: [
+                { id: `${id}-user`, role: "user", text, complete: true },
+                ...replies.map((reply, index) => ({
+                  id: `${id}-reply-${index}`,
+                  role: "assistant" as const,
+                  text: reply,
+                  complete: true,
+                })),
+              ],
             };
           },
         });

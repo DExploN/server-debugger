@@ -163,6 +163,109 @@ test("creates and switches models by chat, then restores the selection on reload
   await expect(draft).toHaveValue("");
 });
 
+test("formats all three chat examples and keeps wide blocks accessible in the desktop window", async ({
+  desktop,
+}, testInfo) => {
+  const page = await desktop.firstWindow();
+  await desktop.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1520, 1100);
+  });
+  const script = "#!/bin/sh\ndate +%H:%M:%S";
+  const processes = [
+    " PID  PPID  USER    STAT  %CPU  %MEM   ELAPSED  COMMAND",
+    "   1     0  tester  Ss     0.0   0.0  04:42:03  docker-init",
+    "   7     1  tester  S      0.0   0.0  04:42:03  sleep",
+    "  14     1  tester  Ss     0.0   0.0  04:42:02  sshd",
+    "  60    14  tester  Ss     0.0   0.0     00:00  sshd",
+    "  62    60  tester  S      0.0   0.0     00:00  sshd",
+    "  63    62  tester  Rs     0.0   0.0     00:00  ps",
+  ].join("\n");
+  const replies = [
+    "Первый файл в списке — `/home/tester/hello.sh`. Команда `cat /home/tester/hello.sh | head -n 10` вывела обе строки файла:\n\n```sh\n" +
+      script +
+      "\n```",
+    "Снимок процессов на `sd-local`, отсортированный по PID:\n\n```text\n" + processes + "\n```",
+    [
+      "Сравнение процессов `sd-local` по последнему снимку:\n",
+      "| Процесс | PID | Время работы | Состояние | Роль |",
+      "| --- | ---: | ---: | --- | --- |",
+      "| `docker-init` | 1 | 4:42:03 | Ожидает | Главный процесс контейнера |",
+      "| `sleep` | 7 | 4:42:03 | Ожидает | Пауза по таймеру |",
+      "| `sshd` | 14 | 4:42:02 | Ожидает | Основной процесс SSH-сервера |",
+      "| `sshd` | 60, 62 | 0:00 | Ожидают | Дочерние процессы SSH-сеанса |",
+      "| `ps` | 63 | 0:00 | Выполняется | Собирает этот снимок процессов |",
+    ].join("\n"),
+  ];
+  const chatId = await page.evaluate(async (server) => {
+    const id = await window.ide.openChat("Диагностика sd-local");
+    await window.ide.setServers(id, [server]);
+    return id;
+  }, stage.id);
+  await desktop.evaluate((_, { chatId, replies }) => desktopTest.replyOnce(chatId, replies), {
+    chatId,
+    replies,
+  });
+  const draft = page.getByRole("textbox", { name: "Сообщение" });
+  await draft.fill("Покажи файл, снимок процессов и таблицу сравнения.");
+  await draft.press("Enter");
+
+  const thread = page.locator("#thread");
+  const assistant = thread.locator(".assistant");
+  await expect(assistant).toHaveCount(3);
+  await expect(assistant.first().locator("p code")).toHaveText([
+    "/home/tester/hello.sh",
+    "cat /home/tester/hello.sh | head -n 10",
+  ]);
+  const code = thread.locator("pre");
+  expect(await code.allTextContents()).toEqual([script, processes]);
+  await expect(code.first().locator(".hljs-meta")).toHaveText("#!/bin/sh");
+  await expect(code.nth(1).locator("span")).toHaveCount(0);
+  const table = thread.getByRole("table");
+  await expect(table.getByRole("columnheader")).toHaveCount(5);
+  await expect(table.locator("tbody tr")).toHaveCount(5);
+  await expect(table.locator("tbody td code")).toHaveCount(5);
+  await expect(table.getByRole("columnheader", { name: "PID" })).toHaveCSS("text-align", "right");
+  await expect(table.getByRole("columnheader", { name: "Время работы" })).toHaveCSS(
+    "text-align",
+    "right",
+  );
+  await expect(assistant.first()).toBeInViewport();
+  await expect(table.getByText("Собирает этот снимок процессов")).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("chat-formatting.png") });
+
+  await desktop.evaluate(({ clipboard }) => clipboard.clear());
+  const copy = assistant.first().getByRole("button", { name: "Копировать" });
+  await copy.press("Enter");
+  await expect(assistant.first().getByRole("status")).toHaveText("Скопировано");
+  expect(await desktop.evaluate(({ clipboard }) => clipboard.readText())).toBe(script);
+
+  await desktop.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900);
+  });
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(1200);
+  await page.getByRole("separator", { name: "Ширина терминала" }).press("End");
+  const scrollRegion = thread.getByRole("region", { name: "Таблица ответа" });
+  await expect
+    .poll(() => scrollRegion.evaluate((el) => el.scrollWidth - el.clientWidth))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() => code.nth(1).evaluate((el) => el.scrollWidth - el.clientWidth))
+    .toBeGreaterThan(0);
+  await scrollRegion.focus();
+  await expect(scrollRegion).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => scrollRegion.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  await scrollRegion.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth;
+  });
+  await expect(table.getByText("Собирает этот снимок процессов")).toBeInViewport();
+
+  expect(await thread.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await expect(draft).toBeInViewport();
+  await draft.fill("Следующий вопрос");
+  await expect(draft).toHaveValue("Следующий вопрос");
+});
+
 test("preserves access requests in one document and revokes them on reload", async ({
   desktop,
   profile,
