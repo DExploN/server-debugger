@@ -243,7 +243,8 @@ function createSshAdapter(
                           value: result.stdout.value,
                           sources: request.diagnostic ? ["private" as const] : sources,
                         };
-                        if (classification === "secret") return { status: "withheld" };
+                        if (classification === "secret" && !request.diagnostic)
+                          return { status: "withheld" };
                         if (
                           root.kind === "pipeline" &&
                           !request.diagnostic &&

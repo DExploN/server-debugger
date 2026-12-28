@@ -29,15 +29,10 @@ const auditIo = { status: "denied", code: "AUDIT_IO" } as const;
 const notSent = { status: "notSent" } as const;
 const unknown = { status: "unknown" } as const;
 
-function responseText(field: DeliveredOutput["stdout"], allowPrivate: boolean, maxBytes: number) {
-  const value =
-    allowPrivate && field && classify(field.sources) !== "secret"
-      ? field.value
-      : publicValue(field);
-  if (value !== undefined) {
-    const { value: clipped, truncated } = truncateValue(value, maxBytes);
-    return { text: { value: clipped, sources: ["public"] as const }, truncated };
-  }
+function responseValue(field: DeliveredOutput["stdout"], allowPrivate: boolean) {
+  return allowPrivate && field && classify(field.sources) !== "secret"
+    ? field.value
+    : publicValue(field);
 }
 
 interface Pending {
@@ -361,21 +356,32 @@ export function createExecution(ports: ExecutionPorts) {
         (isCatTemplate(command.template) ||
           command.template.utilityId === "grep" ||
           command.template.utilityId === "printenv");
-      let remaining = 128 * 1024;
-      const take = (field: DeliveredOutput["stdout"], allowPrivate = privateCommand) => {
-        const selected = responseText(field, allowPrivate, diagnostic ? remaining : 4096);
-        if (selected) remaining -= utf8Size(selected.text.value);
-        return selected;
+      const checked = diagnostic && command?.kind === "checked" && request.preparedCommand;
+      const limits = checked ? checked.composition.limits(checked.input.command) : undefined;
+      const composed = checked && checked.composition.composed;
+      let remaining = Math.min(128 * 1024, limits?.maxBytes ?? Infinity);
+      const take = (value: string | undefined) => {
+        if (value === undefined) return;
+        const clipped = truncateValue(value, diagnostic ? remaining : 4096);
+        remaining -= utf8Size(clipped.value);
+        return {
+          text: { value: clipped.value, sources: ["public"] as const },
+          truncated: clipped.truncated,
+        };
       };
-      const checked = diagnostic && command?.kind === "checked";
-      const dockerLogs = checked && command.toolId === "docker-logs";
-      const dockerExec = checked && command.toolId === "docker-exec";
-      const stdout = take(
-        outcome.stdout,
-        privateCommand || privateRead || dockerLogs || (checked && status === "ok"),
-      );
-      const stderr = take(outcome.stderr, privateCommand || dockerLogs || dockerExec);
-      const errorText = take(outcome.errorText);
+      let stdout;
+      let stderr;
+      if (limits) {
+        if (limits.streams.includes("stdout") && (!composed || status === "ok"))
+          stdout = take(outcome.stdout?.value);
+        if (!composed && limits.streams.includes("stderr")) stderr = take(outcome.stderr?.value);
+      } else {
+        stdout = take(
+          privateRead ? outcome.stdout?.value : responseValue(outcome.stdout, privateCommand),
+        );
+        stderr = take(responseValue(outcome.stderr, privateCommand));
+      }
+      const errorText = take(responseValue(outcome.errorText, privateCommand));
       const code =
         plan.action.kind === "ssh" && Number.isSafeInteger(outcome.code) ? outcome.code : undefined;
       const fields = {

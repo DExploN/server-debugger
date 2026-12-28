@@ -3,12 +3,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, test as base, vi } from "vitest";
+import dockerLogs from "../../plugins/docker-logs/plugin.json";
+import head from "../../plugins/head/plugin.json";
+import ls from "../../plugins/ls/plugin.json";
+import ps from "../../plugins/ps/plugin.json";
 import { createApproval } from "../../src/application/approval";
 import type { Audit, Outcome } from "../../src/application/audit-types";
 import { createExecution } from "../../src/application/execute";
+import { commandPipelineRevision, planReadCommand } from "../../src/application/pipeline";
+import { createCatalog } from "../../src/application/plugins/catalog";
 import type { ActionRequest, ExecutionPorts } from "../../src/application/ports";
 import { createSession, type Scope } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
+import type { CommandCall } from "../../src/contracts/command";
+import { parseManifest } from "../../src/contracts/plugin";
 import type { Plan } from "../../src/domain/action";
 import { evaluate, type Facts } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
@@ -568,7 +576,10 @@ test.for(["agent", "private", "save"] as const)(
     run.prepareAction.mockResolvedValue({ plan: command, facts });
 
     try {
-      const pending = run.execute(run.a, call);
+      const pending = run.execute(run.a, {
+        ...call,
+        ...(delivery === "agent" && { diagnostic: true }),
+      });
       await beforeDeadline(run.allow(), "stream delivery approval");
       expect(await beforeDeadline(pending, "agent stream reply")).toEqual({ status: "error" });
       expect(start).toHaveBeenCalledExactlyOnceWith(command);
@@ -632,22 +643,35 @@ test("trusted cat output stays private outside the diagnostic recipient", async 
   }
 });
 
-test("standalone Docker logs share the diagnostic budget across both streams", async ({
+test("checked reads disclose only permitted streams within the original turn's budget", async ({
   profile,
 }) => {
-  const journal = await openJournal(profile, "docker-logs-recipient");
-  const stdout = { value: "A".repeat(128 * 1024 - 14), sources: ["private"] } as const;
-  const start = vi.fn(async (): Promise<Outcome> => ({
-    status: "ok",
-    code: 0,
-    stdout,
-    stderr: { value: "fixture error: synthetic token", sources: ["private"] },
-    errorText: { value: "SSH diagnostics", sources: ["private"] },
-  }));
-  const run = fixture("docker-logs-recipient", journal, { start });
-  async function invoke(toolId: string, callId: string, diagnostic = true) {
+  const journal = await openJournal(profile, "checked-recipient");
+  const secret = "synthetic token";
+  const stdout = {
+    value: secret + "A".repeat(128 * 1024 - 14 - secret.length),
+    sources: ["secret"],
+  } as const;
+  const stderr = { value: "sudo: denied! 😀", sources: ["secret"] } as const;
+  const start = vi.fn(async (): Promise<Outcome> => ({ status: "ok", code: 0, stdout, stderr }));
+  const run = fixture("checked-recipient", journal, { start });
+  const catalog = createCatalog(parseManifest);
+  const [logs, list, filter, processes] = [dockerLogs, ls, head, ps].map((manifest) =>
+    catalog.registerStock(manifest, "fixture"),
+  );
+  const stage = (tool: typeof logs, args: string[]) => ({
+    kind: "utility" as const,
+    toolId: tool!.id,
+    revision: tool!.revision,
+    args,
+  });
+  const guard = { current: () => true, subscribe: () => () => {} };
+  function prepare(command: CommandCall, callId: string, elevated = false) {
     const call = request(run.a, callId);
     const { plan, facts } = run.prepareWrite(run.a, call);
+    const composition = planReadCommand(catalog, run.a, command, undefined, () => elevated);
+    if (composition.status !== "planned") throw new Error("Expected a checked read");
+    const input = { target: prod.alias, targetId: prod.id, command };
     const read: Plan = {
       ...plan,
       effect: "read",
@@ -655,70 +679,119 @@ test("standalone Docker logs share the diagnostic budget across both streams", a
         kind: "ssh",
         targetIds: [prod.id],
         resources: [],
-        command: { kind: "checked", toolId, identity: toolId },
+        command: { kind: "checked", toolId: command.toolId, identity: callId },
       },
     };
     run.prepareAction.mockResolvedValue({ plan: read, facts });
-    return run.execute(run.a, {
+    return {
       ...call,
-      ...(diagnostic ? { diagnostic: true } : { pluginRecipient: { owner: {} } }),
-    });
+      input,
+      guard,
+      diagnostic: true as const,
+      preparedCommand: {
+        status: "prepared" as const,
+        scope: run.a,
+        key: call.key,
+        mode: elevated ? "sudo" : "ordinary",
+        composition,
+        guard,
+        input,
+        claim: () => true,
+      },
+    };
   }
   try {
     const publicStdout = { value: stdout.value, sources: ["public"] };
-    await expect(invoke("docker-logs", "logs")).resolves.toEqual({
+    const logCall = prepare(stage(logs, ["fixture"]), "logs");
+    await expect(run.execute(run.a, logCall)).resolves.toEqual({
       status: "ok",
       output: {
         status: "ok",
         code: 0,
         stdout: publicStdout,
-        stderr: { value: "fixture error:", sources: ["public"] },
+        stderr: { value: "sudo: denied! ", sources: ["public"] },
         truncated: true,
       },
     });
-    for (const toolId of ["docker-inspect", "_pipeline", "tail"]) {
-      await expect(invoke(toolId, toolId)).resolves.toEqual({
-        status: "ok",
-        output: { status: "ok", code: 0, stdout: publicStdout },
-      });
-    }
-    await expect(invoke("docker-logs", "plugin", false)).resolves.toEqual({
+    await expect(run.execute(run.a, logCall)).resolves.toEqual({ status: "ok" });
+    await expect(run.execute(run.b, logCall)).resolves.toEqual({ status: "denied" });
+    const listCall = prepare(stage(list, ["/fixture"]), "list");
+    await expect(run.execute(run.a, listCall)).resolves.toEqual({
       status: "ok",
-      output: { status: "ok", code: 0 },
+      output: { status: "ok", code: 0, stdout: publicStdout },
     });
-    start.mockResolvedValueOnce({
-      status: "ok",
-      code: 0,
-      stderr: { value: "fixture error: token=synthetic", sources: ["private"] },
-    });
-    await expect(invoke("docker-logs", "stderr-only")).resolves.toEqual({
+    const pipeline = prepare(
+      {
+        kind: "pipeline",
+        toolId: "_pipeline",
+        revision: commandPipelineRevision,
+        args: [stage(processes, ["-e"]), stage(filter, ["-n", "1"])],
+      },
+      "pipeline",
+    );
+    await expect(run.execute(run.a, pipeline)).resolves.toEqual({
       status: "ok",
       output: {
         status: "ok",
         code: 0,
-        stderr: { value: "fixture error: token=synthetic", sources: ["public"] },
+        stdout: { ...publicStdout, value: stdout.value.slice(0, 4096) },
+        truncated: true,
       },
     });
-    start.mockResolvedValueOnce({
+    start.mockResolvedValue({
       status: "error",
       code: 1,
-      stderr: { value: "Docker engine: fixture utility unavailable", sources: ["private"] },
+      stdout: { value: secret, sources: ["secret"] },
+      stderr,
+      errorText: { value: "local OpenSSH diagnostics", sources: ["secret"] },
     });
-    await expect(invoke("docker-exec", "exec-error")).resolves.toEqual({
-      status: "error",
-      output: {
+    for (const elevated of [false, true]) {
+      await expect(
+        run.execute(run.a, prepare(stage(processes, ["-e"]), `ps-${elevated}`, elevated)),
+      ).resolves.toEqual({
         status: "error",
-        code: 1,
-        stderr: { value: "Docker engine: fixture utility unavailable", sources: ["public"] },
-      },
+        output: {
+          status: "error",
+          code: 1,
+          stdout: { value: secret, sources: ["public"] },
+          stderr: { value: stderr.value, sources: ["public"] },
+        },
+      });
+    }
+    const plugin = prepare(stage(processes, ["-e"]), "plugin");
+    await expect(
+      run.execute(run.a, { ...plugin, pluginRecipient: { owner: {} } }),
+    ).resolves.toEqual({
+      status: "error",
+      output: { status: "error", code: 1 },
     });
-    start.mockResolvedValueOnce({
-      status: "ok",
-      stderr: { value: "protected source", sources: ["private", "secret"] },
+
+    const oldTurn = { current: vi.fn(() => true), subscribe: () => () => {} };
+    const stoppedCall = prepare(stage(processes, ["-e"]), "stopped-turn");
+    const started = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<Outcome>();
+    start.mockImplementationOnce(() => {
+      started.resolve();
+      return finished.promise;
     });
-    await expect(invoke("docker-logs", "secret")).resolves.toEqual({ status: "ok" });
-    expect(JSON.stringify(await journal.entries({}))).not.toContain("token=synthetic");
-    expect(start).toHaveBeenCalledTimes(8);
+    const pending = run.execute(run.a, { ...stoppedCall, guard: oldTurn });
+    await beforeDeadline(started.promise, "stopped turn's execution");
+    oldTurn.current.mockReturnValue(false);
+    finished.resolve({ status: "ok", stdout });
+    await expect(pending).resolves.toEqual({ status: "denied" });
+
+    const mutation = {
+      ...request(run.a, "stopped-turn"),
+      key: { ...stoppedCall.key, turnId: "turn-2" },
+      input: `/fixture/${secret}`,
+    };
+    run.prepareAction.mockResolvedValue(run.prepareWrite(run.a, mutation));
+    const approval = run.execute(run.a, { ...mutation, diagnostic: true });
+    const { id } = await beforeDeadline(run.firstPrompt, "new action approval");
+    expect(start).toHaveBeenCalledTimes(7);
+    run.approval.decide(id, { kind: "deny" });
+    await expect(approval).resolves.toEqual({ status: "denied" });
+    expect(JSON.stringify(await journal.entries({}))).not.toContain(secret);
   } finally {
     await run.session.close();
   }

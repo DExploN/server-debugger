@@ -138,6 +138,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     session,
     catalog,
     facts,
+    ...(testCase === "checked" && { classifyOutput: () => ["secret"] }),
     ...(privateRead && {
       classifyOutput: (_plan, stream) => [stream === "stdout" ? "public" : "private"],
     }),
@@ -570,6 +571,32 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     assert.equal(readTerminal(), before);
     assert.equal(dispatched.length, commands.length);
     assert.equal((await audit.entries({})).length, commands.length);
+
+    const failed = await executePublic("sudo-failure", input(call("ps", ["-e"])));
+    assert.equal(failed.status, "error", JSON.stringify(failed));
+    assert.equal(failed.output?.code, 127);
+    const entries =
+      session.terminal.read({
+        sessionId: scope.sessionId,
+        chatId: chat,
+        serverId: target.id,
+        operationId: null,
+        after: before ?? 0,
+      })?.entries ?? [];
+    const sent = entries.find(({ event }) => event.kind === "sent");
+    assert.ok(sent?.event.kind === "sent" && sent.event.dispatch.kind === "ssh");
+    assert.equal(sent.event.dispatch.command, "exec sudo -n -k -- ps '-e'");
+    const stderr = entries
+      .map(({ event }) => (event.kind === "output" && event.stream === "stderr" ? event.text : ""))
+      .join("");
+    assert.match(stderr, /sudo.*not found/);
+    assert.equal(failed.output?.stderr?.value, stderr);
+    assert.equal(dispatched.length, commands.length + 1);
+    const record = (await audit.entries({})).find(
+      (entry) => entry.type === "SSH" && entry.code === 127,
+    );
+    assert.ok(record);
+    assert.equal(record.stderr, undefined);
     return;
   }
   const stage = (toolId: string) => ({ toolId, revision: revisions.get(toolId)! });
