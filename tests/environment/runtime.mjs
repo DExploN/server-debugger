@@ -668,6 +668,19 @@ export function createRuntime(root, engine, controller, signal) {
       const [scenario] = selection;
       scope.scenario = scenario;
       const { tests: files } = scenarios[scenario];
+      if (scenario === "plugin-stop") {
+        // Vite empties dist/workers, so build the native runtime after the bundle.
+        await scope.exec(runner, [
+          "pnpm",
+          "exec",
+          "vite",
+          "build",
+          "--mode",
+          "workers",
+          "--configLoader",
+          "runner",
+        ]);
+      }
       if (scenarios[scenario].nodes && scenario !== "ssh-window") {
         await scope.exec(runner, ["pnpm", "build:plugin-sandbox"]);
       }
@@ -688,16 +701,6 @@ export function createRuntime(root, engine, controller, signal) {
         );
       } else if (scenario === "plugin-stop") {
         const { run, initialProtected } = scope.ssh;
-        await run.exec(runner, [
-          "pnpm",
-          "exec",
-          "vite",
-          "build",
-          "--mode",
-          "workers",
-          "--configLoader",
-          "runner",
-        ]);
         await runPluginStopCases(run, initialProtected, (environment) =>
           test(scope, scenario, files, environment, ["--experimental-transform-types"]),
         );
