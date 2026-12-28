@@ -16,6 +16,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   assert.equal(process.env.SD_SSH_READY, "pipeline");
   const testCase = process.env.SD_PIPELINE_CASE;
   assert.ok(testCase);
+  const symfony = testCase === "symfony";
   const hook = registerSourceImports();
   const [
     { createSession },
@@ -58,13 +59,19 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     await rm(directory, { recursive: true, force: true });
   });
   const chat = session.openChat("Pipeline");
-  session.setServers(chat, [target.id], session.snapshot().revision);
+  const stageId = "test-stage";
+  session.setServers(
+    chat,
+    symfony ? [target.id, stageId] : [target.id],
+    session.snapshot().revision,
+  );
   const scope = session.actionScope(session.contextScope(chat), [target.alias]);
   assert.ok(scope);
   const catalog = createCatalog(parseManifest);
   const revisions = new Map<string, string>();
   const tools = ["cat", "head", "grep", "sort", "tail"];
   if (testCase === "checked") tools.push("hostname", "ps", "printenv", "ssh-exec");
+  if (symfony) tools.push("docker-ps", "docker-inspect", "docker-logs", "docker-exec", "ls");
   for (const id of tools) {
     const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
     const manifest =
@@ -84,9 +91,9 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     maxValueBytes: 4096,
     describe: () => ({ chat: "Pipeline", target: target.alias }),
   });
-  const facts = (): Facts => ({
-    targetIds: new Set([target.id]),
-    grants: { serverIds: new Set([target.id]), containerDecisions: new Map() },
+  const facts = (owner = scope): Facts => ({
+    targetIds: new Set(symfony ? [target.id, stageId] : [target.id]),
+    grants: { serverIds: session.authorizedTargets(owner), containerDecisions: new Map() },
     resourceAccess: () => "deny",
     isTemplateAllowed: () => false,
   });
@@ -94,7 +101,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const approval = createApproval({
     current: (caller) => session.current(caller),
     binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
-    evaluate: (plan) => evaluate(plan, facts()),
+    evaluate: (plan) => evaluate(plan, facts(plan.scope)),
     revise: () => undefined,
     publish: () => assert.fail("Trusted reading must not ask for permission"),
     maxPending: 1,
@@ -106,6 +113,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const grepFile = testCase === "grep-file";
   assert.ok(
     testCase === "checked" ||
+      symfony ||
       privateRead ||
       privateHead ||
       privateGrepTail ||
@@ -125,6 +133,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       classifyOutput: (_plan, stream) => [stream === "stdout" ? "public" : "private"],
     }),
     ...(testCase !== "checked" &&
+      !symfony &&
       !privateRead &&
       !privateHead &&
       !grepFile &&
@@ -132,6 +141,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
         classifyOutput: (plan) => (plan.effect === "read" ? ["public"] : ["private"]),
       }),
     spawn(file, args, options) {
+      assert.equal(file, "/usr/bin/ssh");
       assert.equal(options.shell, false);
       dispatched.push(args.at(-1)!);
       return spawn(file, [...args], options);
@@ -181,10 +191,11 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       revision: string;
       args: Record<string, unknown>;
     },
+    owner: Scope = binding.scope,
   ) {
     const result = await handleToolCall(
       diagnostic,
-      binding,
+      { ...binding, scope: owner },
       callId,
       { tool: "execute_tool", ...input },
       guard,
@@ -192,6 +203,194 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     return JSON.parse(
       ("response" in result ? result.response : result).contentItems[0]!.text,
     ) as ActionReply;
+  }
+  if (symfony) {
+    const context = session.contextScope(chat);
+    const other = session.openChat("Other chat");
+    const call = (toolId: string, args: readonly unknown[]) => {
+      const tool = diagnostic.describe(scope, toolId);
+      assert.ok(tool?.checkedCommand && tool.revision, toolId);
+      return { toolId, revision: tool.revision, args };
+    };
+    const request = ({ toolId, revision, args }: ReturnType<typeof call>) => ({
+      tool: "execute_tool" as const,
+      toolId,
+      revision,
+      args: { target: target.alias, args },
+    });
+    const journal = (chatId = chat, serverId = target.id, after = 0) =>
+      session.terminal.read({
+        sessionId: scope.sessionId,
+        chatId,
+        serverId,
+        operationId: null,
+        after,
+      });
+    assert.deepEqual(diagnostic.selectedAliases?.(context), [target.alias, stageId]);
+    const list = request(call("docker-ps", ["-a"]));
+    assert.equal(diagnostic.actionScope?.(context, list), scope);
+    assert.equal(diagnostic.actionScope?.(session.contextScope(other), list), undefined);
+    session.setServers(other, [target.id], session.snapshot().revision);
+
+    let after = 0;
+    let calls = 0;
+    const docker = "docker --host=unix:///var/run/docker.sock";
+    const app = "/srv/Symfony's app";
+    const log = `${app}/var/log/prod.log`;
+    const quotedApp = "'/srv/Symfony'\\''s app";
+    const php = "a".repeat(64);
+    const worker = "c".repeat(64);
+    const checked = async (
+      input: ReturnType<typeof request>,
+      command: string,
+      expected: { stdout?: string; stderr?: string; code?: number; truncated?: true } = {},
+    ) => {
+      const owner = diagnostic.actionScope?.(context, input);
+      assert.ok(owner && owner === scope);
+      const result = await executePublic(`symfony-${++calls}`, input, owner);
+      assert.equal(dispatched.length, calls);
+      assert.equal(dispatched.at(-1), command);
+      assert.ok("output" in result && result.output, JSON.stringify(result).slice(0, 300));
+      const { output } = result;
+      const code = expected.code ?? 0;
+      assert.equal(result.status, code === 0 ? "ok" : "error");
+      assert.equal(output.code, code);
+      assert.equal(output.truncated, expected.truncated);
+      const page = journal(chat, target.id, after);
+      assert.ok(page && page.droppedThrough === 0);
+      assert.equal(page.nextAfter, page.latest);
+      after = page.nextAfter;
+      const { entries } = page;
+      assert.deepEqual(
+        entries.flatMap(({ event }) => (event.kind === "sent" ? [event.dispatch] : [])),
+        [{ kind: "ssh", command: dispatched.at(-1) }],
+      );
+      assert.equal(new Set(entries.map(({ operation }) => operation.id)).size, 1);
+      const finish = entries.at(-1)?.event;
+      assert.ok(finish?.kind === "finish");
+      assert.equal(finish.outcome.delivery, "sent");
+      assert.equal(finish.outcome.status, code === 0 ? "ok" : "error");
+      assert.equal(finish.outcome.exitCode, code);
+      assert.equal(finish.outcome.reason, null);
+      function stream(name: TerminalStream) {
+        return entries
+          .map(({ event }) => (event.kind === "output" && event.stream === name ? event.text : ""))
+          .join("");
+      }
+      const stdout = output.stdout?.value ?? "";
+      const stderr = output.stderr?.value ?? "";
+      assert.equal(stdout, expected.stdout ?? stream("stdout"));
+      assert.equal(stream("stdout"), stdout);
+      const fullStderr = expected.stderr ?? "";
+      const stderrBudget = 128 * 1024 - Buffer.byteLength(stdout);
+      assert.equal(stderr, expected.truncated ? fullStderr.slice(0, stderrBudget) : fullStderr);
+      assert.equal(stream("stderr"), fullStderr);
+      assert.equal(journal(other)?.entries.length ?? 0, 0);
+      assert.equal(journal(chat, stageId)?.entries.length ?? 0, 0);
+      return stdout;
+    };
+    const ps = `exec ${docker} ps '-a'`;
+    const firstList = await checked(list, ps);
+    assert.match(firstList, new RegExp(`^${php.slice(0, 12)}\\tsymfony-php\\tUp\\tphp$`, "m"));
+    assert.match(
+      firstList,
+      new RegExp(`^${worker.slice(0, 12)}\\tsymfony-worker\\tExited \\(1\\)\\tworker$`, "m"),
+    );
+    async function inspect(name: string, id: string, status: string, exitCode: number) {
+      const stdout = await checked(
+        request(call("docker-inspect", [name])),
+        `exec ${docker} container inspect -- '${name}'`,
+      );
+      const [container] = JSON.parse(stdout) as { Id: string }[];
+      assert.deepEqual(container, {
+        Id: id,
+        Config: { WorkingDir: app, Env: ["APP_SECRET=synthetic-dk03"] },
+        State: { Status: status, ExitCode: exitCode },
+      });
+      return container.Id;
+    }
+    const phpId = await inspect("php", php, "running", 0);
+    const workerId = await inspect("worker", worker, "exited", 1);
+    const inside = (toolId: string, args: string[]) =>
+      call("docker-exec", [phpId, call(toolId, args)]);
+    const exec = `${docker} exec -- '${phpId}'`;
+    const listing = await checked(
+      request(inside("ls", ["-1", `${app}/var/log`])),
+      `exec ${exec} ls '-1' -- ${quotedApp}/var/log'`,
+      { stdout: "prod.log\n" },
+    );
+    const cat = inside("cat", [`${app}/var/log/${listing.trim()}`]);
+    for (const [pattern, stdout] of [
+      ["| checkout: ERROR", "request | checkout: ERROR latest\n"],
+      ["| checkout: CRITICAL", ""],
+    ] as const) {
+      await checked(
+        request(call("_pipeline", [cat, call("grep", ["-F", pattern]), call("tail", ["-n", "1"])])),
+        `${exec} cat -- ${quotedApp}/var/log/prod.log' 2>/dev/null | grep '-F' -- '${pattern}' 2>/dev/null | tail '-n' '1' 2>/dev/null`,
+        { stdout },
+      );
+    }
+    await checked(
+      request(inside("head", ["-n", "1", log])),
+      `exec ${exec} head '-n' '1' -- ${quotedApp}/var/log/prod.log'`,
+      {
+        code: 127,
+        stdout: "",
+        stderr: 'OCI runtime exec failed: exec: "head": executable file not found in $PATH\n',
+      },
+    );
+    const logs = (id: string) => request(call("docker-logs", ["--since=24h", "--tail=500", id]));
+    const logCommand = (id: string) => `exec ${docker} logs '--since=24h' '--tail=500' -- '${id}'`;
+    await checked(logs(workerId), logCommand(workerId), {
+      stdout: "",
+      stderr: "Symfony worker: synthetic queue failure\n" + "x".repeat(128 * 1024) + "\n",
+      truncated: true,
+    });
+    await checked(logs(phpId), logCommand(phpId), {
+      stdout: "",
+      stderr: "Symfony PHP: synthetic checkout failure\n",
+    });
+    await checked(logs(phpId), logCommand(phpId), {
+      code: 1,
+      stdout: "",
+      stderr: `Error response from daemon: No such container: ${phpId}\n`,
+    });
+    const replacement = "b".repeat(64);
+    const nextList = await checked(list, ps);
+    assert.match(
+      nextList,
+      new RegExp(`^${replacement.slice(0, 12)}\\tsymfony-php\\tUp\\tphp$`, "m"),
+    );
+    assert.equal(nextList.includes(phpId.slice(0, 12)), false);
+    const replacementId = await inspect("php", replacement, "running", 0);
+    await checked(logs(replacementId), logCommand(replacementId), {
+      stdout: "Symfony PHP: replacement ready\n",
+    });
+
+    const invalid = await executePublic(
+      "symfony-invalid",
+      request(inside("cat", ["relative.log"])),
+    );
+    assert.equal(invalid.status, "denied");
+    assert.equal(invalid.code, "INVALID");
+    assert.equal(journal(chat, target.id, after)?.entries.length, 0);
+    session.setServers(chat, [stageId], session.snapshot().revision);
+    assert.equal(scope.signal.revoked, true);
+    assert.deepEqual(diagnostic.selectedAliases?.(context), [stageId]);
+    assert.equal(diagnostic.actionScope?.(context, list), undefined);
+    const revoked = await executePublic("symfony-revoked", list);
+    assert.equal(revoked.status, "denied");
+    assert.equal(dispatched.length, calls);
+    assert.equal(journal(chat, target.id, after)?.entries.length, 0);
+    const records = await audit.entries({});
+    assert.equal(records.length, calls);
+    assert.ok(
+      records.every(
+        (entry) => entry.type === "SSH" && entry.stdout === undefined && entry.stderr === undefined,
+      ),
+    );
+    assert.equal(JSON.stringify(records).includes("synthetic-dk03"), false);
+    return;
   }
   if (testCase === "checked") {
     const other = session.openChat("Other chat");

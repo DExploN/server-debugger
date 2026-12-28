@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { checkAccessLogs, expectedProtectedBytes } from "./seed.mjs";
 
 const prod = "server-1";
@@ -21,6 +22,7 @@ export async function runPipelineCases(run, test) {
     "private-grep-tail",
     "grep-file",
     "checked",
+    "symfony",
   ]) {
     if (scenario === "checked") {
       const code = await run.exec(prod, [
@@ -42,8 +44,21 @@ export async function runPipelineCases(run, test) {
       ]);
       assert.equal(code, "0");
     }
+    if (scenario === "symfony") {
+      const input = await readFile(
+        new URL("../fixtures/remote/symfony-docker.pl", import.meta.url),
+        "utf8",
+      );
+      await run.exec(
+        prod,
+        ["sh", "-ec", 'umask 077; cat > "$1"; chmod 700 "$1"', "sh", `${fixtures}/docker`],
+        { input },
+      );
+    }
     await test([`SD_PIPELINE_CASE=${scenario}`]);
-    await checkAccessLogs(run, 1);
-    assert.equal(await run.readProtected(prod), expectedProtectedBytes);
+    await checkAccessLogs(run, run.nodes);
+    for (const service of [prod, "server-2"]) {
+      assert.equal(await run.readProtected(service), expectedProtectedBytes);
+    }
   }
 }

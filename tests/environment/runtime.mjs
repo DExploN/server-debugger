@@ -35,7 +35,6 @@ const reusableSshScenarios = new Set([
   "ready-two",
   "ssh-exec",
   "paths",
-  "pipeline",
   "plugin-stop",
   "sessions",
 ]);
@@ -559,6 +558,9 @@ export function createRuntime(root, engine, controller, signal) {
             await run.exec("server-1", ["install", "/usr/bin/ls", "/usr/bin/cat", utilityPath]);
           }
           const { aliases, configPath } = await prepareSsh(run, nodes, (service) => {
+            if (scenario === "pipeline" && service === "server-1") {
+              return ["-o", "SetEnv=PATH=/home/tester/fixtures:/usr/bin:/bin"];
+            }
             if (!window) return [];
             return [
               "-E",

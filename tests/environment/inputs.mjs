@@ -166,7 +166,8 @@ export function workspaceMounts(root = process.cwd(), onFile) {
       kind !== "file" &&
       !extensions.has(extname(name)) &&
       !name.endsWith(".Dockerfile") &&
-      relativePath !== join("tests", "fixtures", "codex", "frames.jsonl")
+      relativePath !== join("tests", "fixtures", "codex", "frames.jsonl") &&
+      relativePath !== join("tests", "fixtures", "remote", "symfony-docker.pl")
     ) {
       return;
     }
