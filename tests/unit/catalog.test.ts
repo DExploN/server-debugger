@@ -250,7 +250,7 @@ test("catalog is not authority", async ({ profile }) => {
           toolId: "hostname",
           identity: JSON.stringify([
             { kind: "utility", toolId: "hostname", revision: tool.revision, args: [] },
-            [JSON.stringify([3, "hostname", "/usr/bin/hostname", ["-I", "-f", "-s"]])],
+            [JSON.stringify(["4", "hostname", "/usr/bin/hostname", ["-I", "-f", "-s"]])],
           ]),
         },
       }),
@@ -553,7 +553,7 @@ async function checkFilePlan(profile: string, manifest: typeof catManifest | typ
               { kind: "utility", toolId: manifest.id, revision: tool.revision, args: [path] },
               [
                 JSON.stringify([
-                  3,
+                  "4",
                   manifest.id,
                   `/usr/bin/${manifest.id}`,
                   manifest.allowedArgs.toSorted(),
@@ -602,7 +602,7 @@ test("internal command preparation binds target, revisions and the host repeat k
   const headRevision = catalog.describe(scope, "head")!.revision;
   const request = {
     toolId: "_pipeline",
-    revision: "1",
+    revision: "2",
     args: {
       target: prod.alias,
       args: [
@@ -626,7 +626,7 @@ test("internal command preparation binds target, revisions and the host repeat k
     input: {
       targetId: prod.id,
       target: prod.alias,
-      command: { kind: "pipeline", toolId: "_pipeline", revision: "1", args: request.args.args },
+      command: { kind: "pipeline", toolId: "_pipeline", revision: "2", args: request.args.args },
     },
   });
   if (prepared.status !== "prepared") throw new Error("Expected prepared command");
@@ -671,7 +671,7 @@ test("internal command preparation binds target, revisions and the host repeat k
   expect(prepare("call", request, guard)).toEqual({ status: "denied", code: "STALE" });
   expect(diagnostic.describe(scope, "pipeline")).toBeUndefined();
   expect(diagnostic.describe(scope, "_pipeline")).toMatchObject({
-    revision: "1",
+    revision: "2",
     input: { required: ["target", "args"], additionalProperties: false },
   });
   const head = diagnostic.describe(scope, "head")!;
@@ -705,7 +705,7 @@ test("Codex checks repeats and preserves an in-flight command across unrelated t
   });
   const command = {
     toolId: "_pipeline",
-    revision: "1",
+    revision: "2",
     args: {
       target: prod.alias,
       args: [
@@ -903,7 +903,7 @@ test("checked command catalog rejects widened declarations and validates every c
   const guard = { current: () => true, subscribe: () => () => {} };
   const command = (toolId: string, args: readonly unknown[]) => ({
     toolId,
-    revision: toolId === "_pipeline" ? "1" : catalog.describe(scope, toolId)!.revision,
+    revision: toolId === "_pipeline" ? "2" : catalog.describe(scope, toolId)!.revision,
     args,
   });
   const request = (id: string, { toolId, revision, args }: ReturnType<typeof command>) =>
@@ -920,7 +920,9 @@ test("checked command catalog rejects widened declarations and validates every c
       command("grep", ["-o", "123"]),
     ]),
   };
-  expect(request("pid", command("ps", ["-p", pid]))).toMatchObject({
+  expect(
+    request("private-pattern", command("grep", ["-F", pid, "/var/log/app.log"])),
+  ).toMatchObject({
     status: "denied",
     code: "INVALID",
     reason: expect.stringContaining("process arguments"),
@@ -929,7 +931,7 @@ test("checked command catalog rejects widened declarations and validates every c
     _concat: [
       "/var/log/",
       { _substitution: command("hostname", ["unwanted-operand"]) },
-      { _raw: "/*.log" },
+      { _raw: "/app.log" },
     ],
   };
   expect(request("bad-child", command("ls", [badPath]))).toMatchObject({

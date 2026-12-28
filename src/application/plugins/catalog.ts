@@ -9,7 +9,7 @@ import {
   matchesReadUtility,
 } from "../../domain/action";
 import { pipelineInput } from "../pipeline-contract";
-import { isReadCommandId, readCommandRules } from "../../domain/read-command";
+import { isReadCommandId, readCommandRevision, readCommandRules } from "../../domain/read-command";
 import type { Scope } from "../session";
 
 export const sshExecId = "ssh-exec";
@@ -85,7 +85,8 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       if (spec.program ? !bundle : !supported || bundle) {
         return { code: "UNSUPPORTED", message: "Unsupported plugin implementation" } as const;
       }
-      const revision = String(++generation);
+      const publication = String(++generation);
+      const revision = spec.allowedArgs ? `${readCommandRevision}-${publication}` : publication;
       const contents = JSON.stringify([spec, edition, bundle]);
       const tool: PublishedTool = { ...spec, revision, ...(edition && { edition }) };
       return {

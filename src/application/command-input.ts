@@ -1,5 +1,6 @@
 import type { CommandArgument, CommandCall, CommandInput, CommandPart } from "../contracts/command";
 import { hasFields } from "./fields";
+import { rawPathPattern } from "../domain/read-command";
 import { utf8Size } from "../domain/disclosure";
 
 const limits = {
@@ -24,7 +25,7 @@ function object(properties: Record<string, unknown>) {
   };
 }
 
-const raw = object({ _raw: { ...text, minLength: 1 } });
+const raw = object({ _raw: { ...text, minLength: 1, pattern: rawPathPattern } });
 const substitution = object({ _substitution: { $ref: "#/$defs/call" } });
 const part = { anyOf: [text, raw, substitution] };
 const words = {

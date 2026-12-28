@@ -1,6 +1,6 @@
 import { ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -124,28 +124,6 @@ test.each(["with space.log", "single'quote.log", "-n.log", "log; printf unexpect
 const validTail = tailPlan("/fixture/logs/access.log");
 const { action, ...tail } = validTail;
 
-const maskCommand = [
-  "exec /usr/bin/env -i LC_ALL=C /usr/bin/bash -c 'shopt -s nullglob globskipdots || exit 65",
-  "args=()",
-  "overflow=0",
-  "append_mask() {",
-  '  if (( $# == 0 )); then printf "%s\\n" "Path mask did not match any files" >&2; exit 64; fi',
-  "  if (( overflow || ${#args[@]} + $# > 256 )); then overflow=1; return; fi",
-  '  args+=("$@")',
-  "}",
-  'limit() { printf "%s\\n" "Expanded command exceeds argument limits" >&2; exit 65; }',
-  "args+=('\\''-d'\\'')",
-  "args+=(--)",
-  "append_mask '\\''/fixture dir/'\\''[a-c]*.log",
-  "if (( overflow || ${#args[@]} > 256 )); then limit; fi",
-  "bytes=0",
-  'for arg in "${args[@]}"; do',
-  "  (( bytes += ${#arg} + 1 ))",
-  "  if (( ${#arg} > 4095 || bytes > 65536 )); then limit; fi",
-  "done",
-  'exec /usr/bin/ls "${args[@]}"' + "'",
-].join("\n");
-
 function commandFixture(manifest: unknown, ...children: unknown[]) {
   const session = createSession([target], "ssh-output");
   const chat = session.openChat("Checked commands");
@@ -166,7 +144,7 @@ function commandFixture(manifest: unknown, ...children: unknown[]) {
       classify: (_scope, source) =>
         source.kind === "pipeline" &&
         source.args[0]?.toolId === "cat" &&
-        source.args[0].args[0] === "/var/run/app.pid"
+        source.args[0].args[0] === "/var/log/public-pattern"
           ? "public"
           : source.toolId === "hostname"
             ? "public"
@@ -176,7 +154,7 @@ function commandFixture(manifest: unknown, ...children: unknown[]) {
   );
   const call = (toolId: string, args: readonly unknown[]) => ({
     toolId,
-    revision: toolId === "_pipeline" ? "1" : revisions.get(toolId)!,
+    revision: toolId === "_pipeline" ? "2" : revisions.get(toolId)!,
     args,
   });
   return {
@@ -207,10 +185,10 @@ test.each([
     command: "exec /usr/bin/ls '-d' -- '/fixture dir/[a-c]*.log'",
   },
   {
-    name: "ls mask",
+    name: "ls static raw fragment",
     manifest: ls,
-    args: ["-d", { _concat: ["/fixture dir/", { _raw: "[a-c]*.log" }] }],
-    command: maskCommand,
+    args: ["-d", { _concat: ["/fixture dir/", { _raw: "app.log" }] }],
+    command: "exec /usr/bin/ls '-d' -- '/fixture dir/app.log'",
   },
   {
     name: "cat separate",
@@ -340,45 +318,44 @@ function assertPrepared(
 }
 
 test("maps checked compositions to exact SSH commands", async () => {
-  const expected = (await readFile(new URL("../fixtures/checked-ssh.txt", import.meta.url), "utf8"))
-    .trimEnd()
-    .split("\n===\n");
   const { session, scope, catalog, call, prepareCall } = commandFixture(
     ls,
     cat,
     head,
-    sort,
     hostname,
     grep,
-    ps,
   );
   onTestFinished(() => session.close());
-  const listing = call("ls", ["-lat", "/var/log"]);
-  const host = { _substitution: call("hostname", []) };
+  const hostnameCall = call("hostname", ["-s"]);
+  const host = { _substitution: hostnameCall };
+  const stages = [call("cat", ["/var/log/public-pattern"]), call("head", ["-n", "1"])];
   const requests = [
-    listing,
-    call("_pipeline", [listing, call("head", ["-n", "20"])]),
-    call("_pipeline", [call("cat", ["/var/log/app.log"]), call("sort", ["-u"])]),
-    call("grep", ["-F", host, "/var/log/app.log"]),
-    call("grep", ["-o", "user_id=[0-9]\\+", { _concat: ["/var/log/", host, { _raw: "/*.log" }] }]),
-    call("ps", [
-      "-p",
-      {
-        _substitution: call("_pipeline", [
-          call("cat", ["/var/run/app.pid"]),
-          call("head", ["-n", "1"]),
-        ]),
-      },
-    ]),
-  ];
-  expect(expected).toHaveLength(requests.length);
-  const frames = [
-    "",
-    "pipeline call1 start\npipeline call1 end 0 ls=0 head=0\n",
-    "pipeline call1 start\npipeline call1 end 0 cat=0 sort=0\n",
-    "",
-    "",
-    "pipeline call2 start\npipeline call2 end 0 cat=0 head=0\nStarting ps call1\n",
+    { request: hostnameCall, command: "exec /usr/bin/hostname '-s'" },
+    {
+      request: call("_pipeline", stages),
+      command:
+        "/usr/bin/cat -- '/var/log/public-pattern' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null",
+    },
+    {
+      request: call("grep", ["-F", host, "/var/log/app.log"]),
+      command: `/usr/bin/grep '-F' -- "$(/usr/bin/hostname '-s' 2>/dev/null)" '/var/log/app.log' 2>/dev/null`,
+    },
+    {
+      request: call("grep", [
+        "-o",
+        "user_id=[0-9]\\+",
+        { _concat: ["/var/log/", host, { _raw: "/app.log" }] },
+      ]),
+      command: `/usr/bin/grep '-o' -- 'user_id=[0-9]\\+' '/var/log/'"$(/usr/bin/hostname '-s' 2>/dev/null)"'/app.log' 2>/dev/null`,
+    },
+    {
+      request: call("grep", [
+        "-F",
+        { _substitution: call("_pipeline", stages) },
+        "/var/log/app.log",
+      ]),
+      command: `/usr/bin/grep '-F' -- "$(/usr/bin/cat -- '/var/log/public-pattern' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null)" '/var/log/app.log' 2>/dev/null`,
+    },
   ];
   async function executePublic(index: string, request: ReturnType<typeof call>, spawn: SshSpawn) {
     const invokeTool = createToolInvoker(
@@ -409,13 +386,15 @@ test("maps checked compositions to exact SSH commands", async () => {
       ("response" in result ? result.response : result).contentItems[0]!.text,
     ) as object;
   }
-  for (const [index, request] of requests.entries()) {
+  const sent: string[] = [];
+  for (const [index, { request, command }] of requests.entries()) {
     const prepared = prepareCall(request, String(index));
     assertPrepared(prepared);
     const { child, spawn } = transport();
     spawn.mockImplementation(() => {
       queueMicrotask(() => {
-        if (index > 0) child.stderr.end(`${frames[index]}checked exit=0\n`);
+        child.stdout.end(index === 0 ? "fixture\n" : "");
+        child.stderr.end();
         child.emit("close", 0, null);
       });
       return child;
@@ -426,46 +405,12 @@ test("maps checked compositions to exact SSH commands", async () => {
         : await startReadCommand(target, prepared, { spawn });
     expect(result).toMatchObject({ status: "ok" });
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls[0]?.[1].at(-1)).toBe(expected[index]);
+    const actual = spawn.mock.calls[0]?.[1].at(-1);
+    expect(actual).toBe(command);
+    sent.push(actual!);
   }
-  for (const [index, stderr] of [
-    "checked exit=0\n",
-    "pipeline call1 start\npipeline call1 end 0 ls=0\nchecked exit=0\n",
-    "pipeline call1 start\npipeline call1 end 0 head=0 ls=0\nchecked exit=0\n",
-  ].entries()) {
-    const prepared = prepareCall(requests[1]!, `invalid-frame-${index}`);
-    assertPrepared(prepared);
-    const { child, spawn } = transport();
-    spawn.mockImplementation(() => {
-      queueMicrotask(() => {
-        child.stderr.end(stderr);
-        child.emit("close", 0, null);
-      });
-      return child;
-    });
-    expect(await startReadCommand(target, prepared, { spawn })).toMatchObject({
-      status: "partial",
-    });
-  }
-
-  for (const [index, [trace, code, status]] of (
-    [
-      ["Starting ps call1\n", 1, "partial"],
-      ["pipeline call2 start\npipeline call2 end 1 cat=1\n", 67, "error"],
-    ] as const
-  ).entries()) {
-    const prepared = prepareCall(requests[5]!, `failed-consumer-${index}`);
-    assertPrepared(prepared);
-    const { child, spawn } = transport();
-    spawn.mockImplementation(() => {
-      queueMicrotask(() => {
-        child.stderr.end(`${trace}checked exit=${code}\n`);
-        child.emit("close", code, null);
-      });
-      return child;
-    });
-    expect(await startReadCommand(target, prepared, { spawn })).toMatchObject({ status });
-  }
+  expect(sent[2]).toContain(`"$(${sent[0]!.slice("exec ".length)} 2>/dev/null)"`);
+  expect(sent[4]).toContain(`"$(${sent[1]})"`);
 
   const { spawn } = transport();
   const forbidden = await executePublic(
@@ -481,36 +426,36 @@ test("maps checked compositions to exact SSH commands", async () => {
   expect(spawn).not.toHaveBeenCalled();
 });
 
-test("validates hostname before feeding a pipeline and declines composed address lists", async () => {
-  const { session, call, prepareCall } = commandFixture(hostname, head);
+test("rejects unsupported compositions and stale commands before transport", () => {
+  const { session, call, prepareCall } = commandFixture(cat, head, hostname, ps, sort);
   onTestFinished(() => session.close());
-  const pipeline = (args: readonly string[]) =>
-    call("_pipeline", [call("hostname", args), call("head", ["-n", "1"])]);
-  expect(prepareCall(pipeline(["-I"]), "addresses")).toMatchObject({
-    status: "denied",
-    code: "INVALID",
-  });
-
-  const directory = await mkdtemp(join(tmpdir(), "sd-hostname-stage-"));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  const fixture = join(directory, "hostname");
-  await writeFile(fixture, "#!/bin/sh\nprintf '%s\\n' 'invalid name'\n", { mode: 0o700 });
-  const prepared = prepareCall(pipeline([]), "invalid-name");
-  assertPrepared(prepared);
-  const result = await startReadCommand(target, prepared, {
-    spawn: (_file, args) =>
-      spawn("/usr/bin/bash", ["-c", args.at(-1)!.replace("/usr/bin/hostname", fixture)], {
-        env: {},
-      }),
-  });
-  expect(result).toMatchObject({
-    status: "error",
-    stderr: { value: expect.stringContaining("hostname=66") },
-  });
-  expect(result).not.toMatchObject({ stderr: { value: expect.stringContaining("head=") } });
+  const host = { _substitution: call("hostname", []) };
+  const read = call("cat", ["/fixture/file"]);
+  const pipeline = call("_pipeline", [read, call("head", ["-n", "1"])]);
+  for (const [index, denied] of [
+    call("_pipeline", [call("hostname", ["-I"]), call("head", ["-n", "1"])]),
+    call("_pipeline", [read, call("sort", ["-u"])]),
+    call("cat", [host]),
+    call("ps", ["-p", host]),
+    call("head", ["-n", host, "/fixture/file"]),
+  ].entries()) {
+    expect(prepareCall(denied, `invalid-${index}`)).toMatchObject({
+      status: "denied",
+      code: "INVALID",
+    });
+  }
+  for (const [index, stale] of [
+    { ...pipeline, revision: "1" },
+    { ...pipeline, args: [{ ...read, revision: "1" }, pipeline.args[1]] },
+  ].entries()) {
+    expect(prepareCall(stale, `stale-${index}`)).toMatchObject({
+      status: "denied",
+      code: "STALE",
+    });
+  }
 });
 
-test.each(["/file with space*", "/bad[9-0]", "/file[", "/first\nsecond"])(
+test.each(["/var/log/*.log", "/file with space*", "/bad[9-0]", "/file[", "/first\nsecond"])(
   "rejects invalid raw mask %j during command preparation",
   (raw) => {
     const { session, prepare } = commandFixture(ls);

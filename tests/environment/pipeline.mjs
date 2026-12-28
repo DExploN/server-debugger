@@ -8,11 +8,10 @@ export async function runPipelineCases(run, test) {
   await run.exec(prod, [
     "sh",
     "-ec",
-    `umask 077; printf "PRIVATE_INTERMEDIATE\\none earlier\\none\\n" > "$1"; /usr/bin/perl -e 'print "match | > first\\nmiss\\nmatch | > third\\n", "match | > outside\\n" x 2000' > "$2"; printf "3 CRITICAL third\\n1 CRITICAL first\\n3 CRITICAL third\\n2 CRITICAL second\\n4 INFO ignored\\n" > "$3"`,
+    `umask 077; printf "PRIVATE_INTERMEDIATE\\none earlier\\none\\n" > "$1"; /usr/bin/perl -e 'print "match | > first\\nmiss\\nmatch | > third\\n", "match | > outside\\n" x 10000' > "$2"; test "$(wc -c < "$2")" -gt 131072`,
     "sh",
     `${fixtures}/pipeline-one`,
     `${fixtures}/input ' ;.env`,
-    `${fixtures}/pipeline-sort`,
   ]);
   for (const scenario of [
     "read",
@@ -21,28 +20,27 @@ export async function runPipelineCases(run, test) {
     "private-head",
     "private-grep-tail",
     "grep-file",
-    "sort-lines",
     "checked",
   ]) {
     if (scenario === "checked") {
-      await run.exec(prod, [
+      const code = await run.exec(prod, [
         "sh",
-        "-ec",
+        "-c",
         `
+        set -e
         umask 077
         cd "$1"
-        mkdir -p -- "$(hostname)" 'literal*' literal-other
-        printf 'user_id=123\\n' > "$(hostname)/app.log"
-        printf 'user_id=234\\n' > 'literal*/app.log'
-        printf 'user_id=999\\n' > literal-other/app.log
-        printf 'literal*\\n' > literal-directory
-        printf '1\\nignored\\n' > valid-pid
-        printf '0\\0001\\n' > nul-pid
-        /usr/bin/perl -e 'print "1", "\\n" x 4096' > oversized-pid
+        printf "%s\\n" "a b* ' ;" > literal-directory
+        printf "%s\\n" "literal path matched" > "prefix-a b* ' ;-suffix"
+        test ! -e absent-input
+        set +e
+        /usr/bin/cat -- absent-input 2>/dev/null | /usr/bin/head -n 1
+        printf '%s' "$?"
       `,
         "sh",
         fixtures,
       ]);
+      assert.equal(code, "0");
     }
     await test([`SD_PIPELINE_CASE=${scenario}`]);
     await checkAccessLogs(run, 1);

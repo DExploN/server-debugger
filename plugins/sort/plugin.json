@@ -1,7 +1,7 @@
 {
   "id": "sort",
   "name": "Sort lines",
-  "description": "Sort the previous pipeline stage output with system sort.",
+  "description": "Unavailable because system sort can write temporary files.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": ["-r", "-u", "-n", "-h", "-f", "-k", "-t"],

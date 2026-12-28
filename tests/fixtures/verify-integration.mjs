@@ -43,7 +43,6 @@ export const integrationCases = {
       "private-head",
       "private-grep-tail",
       "grep-file",
-      "sort-lines",
       "checked",
     ],
   ),

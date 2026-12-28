@@ -64,7 +64,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const catalog = createCatalog(parseManifest);
   const revisions = new Map<string, string>();
   const tools = ["cat", "head", "grep", "sort", "tail"];
-  if (testCase === "checked") tools.push("ls", "hostname", "ps", "printenv");
+  if (testCase === "checked") tools.push("hostname", "ps", "printenv", "ssh-exec");
   for (const id of tools) {
     const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
     const manifest =
@@ -104,14 +104,12 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const privateHead = testCase === "private-head";
   const privateGrepTail = testCase === "private-grep-tail";
   const grepFile = testCase === "grep-file";
-  const sortLines = testCase === "sort-lines";
   assert.ok(
     testCase === "checked" ||
       privateRead ||
       privateHead ||
       privateGrepTail ||
       grepFile ||
-      sortLines ||
       testCase === "read" ||
       testCase === "limited",
   );
@@ -130,7 +128,6 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       !privateRead &&
       !privateHead &&
       !grepFile &&
-      !sortLines &&
       !privateGrepTail && {
         classifyOutput: (plan) => (plan.effect === "read" ? ["public"] : ["private"]),
       }),
@@ -162,8 +159,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
           if (source.toolId === "hostname") return "public";
           const first = source.kind === "pipeline" ? source.args[0] : source;
           if (first?.toolId !== "cat" || first.args.length !== 1) return "private";
-          if (first.args[0] === `${fixtures}/secret-pid`) return "secret";
-          return ["literal-directory", "valid-pid", "nul-pid", "oversized-pid", "absent-pid"].some(
+          return ["literal-directory", "absent-input"].some(
             (name) => first.args[0] === `${fixtures}/${name}`,
           )
             ? "public"
@@ -200,7 +196,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     session.setServers(other, [target.id], session.snapshot().revision);
     const call = (toolId: string, args: readonly unknown[]) => ({
       toolId,
-      revision: toolId === "_pipeline" ? "1" : revisions.get(toolId)!,
+      revision: toolId === "_pipeline" ? "2" : revisions.get(toolId)!,
       args,
     });
     const input = ({ toolId, revision, args }: ReturnType<typeof call>) => ({
@@ -209,89 +205,62 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       args: { target: target.alias, args },
     });
     const read = (name: string) => call("cat", [`${fixtures}/${name}`]);
-    const pid = (name: string, headArgs = ["-n", "1"]) =>
-      call("ps", [
-        "-p",
-        { _substitution: call("_pipeline", [read(name), call("head", headArgs)]) },
-        "-o",
-        "pid",
-        "--no-headers",
-      ]);
-    const pattern = "user_id=[0-9]\\+";
+    const head = (count: string) => call("head", ["-n", count]);
+    const source = (name: string) => ({ _substitution: read(name) });
+    const host = { _substitution: call("hostname", []) };
     const commands = [
       {
-        name: "listing",
-        request: call("_pipeline", [call("ls", ["-lat", fixtures]), call("head", ["-n", "2"])]),
-        stdout: /^total \d+\n[^\n]+\n$/,
-        stderr: /pipeline call1 end 0 ls=0 head=0\n/,
+        name: "large",
+        request: call("_pipeline", [call("cat", [`${fixtures}/input ' ;.env`]), head("10")]),
+        command: `/usr/bin/cat -- '${fixtures}/input '\\'' ;.env' 2>/dev/null | /usr/bin/head '-n' '10' 2>/dev/null`,
+        stdout: "match | > first\nmiss\nmatch | > third\n" + "match | > outside\n".repeat(7),
+        code: 0,
       },
       {
-        name: "hostname-mask",
-        request: call("grep", [
-          "-o",
-          pattern,
-          {
-            _concat: [`${fixtures}/`, { _substitution: call("hostname", []) }, { _raw: "/*.log" }],
-          },
-        ]),
-        stdout: /^user_id=123\n$/,
+        name: "missing-stage",
+        request: call("_pipeline", [read("absent-input"), head("1")]),
+        command: `/usr/bin/cat -- '${fixtures}/absent-input' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null`,
+        stdout: "",
+        code: 0,
       },
       {
-        name: "no-match",
-        request: call("grep", [
-          "-F",
-          { _substitution: call("hostname", []) },
-          `${fixtures}/literal-directory`,
-        ]),
-        stdout: /^$/,
-        code: 1,
-        stderr: /Starting grep\nchecked exit=1\n/,
-      },
-      {
-        name: "literal-mask",
-        request: call("grep", [
-          "-o",
-          pattern,
+        name: "literal-substitution",
+        request: call("cat", [
           {
             _concat: [
-              `${fixtures}/`,
-              { _substitution: read("literal-directory") },
-              { _raw: "/*.log" },
+              `${fixtures}/prefix-`,
+              { _substitution: call("_pipeline", [read("literal-directory"), head("1")]) },
+              { _raw: "-suffix" },
             ],
           },
         ]),
-        stdout: /^user_id=234\n$/,
+        command: `/usr/bin/cat -- '${fixtures}/prefix-'"$(/usr/bin/cat -- '${fixtures}/literal-directory' 2>/dev/null | /usr/bin/head '-n' '1' 2>/dev/null)"'-suffix' 2>/dev/null`,
+        stdout: "literal path matched\n",
+        code: 0,
       },
       {
-        name: "pid",
-        request: pid("valid-pid"),
-        stdout: /^\s*1\n$/,
-        stderr: /pipeline call2 end 0 cat=0 head=0\nStarting ps call1\n/,
+        name: "missing-source",
+        request: call("grep", ["-F", source("absent-input"), `${fixtures}/literal-directory`]),
+        command: `/usr/bin/grep '-F' -- "$(/usr/bin/cat -- '${fixtures}/absent-input' 2>/dev/null)" '${fixtures}/literal-directory' 2>/dev/null`,
+        stdout: "a b* ' ;\n",
+        code: 0,
       },
       {
-        name: "missing",
-        request: pid("absent-pid"),
-        stderr: /pipeline call2 end 1 cat=1\nSubstitution source failed \(1\); consumer skipped/,
-      },
-      {
-        name: "nul",
-        request: pid("nul-pid"),
-        stderr: /Substitution source contains an invalid byte; consumer skipped/,
-      },
-      {
-        name: "oversized",
-        request: pid("oversized-pid", ["-c", "4097"]),
-        stderr: /Substitution source output exceeded its limit; consumer skipped/,
+        name: "no-match",
+        request: call("grep", ["-F", "missing marker", `${fixtures}/literal-directory`]),
+        command: `exec /usr/bin/grep '-F' -- 'missing marker' '${fixtures}/literal-directory'`,
+        stdout: "",
+        code: 1,
       },
     ];
-    for (const { name, request, stdout, stderr, code } of commands) {
+    for (const { name, request, command, stdout, code } of commands) {
       const before = dispatched.length;
       const result = await executePublic(name, input(request));
       assert.equal(dispatched.length, before + 1);
-      assert.equal(result.status, stdout ? "ok" : "error", JSON.stringify(result));
-      if (code !== undefined) assert.equal(result.output?.code, code);
-      if (stdout) assert.match(result.output?.stdout?.value ?? "", stdout);
-      else assert.equal(result.output?.stdout, undefined);
+      assert.equal(result.status, "ok", JSON.stringify(result));
+      assert.equal(result.output?.code, code);
+      assert.equal(result.output?.stdout?.value ?? "", stdout);
+      assert.equal(dispatched.at(-1), command);
       const journal = (chatId: string): TerminalPage | undefined =>
         session.terminal.read({
           sessionId: scope.sessionId,
@@ -310,23 +279,56 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
           .filter(({ operation }) => operation.id === sent.operation.id)
           .map(({ event }) => (event.kind === "output" && event.stream === name ? event.text : ""))
           .join("");
-      if (stdout) assert.match(stream("stdout"), stdout);
-      if (stderr) assert.match(stream("stderr"), stderr);
-      if (!stdout) {
-        assert.equal(stream("stdout"), "");
-        assert.doesNotMatch(stream("stderr"), /Starting ps/);
-        if (name === "missing") assert.doesNotMatch(stream("stderr"), /head=/);
-      }
+      assert.equal(stream("stdout"), stdout);
+      assert.equal(stream("stderr"), "");
     }
-    assert.match(
-      JSON.stringify(await executePublic("private", input(pid("secret-pid")))),
-      /process arguments/,
-    );
-    const environment = call("grep", ["-F", { _substitution: call("printenv", ["SECRET"]) }, log]);
-    assert.match(
-      JSON.stringify(await executePublic("environment", input(environment))),
-      /Environment values are forbidden/,
-    );
+    for (const [name, request, code, reason] of [
+      [
+        "private",
+        call("grep", ["-F", source("secret-input"), log]),
+        "INVALID",
+        /process arguments/,
+      ],
+      [
+        "environment",
+        call("grep", ["-F", { _substitution: call("printenv", ["SECRET"]) }, log]),
+        "INVALID",
+        /Environment values are forbidden/,
+      ],
+      ["raw-mask", call("cat", [{ _raw: `${fixtures}/*.log` }]), "INVALID", /no shell masks/],
+      [
+        "sort",
+        call("_pipeline", [read("literal-directory"), call("sort", ["-u"])]),
+        "INVALID",
+        /temporary files/,
+      ],
+      ["pid", call("ps", ["-p", host]), "INVALID", /invalid value for -p/],
+      ["raw-source", call("grep", ["-F", { _substitution: "hostname" }, log]), "INVALID"],
+      [
+        "free-command-source",
+        call("grep", ["-F", { _substitution: call("ssh-exec", []) }, log]),
+        "UNAVAILABLE",
+      ],
+      [
+        "stale-pipeline",
+        { ...call("_pipeline", [read("literal-directory"), head("1")]), revision: "1" },
+        "STALE",
+      ],
+      [
+        "stale-source",
+        call("grep", [
+          "-F",
+          { _substitution: { ...read("literal-directory"), revision: "1" } },
+          log,
+        ]),
+        "STALE",
+      ],
+    ] as const) {
+      const denied = await executePublic(name, input(request));
+      if (name !== "stale-pipeline") assert.equal(denied.status, "denied", name);
+      assert.equal(denied.code, code, name);
+      if (reason) assert.match(JSON.stringify(denied), reason);
+    }
     assert.equal(dispatched.length, commands.length);
     assert.equal((await audit.entries({})).length, commands.length);
     return;
@@ -366,17 +368,10 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     : {
         key,
         toolId: "_pipeline",
-        revision: "1",
+        revision: "2",
         args: {
           target: target.alias,
-          args: sortLines
-            ? [
-                { ...stage("cat"), args: [`${fixtures}/pipeline-sort`] },
-                { ...stage("grep"), args: ["-F", "CRITICAL"] },
-                { ...stage("sort"), args: ["-ru"] },
-                { ...stage("head"), args: ["-n", "2"] },
-              ]
-            : stages,
+          args: stages,
         },
       };
   async function executeSdk(owner: Scope) {
@@ -473,7 +468,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     const values = Object.fromEntries(
       operator.columns.map(({ heading }, index) => [heading, operator.rows[0]?.cells[index]]),
     );
-    assert.match(String(values.stderr), /cat=0 grep=0 tail=0/);
+    assert.equal(values.stderr, "");
     assert.equal(values.stdout, "one\n");
     return;
   }
@@ -481,9 +476,6 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   if (grepFile) {
     assert.equal(output?.stdout?.value, "one earlier\none\n");
     assert.equal(output?.code, 0);
-    assert.equal(entries[0]?.stdout, undefined);
-  } else if (sortLines) {
-    assert.equal(output?.stdout?.value, "3 CRITICAL third\n2 CRITICAL second\n");
     assert.equal(entries[0]?.stdout, undefined);
   } else if (privateHead || privateGrepTail) {
     assert.equal(

@@ -14,7 +14,7 @@ import type { DataClass } from "../../domain/disclosure";
 import { quoteWord } from "./resource";
 import { openSsh, prepareSshDiagnostics, type SshResult, type SshSpawn } from "./client";
 import type { PinnedTarget } from "./target";
-import { checkedCommand, completePipelines } from "./checked-command";
+import { checkedCommand } from "./checked-command";
 
 interface CommandOptions {
   readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
@@ -58,8 +58,7 @@ export async function startReadCommand(
   )
     return { status: "notSent", reason: "PERMISSION" };
   if (!guard.current()) return { status: "notSent", reason: "CANCELLED" };
-  const compiled = checkedCommand(prepared);
-  const command = compiled.text;
+  const command = checkedCommand(prepared);
   if (utf8Size(command) >= 131_072) return { status: "notSent" };
   const limits = composition.composed ? composition.limits(input.command) : undefined;
   const signal = {
@@ -91,16 +90,6 @@ export async function startReadCommand(
   if (result.status !== "exited") return commandFailure(result, reportRefusal);
   const utility = input.command.kind === "utility" ? input.command : undefined;
   const ok = result.code === 0 || (utility?.toolId === "grep" && result.code === 1);
-  const frame = limits
-    ? /(^|\n)checked exit=([0-9]{1,3})\n(?![\s\S])/.exec(result.stderr)
-    : undefined;
-  if (
-    limits &&
-    (!frame ||
-      Number(frame[2]) !== result.code ||
-      !completePipelines(compiled, result.stderr, result.code, ok))
-  )
-    return { status: "partial", code: result.code, truncated: true };
   const exit = { code: result.code, ...(result.truncated && { truncated: true as const }) };
   if (utility?.toolId === "hostname") {
     const value = result.stdout.replace(/\r?\n$/, "");
@@ -113,12 +102,9 @@ export async function startReadCommand(
       : /^[A-Za-z0-9_.-]{1,253}(?![\s\S])/.test(value);
     if (result.code !== 0 || result.truncated || !valid) return { status: "error", ...exit };
   }
+  const streams = { stdout: result.stdout, stderr: result.stderr };
   let remaining = limits?.maxBytes ?? Infinity;
   let truncated = result.truncated;
-  const streams = {
-    stdout: result.stdout,
-    stderr: frame ? result.stderr.slice(0, frame.index + frame[1]!.length) : result.stderr,
-  };
   function stream(name: "stdout" | "stderr") {
     if (limits && (!limits.streams.includes(name) || (!ok && name === "stdout"))) return;
     const clipped = truncateValue(streams[name], remaining);

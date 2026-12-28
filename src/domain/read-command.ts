@@ -16,8 +16,7 @@ const dfFields = new Set(
 
 const rules = {
   ls: {
-    description:
-      "List files or directories by absolute path. Hidden names depend on flags and masks.",
+    description: "List files or directories by absolute path. Hidden names depend on flags.",
     flags: "-a -A -l -h -d -t -S -r -i -n -1",
     values: "",
   },
@@ -43,7 +42,7 @@ const rules = {
     values: "-n -c",
   },
   sort: {
-    description: "Sort the previous stage output. Use numeric field keys and a one-byte delimiter.",
+    description: "Unavailable: sorting can write temporary files on the server.",
     flags: "-r -u -n -h -f",
     values: "-k -t",
   },
@@ -81,7 +80,9 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-const rulesVersion = 3;
+export const readCommandRevision = "4";
+export const rawPathPattern = "^[A-Za-z0-9_./+-]+(?![\\s\\S])";
+const rawPathPart = new RegExp(rawPathPattern);
 
 export function readCommandRules(
   toolId: string,
@@ -105,7 +106,7 @@ export function readCommandRules(
     values,
     flags,
     description: `${id} — ${rule.description} ${options.length ? `Options: ${options.join(" ")}.` : "No options."}`,
-    key: JSON.stringify([rulesVersion, id, executable, options]),
+    key: JSON.stringify([readCommandRevision, id, executable, options]),
   };
 }
 
@@ -128,51 +129,30 @@ function partsOf(word: ReadCommandWord) {
   return typeof word !== "string" && "_concat" in word ? word._concat : [word];
 }
 
-function rawPathPart(value: string) {
-  if (!/^(?:[A-Za-z0-9_./+*?-]|\[(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\])+(?![\s\S])/.test(value))
-    return false;
-  for (const [range] of value.matchAll(/\[[^\]]+\]/g)) {
-    for (const [, from, to] of range.matchAll(/([A-Za-z0-9])-([A-Za-z0-9])/g)) {
-      if (from !== undefined && to !== undefined && from > to) return false;
+function validWord(position: Position, word: ReadCommandWord) {
+  const parts = partsOf(word);
+  const literals: string[] = [];
+  let dynamic = false;
+  for (const part of parts) {
+    if (typeof part === "string") literals.push(part);
+    else if ("_raw" in part) {
+      if (position !== "path" || !rawPathPart.test(part._raw)) return false;
+      literals.push(part._raw);
+    } else {
+      dynamic = true;
     }
   }
-  return true;
-}
-
-function validWord(position: Position, word: ReadCommandWord) {
-  if (typeof word === "string") return staticValue(position, word);
-  const parts = partsOf(word);
-  if (position !== "path" && parts.some((part) => typeof part !== "string" && "_raw" in part)) {
-    return false;
-  }
-  if (parts.every((part) => typeof part === "string")) return staticValue(position, parts.join(""));
-  if (position !== "path") {
-    const literals = parts.filter((part) => typeof part === "string").join("");
-    return position === "pid"
-      ? literals === "" || decimal(literals, 0, 2_147_483_647)
-      : staticValue(position, literals);
-  }
-  if (parts.some((part) => typeof part !== "string" && "_raw" in part && !rawPathPart(part._raw)))
-    return false;
-  if (parts.every((part) => typeof part === "string" || "_raw" in part)) {
-    return sshReadPath(parts.map((part) => (typeof part === "string" ? part : part._raw)).join(""));
-  }
+  const value = literals.join("");
+  if (!dynamic || position === "pattern") return staticValue(position, value);
+  if (position === "pid") return false;
   const prefix = parts.find((part) => part !== "");
-  return typeof prefix === "string"
-    ? prefix.startsWith("/")
-    : prefix !== undefined && ("_substitution" in prefix || prefix._raw.startsWith("/"));
-}
-
-function sortKey(value: string) {
-  if (!/^[0-9]+(?:\.[0-9]+)?(?:,[0-9]+(?:\.[0-9]+)?)?$/.test(value)) return false;
-  return value.split(",").every((part, index) => {
-    const [field, offset] = part.split(".");
-    return (
-      field !== undefined &&
-      decimal(field, 1, 2_147_483_647) &&
-      (offset === undefined || decimal(offset, index === 0 ? 1 : 0, 2_147_483_647))
-    );
-  });
+  return (
+    prefix !== undefined &&
+    (typeof prefix === "string"
+      ? prefix.startsWith("/")
+      : "_raw" in prefix && prefix._raw.startsWith("/")) &&
+    sshReadPath(value)
+  );
 }
 
 function blockSize(value: string) {
@@ -201,10 +181,6 @@ function optionValue(id: Utility, option: string, value: ReadCommandWord) {
       return id === "grep" ? decimal(value, 0, grepContext) : blockSize(value);
     case "-d":
       return decimal(value, 0, duDepth);
-    case "-k":
-      return sortKey(value);
-    case "-t":
-      return utf8Size(value) === 1 && value !== "\n";
     case "-u":
       return value.split(",").every((name) => /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(name));
     case "-o":
@@ -225,6 +201,7 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
 ) {
   const { id, executable, key } = rule;
   const refuse = (reason: string) => ({ ok: false, reason: `${id}: ${reason}` }) as const;
+  if (id === "sort") return refuse("cannot guarantee sorting without temporary files");
   const validText = (part: Part) => {
     const text = typeof part === "string" ? part : "_raw" in part ? part._raw : undefined;
     return (
@@ -241,10 +218,8 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
     return refuse("invalid argument text");
   const used = new Set<string>();
   const outputFields = new Set<string>();
-  const positions: { index: number; kind: Position }[] = [];
   let index = 0;
   let separator = false;
-  let sortSeparator: ReadCommandWord | undefined;
 
   for (; index < args.length; index++) {
     const arg = args[index];
@@ -279,18 +254,12 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
       if (value === undefined || !optionValue(id, option, value)) {
         return refuse(`missing or invalid value for ${option}`);
       }
-      if (option === "-t") {
-        if (sortSeparator !== undefined && sortSeparator !== value)
-          return refuse("conflicting sort separators");
-        sortSeparator = value;
-      }
       if (option === "--output" && typeof value === "string") {
         for (const field of value.split(",")) {
           if (outputFields.has(field)) return refuse("duplicate df output field");
           outputFields.add(field);
         }
       }
-      if (option === "-p") positions.push({ index, kind: "pid" });
     }
   }
 
@@ -301,13 +270,12 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
     (id === "hostname" && count("-s", "-f", "-I") > 1) ||
     (id === "df" && used.has("--output") && count("-i", "-T") > 0) ||
     ((id === "df" || id === "du") && count("-h", "-B") > 1) ||
-    (id === "du" && count("-s", "-d") > 1) ||
-    (id === "sort" && count("-n", "-h") > 1)
+    (id === "du" && count("-s", "-d") > 1)
   )
     return refuse("incompatible options");
 
-  const streams = id === "grep" || id === "head" || id === "tail" || id === "sort";
-  if ((stdin && !streams) || (!stdin && id === "sort")) return refuse("incompatible stdin mode");
+  const streams = id === "grep" || id === "head" || id === "tail";
+  if (stdin && !streams) return refuse("incompatible stdin mode");
   const operandIndex = index;
   if (id === "hostname" || id === "ps") {
     if (index !== args.length) return refuse("positional arguments are forbidden");
@@ -328,7 +296,7 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
       const prefix = partsOf(pattern).find((part) => part !== "");
       if (!separator && typeof prefix === "string" && prefix.startsWith("-"))
         return refuse("a pattern starting with '-' requires '--'");
-      positions.push({ index: index++, kind: "pattern" });
+      index++;
     }
     if (stdin && index !== args.length) return refuse("paths are forbidden with stdin");
     if (!stdin && id !== "df" && index === args.length) return refuse("expected an absolute path");
@@ -337,9 +305,8 @@ export function validateReadArgs<Args extends readonly ReadCommandWord[]>(
     for (; index < args.length; index++) {
       const path = args[index];
       if (path === undefined || !validWord("path", path))
-        return refuse("expected an absolute path");
-      positions.push({ index, kind: "path" });
+        return refuse("expected a path with an absolute literal prefix and no shell masks");
     }
   }
-  return { ok: true, id, executable, args, key, operandIndex, separator, positions } as const;
+  return { ok: true, id, executable, args, key, operandIndex, separator } as const;
 }

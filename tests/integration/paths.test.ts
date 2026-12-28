@@ -255,26 +255,13 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     assert.equal(osDenied.status, "error");
     assert.equal(osDenied.output?.code, 2);
 
-    const mask = { _concat: [listing, { _raw: "/a00[1-2]" }] };
-    const missing = { _raw: `${listing}/missing*` };
-    const broad = { _raw: `${listing}/a*` };
-    const matched = await nativeList("matched", ["-d1", mask]);
+    const staticPath = { _concat: [listing, { _raw: "/a001" }] };
+    const matched = await nativeList("matched", ["-d1", staticPath]);
     assert.equal(matched.status, "ok");
-    assert.equal(matched.output?.stdout?.value, `${listing}/a001\n${listing}/a002\n`);
-    for (const [id, masks] of [
-      ["missing-only", [missing]],
-      ["missing-second", [mask, missing]],
-      ["missing-after-limit", [broad, missing]],
-    ] as const) {
-      const result = await nativeList(id, ["-d1", ...masks]);
-      assert.equal(result.status, "error");
-      assert.equal(result.output?.code, 64);
-      assert.equal(result.output?.stdout, undefined);
-    }
-    const tooMany = await nativeList("limit", ["-d1", broad]);
-    assert.equal(tooMany.status, "error");
-    assert.equal(tooMany.output?.code, 65);
-    assert.equal(tooMany.output?.stdout, undefined);
+    assert.equal(matched.output?.stdout?.value, `${listing}/a001\n`);
+    const rejected = await nativeList("mask", ["-d1", { _raw: `${listing}/a*` }]);
+    assert.equal(rejected.status, "denied");
+    assert.equal(rejected.code, "INVALID");
 
     const outside = await read("outside-root", "test-prod", outsideFile);
     assert.ok(outside.status === "ok");

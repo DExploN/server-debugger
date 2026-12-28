@@ -7,7 +7,7 @@ const secretRow = "synthetic-secret-row";
 const ssh = {
   op: "ssh",
   toolId: "hostname",
-  revision: "1",
+  revision: "4-1",
   args: { target: prod.alias, args: [] },
 };
 const child = (toolId = "child") => ({ op: "invoke", toolId, args: {} });
@@ -187,9 +187,13 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   };
   const pipeline = {
     op: "runPipeline",
-    revision: "1",
+    revision: "2",
     args: { target: prod.alias, args: [readStage, tailStage] },
   };
+  expect(await handle({ op: "commandRevision", toolId: "_pipeline" })).toEqual({
+    ok: true,
+    revision: pipeline.revision,
+  });
   expect(await handle(pipeline)).toMatchObject({ ok: true, stdout: publicRow });
   expect(
     await handle({

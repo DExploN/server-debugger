@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import cat from "../../plugins/cat/plugin.json";
 import head from "../../plugins/head/plugin.json";
-import ps from "../../plugins/ps/plugin.json";
+import grep from "../../plugins/grep/plugin.json";
 import { createCommandTurn } from "../../src/application/agent/command-turn";
 import { createCatalog } from "../../src/application/plugins/catalog";
 import { createSession } from "../../src/application/session";
@@ -26,7 +26,6 @@ const reads = [
   ],
   ["head", "-n -c -q", ["-qn", "20"], true],
   ["tail", "-n -c -q", ["-c", "131072", "/var/log/a"], false],
-  ["sort", "-r -u -n -h -f -k -t", ["-ru", "-k", "2.1,2.0", "-t", ":"], true],
   ["hostname", "-s -f -I", ["-I"], false],
   [
     "ps",
@@ -46,7 +45,7 @@ test("revokes the whole checked call with its source grant", ({ onTestFinished }
   session.setServers(chat, [prod.id]);
   const scope = session.contextScope(chat);
   const catalog = createCatalog(parseManifest);
-  const [reader, filter, consumer] = [cat, head, ps].map((manifest) =>
+  const [reader, filter, consumer] = [cat, head, grep].map((manifest) =>
     catalog.registerStock(manifest, "fixture"),
   );
   const call = (tool: typeof reader, args: string[]) => ({
@@ -76,14 +75,15 @@ test("revokes the whole checked call with its source grant", ({ onTestFinished }
       args: {
         target: prod.alias,
         args: [
-          "-p",
+          "-F",
           {
             _substitution: {
               toolId: "_pipeline",
-              revision: "1",
-              args: [call(reader, ["/var/run/app.pid"]), call(filter, ["-n", "1"])],
+              revision: "2",
+              args: [call(reader, ["/var/log/public-pattern"]), call(filter, ["-n", "1"])],
             },
           },
+          "/var/log/app.log",
         ],
       },
     },
@@ -134,10 +134,6 @@ test("checked read policy rejects unsafe option values, operands and stdin combi
     ["head", ["-n", "10", "-c", "20"], true],
     ["tail", ["-n", "+1", "/var/log/a"], false],
     ["tail", ["-n", "1"], false],
-    ["sort", ["-u"], false],
-    ["sort", ["-k", "0,1"], true],
-    ["sort", ["-t", "::"], true],
-    ["sort", ["-t", ":", "-t", ","], true],
     ["hostname", ["server"], false],
     ["hostname", ["-sf"], false],
     ["ps", ["-eo", "args"], false],

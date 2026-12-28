@@ -55,7 +55,7 @@ test("pipeline rejects writes before execution", async ({ onTestFinished }) => {
     await invoke(scope, {
       key,
       toolId: "_pipeline",
-      revision: "1",
+      revision: "2",
       args: {
         target,
         args: [
@@ -125,14 +125,14 @@ test("command input parses the same utility inside substitutions and pipelines",
   const hostname = { toolId: "hostname", revision: "8", args: [] };
   const cat = { toolId: "cat", revision: "9", args: ["/var/run/app.pid"] };
   const head = { toolId: "head", revision: "4", args: ["-n", "1"] };
-  const pipeline = { toolId: "_pipeline", revision: "1", args: [cat, head] };
+  const pipeline = { toolId: "_pipeline", revision: "2", args: [cat, head] };
   const grep = {
     toolId: "grep",
     revision: "3",
     args: [
       "-o",
       "user_id=[0-9]\\+",
-      { _concat: ["/var/log/", { _substitution: hostname }, { _raw: "/*.log" }] },
+      { _concat: ["/var/log/", { _substitution: hostname }, { _raw: "/app.log" }] },
     ],
   };
   const ps = { toolId: "ps", revision: "2", args: ["-p", { _substitution: pipeline }] };
@@ -157,7 +157,7 @@ test("command input parses the same utility inside substitutions and pipelines",
         _concat: [
           "/var/log/",
           { _substitution: { ...hostname, kind: "utility" } },
-          { _raw: "/*.log" },
+          { _raw: "/app.log" },
         ],
       },
     ],
@@ -187,7 +187,7 @@ test("command input rejects invalid nesting and bounded input before catalog loo
   ]) {
     expect(parseCommandInput({ ...leaf, args: { target: "production", args } })).toBeUndefined();
   }
-  const pipeline = { toolId: "_pipeline", revision: "1", args: [leaf, leaf] };
+  const pipeline = { toolId: "_pipeline", revision: "2", args: [leaf, leaf] };
   expect(
     parseCommandInput({ ...pipeline, args: { target: "production", args: [pipeline, leaf] } }),
   ).toBeUndefined();

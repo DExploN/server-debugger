@@ -7,7 +7,7 @@ import { limitPipelineOutput } from "./pipeline-contract";
 import type { Scope } from "./session";
 import type { createCatalog } from "./plugins/catalog";
 
-export const commandPipelineRevision = "1";
+export const commandPipelineRevision = "2";
 
 export type ClassifyArgumentSource = (scope: Scope, source: CommandCall) => DataClass;
 type CheckedUtility = Extract<
