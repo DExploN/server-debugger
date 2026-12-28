@@ -5,6 +5,7 @@ import type { Scope } from "../session.js";
 
 export interface DiagnosticCatalog {
   actionScope?(context: Scope, input: DiagnosticInput): Scope | undefined;
+  commandModeCurrent?(scope: Scope, input: DiagnosticInput): (() => boolean) | undefined;
   commandInstructions?(scope: Scope): readonly string[];
   dockerContext?(scope: Scope): {
     readonly settings: readonly { alias: string; sudo: boolean; revision: number }[];

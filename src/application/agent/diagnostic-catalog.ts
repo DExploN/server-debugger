@@ -9,7 +9,7 @@ import { readCommandRules } from "../../domain/read-command";
 import { commandCalls, commandSchema, parseCommandInput } from "../command-input";
 import { commandPipelineRevision } from "../pipeline";
 import { commandMode, createCommandTurn } from "./command-turn";
-import type { Binding, DiagnosticCatalog } from "./tools";
+import type { Binding, DiagnosticCatalog, DiagnosticInput } from "./tools";
 
 const pipeline = {
   id: "_pipeline",
@@ -65,8 +65,24 @@ export function createDiagnosticCatalog({
     ...(forms ? (["form", "editor"] as const) : []),
   ] as const satisfies readonly SdkCapability[];
   const access = { revision: {}, capabilities };
+  function checkedRead(scope: Parameters<typeof describe>[0], input: DiagnosticInput) {
+    if (input.tool !== "execute_tool") return;
+    const tool = describeTool(scope, input.toolId);
+    if (!tool || !("checkedCommand" in tool)) return;
+    const command = parseCommandInput({
+      toolId: input.toolId,
+      revision: input.revision,
+      args: input.args,
+    })?.command;
+    const [id] = session.authorizedTargets(scope);
+    if (!command || !id) return;
+    const mode = commandMode(session, id, command);
+    const expected = mode();
+    return { command, current: () => mode() === expected };
+  }
   return {
     prepareCommandTurn: (binding) => createCommandTurn(session, catalog, binding),
+    commandModeCurrent: (scope, input) => checkedRead(scope, input)?.current,
     actionScope(context, input) {
       const scope = session.actionScope(context);
       if (!scope) return;
@@ -106,21 +122,11 @@ export function createDiagnosticCatalog({
       };
     },
     commandReplay(scope, input) {
-      if (input.tool !== "execute_tool") return;
-      const tool = describeTool(scope, input.toolId);
-      if (!tool || !("checkedCommand" in tool)) return;
-      const command = parseCommandInput({
-        toolId: input.toolId,
-        revision: input.revision,
-        args: input.args,
-      })?.command;
-      const [id] = session.authorizedTargets(scope);
-      if (!command || !id) return;
-      const mode = commandMode(session, id, command);
-      const expected = mode();
+      const read = checkedRead(scope, input);
+      if (!read) return;
       return () =>
-        mode() === expected &&
-        [...commandCalls(command)].every(
+        read.current() &&
+        [...commandCalls(read.command)].every(
           ({ call }) => describeTool(scope, call.toolId)?.revision === call.revision,
         );
     },

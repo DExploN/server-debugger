@@ -1,7 +1,11 @@
 import { expect, onTestFinished, test, vi } from "vitest";
+import ps from "../../plugins/ps/plugin.json";
+import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
 import type { DiagnosticCatalog } from "../../src/application/agent/tools";
+import { createCatalog } from "../../src/application/plugins/catalog";
 import type { ActionReply } from "../../src/application/ports";
 import { createSession } from "../../src/application/session";
+import { parseManifest } from "../../src/contracts/plugin";
 import { attachDynamicTools, diagnosticTools } from "../../src/host/codex/dynamic";
 import { decodeRequest } from "../../src/host/codex/protocol";
 import { accountRead, accountResult, settleIO } from "../fixtures/codex/peer";
@@ -202,6 +206,65 @@ test("a target revoked and re-selected before draining cannot deliver the old ou
     },
   });
 });
+
+test.each(["item first", "RPC first", "awaiting confirmation"])(
+  "a pending checked command loses its sudo binding (%s)",
+  async (order) => {
+    const endpoint = { hostname: "a.invalid", port: 22, user: "tester" };
+    const session = createSession(
+      { status: "ready", revision: 1, targets: [{ id: "a", alias: "A" }] },
+      undefined,
+      undefined,
+      { grants: [], save: () => {}, resolve: async () => endpoint, report: () => {} },
+    );
+    const chatId = session.openChat("Fixture");
+    session.setServers(chatId, ["a"], session.snapshot().revision);
+    const catalog = createCatalog(parseManifest);
+    const { revision } = catalog.registerStock(ps, "fixture");
+    const invokeTool = vi.fn(() => Promise.resolve<ActionReply>({ status: "ok" }));
+    const peer = await toolPeer();
+    const router = attachDynamicTools(peer.transport, {
+      profileId: "fixture",
+      scope: session.contextScope(chatId),
+      threadId,
+      tools: createDiagnosticCatalog({ session, catalog, invokeTool }),
+    });
+    onTestFinished(async () => {
+      router.close();
+      peer.close();
+      await session.close();
+    });
+    const confirmed = Promise.withResolvers<boolean>();
+    router.start(turnId, confirmed.promise);
+    const args = { toolId: "ps", revision, args: { target: "A", args: ["-e"] } };
+    if (order !== "RPC first") peer.item("execute_tool", args);
+    if (order !== "item first") peer.call(1, "execute_tool", args);
+    await settleIO();
+
+    await session.applyServers(
+      {
+        chatId,
+        serverIds: ["a"],
+        sudo: [{ id: "a", system: true, docker: false }],
+        revision: session.snapshot().revision,
+        importRevision: 1,
+      },
+      () => true,
+    );
+    if (order === "RPC first") peer.item("execute_tool", args);
+    if (order === "item first") peer.call(1, "execute_tool", args);
+    confirmed.resolve(true);
+    await settleIO();
+    expect(invokeTool).not.toHaveBeenCalled();
+    const denied = response(1, false, { code: "DENIED" });
+    denied.result.contentItems.push({ type: "inputText", text: '{"selectedAliases":["A"]}' });
+    expect(peer.replies()).toEqual([denied]);
+    peer.item("execute_tool", args, { id: "fresh" });
+    peer.call(2, "execute_tool", args, { callId: "fresh" });
+    await settleIO();
+    expect(invokeTool).toHaveBeenCalledOnce();
+  },
+);
 
 test("a completed call returns its status to an identical new RPC without replaying output", async () => {
   const { peer, invokeTool } = await setup();

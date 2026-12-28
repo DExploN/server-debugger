@@ -201,6 +201,10 @@ function createSshAdapter(
               const channel = diagnostics;
               diagnostics = undefined;
               const options = {
+                current: () =>
+                  ports.session.current(scope) &&
+                  (request.guard?.current() ?? true) &&
+                  evaluate(plan, routeFacts()) !== "deny",
                 ...(channel && { diagnostics: channel }),
                 ...(ports.spawn && { spawn: ports.spawn }),
                 ...(ports.classifyOutput && { classifyOutput: ports.classifyOutput }),

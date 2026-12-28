@@ -17,6 +17,7 @@ import type { PinnedTarget } from "./target";
 import { checkedCommand } from "./checked-command";
 
 interface CommandOptions {
+  readonly current?: () => boolean;
   readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
   readonly spawn?: SshSpawn;
   reserveWalk?(): (() => void) | undefined;
@@ -243,7 +244,7 @@ function remoteCommand(target: PinnedTarget, plan: Plan) {
 export async function startCommand(
   target: PinnedTarget,
   plan: Plan,
-  { diagnostics, spawn, reportRefusal, classifyOutput, classifyExit }: CommandOptions = {},
+  { diagnostics, spawn, reportRefusal, classifyOutput, classifyExit, current }: CommandOptions = {},
 ): Promise<Outcome> {
   const { signal } = plan.scope;
   try {
@@ -259,6 +260,7 @@ export async function startCommand(
     if (target.refresh && !(await target.refresh()))
       return { status: "notSent", reason: "PERMISSION" };
 
+    if (current?.() === false) return { status: "notSent", reason: "CANCELLED" };
     const channel = diagnostics;
     diagnostics = undefined;
     const result = await openSsh(request, channel, spawn, signal);

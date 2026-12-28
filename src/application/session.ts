@@ -735,7 +735,6 @@ export function createSession(
     },
     verifySudoRoute,
     async applyServers(settings, authorized) {
-      if (!sudo) throw new Error("Server settings are unavailable");
       const { chatId, serverIds: ids, revision: seen, importRevision } = settings;
       const snapshot = imported;
       function validate() {
@@ -759,6 +758,7 @@ export function createSession(
         if (!target && !(snapshot?.status === "unavailable" && grant))
           throw new Error("Unknown target");
         if (system === (grant?.system ?? false) && docker === (grant?.docker ?? false)) continue;
+        if (!sudo) throw new Error("Server settings are unavailable");
         edited = true;
         if (!system && !docker) {
           next.delete(id);
@@ -777,7 +777,8 @@ export function createSession(
       }
 
       const { chat, serverIds } = validate();
-      if (edited || sudoDirty) commitSudo(next);
+      if (edited) commitSudo(next);
+      else if (sudoDirty) commitSudo(next, true);
       const revoked = applySelection(chatId, chat, serverIds);
       if (edited || revoked.length) changed();
       for (const state of revoked) notifyRevoked(state);

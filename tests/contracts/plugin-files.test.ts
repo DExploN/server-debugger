@@ -8,6 +8,7 @@ import { createToolInvoker, createToolPreparation } from "../../src/application/
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { evaluate, type Facts } from "../../src/domain/policy";
 import { templateKey } from "../../src/domain/action";
+import { readCommandRevision } from "../../src/domain/read-command";
 import { watchPlugins } from "../../src/host/plugins/watch";
 import { sdkFixture } from "../fixtures/sdk";
 import { prod } from "../fixtures/session";
@@ -80,9 +81,10 @@ test("reload requires a fresh edition grant and discards unanswered decisions on
       { id: "hostname", target: "target", executable: "hostname", args: [] },
     ]);
     const obsolete = call("old-revision");
-    expect(obsolete.revision).toMatch(/^6-/);
+    const prefix = `${readCommandRevision}-`;
+    expect(obsolete.revision.startsWith(prefix)).toBe(true);
     await expect(
-      invoke(f.scope, { ...obsolete, revision: obsolete.revision.slice(2) }),
+      invoke(f.scope, { ...obsolete, revision: obsolete.revision.slice(prefix.length) }),
     ).resolves.toMatchObject({ status: "denied", code: "STALE" });
     expect(start).not.toHaveBeenCalled();
     const pending = invoke(f.scope, call("old"));

@@ -124,17 +124,47 @@ test("persists server settings atomically and clears a changed effective SSH end
   expect(openServerSudo(file).grants).toEqual([]);
 });
 
+test("server selection works without the sudo registry and enabling sudo still fails", async () => {
+  const target = { id: "stage", alias: "Stage" };
+  const session = createSession({ status: "ready", revision: 1, targets: [target] });
+  onTestFinished(() => session.close());
+  const chatId = session.openChat("Settings");
+  const settings = {
+    chatId,
+    serverIds: [target.id],
+    sudo: [{ id: target.id, system: false, docker: false }],
+    revision: session.snapshot().revision,
+    importRevision: 1,
+  };
+  await session.applyServers(settings, () => true);
+  expect(session.snapshot().chats[0]?.serverIds).toEqual([target.id]);
+  await expect(
+    session.applyServers(
+      {
+        ...settings,
+        revision: session.snapshot().revision,
+        serverIds: [],
+        sudo: [{ id: target.id, system: true, docker: false }],
+      },
+      () => true,
+    ),
+  ).rejects.toThrow("Server settings are unavailable");
+  expect(session.snapshot().chats[0]?.serverIds).toEqual([target.id]);
+  expect(session.snapshot().targetImport?.servers[0]).toMatchObject(settings.sudo[0]!);
+});
+
 test("a route check clears both flags even after a concurrent partial revocation", async () => {
   const target = { id: "stage", alias: "Stage" };
   const first = { status: "ready", revision: 1, targets: [target] } as const;
   const endpoint = { hostname: "stage.invalid", port: 22, user: "tester" };
   const checked = Promise.withResolvers<typeof endpoint>();
   const save = vi.fn();
+  const report = vi.fn();
   const session = createSession(first, undefined, undefined, {
     grants: [{ id: target.id, ...endpoint, system: true, docker: true }],
     save,
     resolve: () => checked.promise,
-    report: () => {},
+    report,
   });
   onTestFinished(() => session.close());
   const chatId = session.openChat("Settings");
@@ -149,8 +179,29 @@ test("a route check clears both flags even after a concurrent partial revocation
     },
     () => true,
   );
+  const unavailable = new Error("Registry unavailable");
+  save.mockImplementationOnce(() => {
+    throw unavailable;
+  });
   checked.resolve({ ...endpoint, port: 2222 });
-  await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith([]));
+  await vi.waitFor(() => expect(report).toHaveBeenCalledWith(unavailable));
+  expect(session.snapshot().targetImport?.servers[0]).toMatchObject({
+    system: false,
+    docker: false,
+  });
+  await session.applyServers(
+    {
+      chatId,
+      serverIds: [target.id],
+      sudo: [{ id: target.id, system: false, docker: false }],
+      revision: session.snapshot().revision,
+      importRevision: 2,
+    },
+    () => true,
+  );
+  expect(session.snapshot().chats[0]?.serverIds).toEqual([target.id]);
+  expect(save).toHaveBeenCalledTimes(3);
+  expect(save).toHaveBeenLastCalledWith([]);
   session.updateTargets({ ...first, revision: 3 });
   expect(session.snapshot().targetImport?.servers[0]).toMatchObject({
     system: false,

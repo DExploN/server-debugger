@@ -253,7 +253,15 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     assert.equal(stageText, stage);
     assert.deepEqual(await read("permission", "test-prod", protectedLog), {
       status: "error",
-      output: { status: "error", code: 1 },
+      output: {
+        status: "error",
+        code: 1,
+        stdout: { value: "", sources: ["public"] },
+        stderr: {
+          value: `cat: ${protectedLog}: Permission denied\n`,
+          sources: ["public"],
+        },
+      },
     });
     assert.equal(prompts.length, 0);
     const entries = await audit.entries({});

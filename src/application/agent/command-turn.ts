@@ -46,7 +46,7 @@ export function createCommandTurn(
 ) {
   const seen = new Map<
     string,
-    { identity: string; targetId: string; started: boolean; rules?: string; mode?: string }
+    { identity: string; targetId: string; started: boolean; rules?: string; mode: string }
   >();
 
   return function prepare(
@@ -69,7 +69,10 @@ export function createCommandTurn(
     if (!targetId) return denied;
 
     if (previous && previous.targetId !== targetId) return reused;
-    const record = previous ?? { identity, targetId, started: false };
+    const mode = commandMode(session, targetId, request.command);
+    const expectedMode = mode();
+    if (previous && previous.mode !== expectedMode) return denied;
+    const record = previous ?? { identity, targetId, started: false, mode: expectedMode };
     seen.set(callId, record);
 
     const composition = planReadCommand(
@@ -91,10 +94,6 @@ export function createCommandTurn(
         reason:
           "The current Docker sudo setting was not available for this target at the start of this turn. Discard the prior container identity and wait for the next operator request.",
       } as const;
-    const mode = commandMode(session, targetId, request.command);
-    const expectedMode = mode();
-    if (record.mode !== undefined && record.mode !== expectedMode) return denied;
-    record.mode = expectedMode;
     let claimed = false;
     const currentWithoutMode = () =>
       parent.current() &&

@@ -760,6 +760,28 @@ test.each([
   expect(diagnostics.fd).toBe(-1);
 });
 
+test("free command checks authorization again after refreshing the pinned route", async () => {
+  const { spawn } = transport();
+  const diagnostics = await prepareSshDiagnostics();
+  const refresh = Promise.withResolvers<boolean>();
+  const current = vi.fn(() => true);
+  const plan = {
+    ...validTail,
+    effect: "unknown",
+    action: { ...action, resources: [], command: { kind: "text", text: "hostname" } },
+  } as const satisfies Plan;
+  const pending = startCommand({ ...target, refresh: () => refresh.promise }, plan, {
+    spawn,
+    diagnostics,
+    current,
+  });
+  current.mockReturnValue(false);
+  refresh.resolve(true);
+  await expect(pending).resolves.toEqual({ status: "notSent", reason: "CANCELLED" });
+  expect(spawn).not.toHaveBeenCalled();
+  expect(diagnostics.fd).toBe(-1);
+});
+
 test.each([
   { delivery: "agent", classify: false, stdout: "private", stderr: "private" },
   { delivery: "agent", classify: true, stdout: "public", stderr: "secret" },
