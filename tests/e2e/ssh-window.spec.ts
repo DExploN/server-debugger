@@ -116,7 +116,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
   const ssh = join(home, ".ssh");
   await cp("/home/node/.ssh", ssh, { recursive: true });
   const config = join(ssh, "config");
-  await writeFile(config, (await readFile(config, "utf8")).replaceAll("/home/node/.ssh", ssh));
+  const sshConfig = (await readFile(config, "utf8")).replaceAll("/home/node/.ssh", ssh);
   const codexHome = join(home, ".codex");
   await mkdir(codexHome, { mode: 0o700 });
   await writeFile(
@@ -187,6 +187,87 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     });
   try {
     await writeFile(join(dirname(profile), "provider-url"), provider.baseUrl, { mode: 0o600 });
+    await test.step("server settings apply across chats and survive a restart", async () => {
+      const aliases = Array.from(
+        { length: 20 },
+        (_, i) => `Host zz-${i}\n  HostName fixture.invalid\n`,
+      );
+      await writeFile(config, [sshConfig, ...aliases].join("\n"));
+      const desktop = await launch();
+      try {
+        const page = await desktop.firstWindow();
+        await page.setViewportSize({ width: 330, height: 500 });
+        const snapshot = () => page.evaluate(() => window.ide.snapshot());
+        await expect.poll(async () => (await snapshot()).targetImport?.status).toBe("ready");
+        await page.evaluate(async () => {
+          await window.ide.openChat("Первый чат");
+          await window.ide.openChat("Второй чат");
+        });
+        const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
+        async function openChat(name: string) {
+          if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+          await page.getByRole("button", { name, exact: true }).click();
+        }
+        const opener = page.getByRole("button", { name: "Серверы", exact: true });
+        const dialog = page.getByRole("dialog", { name: "Серверы" });
+        const stage = dialog.getByRole("checkbox", { name: "test-stage", exact: true });
+        const system = dialog.getByRole("checkbox", { name: "test-stage, sudo · Система" });
+        const docker = dialog.getByRole("checkbox", { name: "test-stage, sudo · Docker" });
+        const systemHint = dialog.getByText("Выполнять системную диагностику", { exact: false });
+        const dockerHint = dialog.getByText("Может измениться Docker-контекст.", { exact: false });
+        const apply = dialog.getByRole("button", { name: "Применить" });
+        await openChat("Первый чат");
+        await opener.click();
+        await stage.check();
+        await apply.click();
+        await expect(dialog).toHaveCount(0);
+        await openChat("Второй чат");
+        for (const close of ["Отмена", "Escape", "Закрыть"]) {
+          await opener.click();
+          await expect(stage).not.toBeChecked();
+          await expect(system).not.toBeChecked();
+          await expect(docker).not.toBeChecked();
+          await system.hover();
+          await expect(systemHint).toBeVisible();
+          await expect(systemHint).toBeInViewport();
+          await system.focus();
+          await page.keyboard.press("Tab");
+          await expect(docker).toBeFocused();
+          await expect(dockerHint).toBeVisible();
+          await expect(dockerHint).toBeInViewport();
+          await page.keyboard.press("Space");
+          await expect(docker).toBeChecked();
+          if (close === "Escape") await page.keyboard.press("Escape");
+          else await dialog.getByRole("button", { name: close, exact: true }).click();
+          await expect(opener).toBeFocused();
+        }
+        await opener.click();
+        await docker.check();
+        await apply.click();
+        await expect(dialog).toHaveCount(0);
+        expect((await snapshot()).chats.map(({ serverIds }) => serverIds)).toEqual([
+          ["test-stage"],
+          [],
+        ]);
+
+        await openChat("Первый чат");
+        await opener.click();
+        await expect(stage).toBeChecked();
+        await expect(docker).toBeChecked();
+        await stage.uncheck();
+        await apply.click();
+        await expect(dialog).toHaveCount(0);
+        await opener.click();
+        await expect(stage).not.toBeChecked();
+        await expect(docker).toBeChecked();
+        await dialog.getByRole("button", { name: "Отмена" }).click();
+      } finally {
+        await desktop.close();
+        await writeFile(config, sshConfig);
+      }
+      expect(sshCommands(await readFile(trace, "utf8"))).toEqual([]);
+      expect(script.failures).toEqual([]);
+    });
     const desktop = await launch();
     const child = desktop.process();
     const markers = [
@@ -220,6 +301,19 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       const [chat] = initial.chats;
       assert(chat);
       const serverDialog = page.getByRole("button", { name: "Серверы", exact: true });
+      await serverDialog.click();
+      const restored = page.getByRole("dialog", { name: "Серверы" });
+      await expect(
+        restored.getByRole("checkbox", { name: "test-stage", exact: true }),
+      ).not.toBeChecked();
+      await expect(
+        restored.getByRole("checkbox", { name: "test-stage, sudo · Система" }),
+      ).not.toBeChecked();
+      await expect(
+        restored.getByRole("checkbox", { name: "test-stage, sudo · Docker" }),
+      ).toBeChecked();
+      await restored.getByRole("button", { name: "Отмена" }).click();
+      expect(sshCommands(await readFile(trace, "utf8"))).toEqual([]);
       async function select(alias: string, value: boolean) {
         await serverDialog.click();
         await page.getByRole("checkbox", { name: alias, exact: true }).setChecked(value);

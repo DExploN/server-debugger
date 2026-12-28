@@ -508,7 +508,9 @@ test("imported SSH aliases survive a read error and lose selection when removed"
     await expect(page.getByRole("checkbox")).toHaveCount(0);
     await writeFile(config, "Include targets\n");
     await refresh();
-    await expect(page.getByText("Список изменился. Откройте выбор серверов заново.")).toBeVisible();
+    await expect(
+      page.getByText("Настройки изменились. Закройте окно и откройте «Серверы» заново."),
+    ).toBeVisible();
     await expect(
       page.evaluate(({ chatId, revision }) => window.ide.setServers(chatId, ["stage"], revision), {
         chatId: id,

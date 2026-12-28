@@ -532,11 +532,118 @@ svg {
   font-size: 13px;
 }
 
+.server-settings fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.server-settings table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.server-settings th {
+  padding: 5px;
+  font-weight: 600;
+}
+
+.server-settings th:first-child {
+  width: 52%;
+  text-align: left;
+}
+
+.server-settings thead tr:first-child {
+  color: var(--secondary);
+  font-size: 12px;
+}
+
+.server-settings tbody tr {
+  border-block: 1px solid var(--line);
+}
+
+.server-settings tbody tr:hover,
+.server-settings tbody tr:focus-within {
+  background: var(--soft);
+}
+
 .server-option {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 0;
+  padding: 12px 5px;
+  cursor: pointer;
+}
+
+.server-settings td + td .server-option {
+  justify-content: center;
+}
+
+.server-option input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--blue);
+  cursor: inherit;
+}
+
+.server-option:has(input:disabled) {
+  cursor: default;
+}
+
+.server-settings p {
+  margin: 12px 0;
+  font-size: 13px;
+}
+
+.server-hints {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  align-items: center;
+  background: white;
+  color: var(--secondary);
+}
+
+.server-hints p {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 4px 0;
+}
+
+.server-option input {
+  scroll-margin-top: 6rem;
+}
+
+.server-settings .system-hint,
+.server-settings .docker-hint,
+.server-settings:has(.server-option:hover [aria-describedby], [aria-describedby]:focus-visible)
+  .profile-note {
+  visibility: hidden;
+}
+
+.server-settings:has([name="system"]:focus-visible) .system-hint,
+.server-settings:has([name="docker"]:focus-visible) .docker-hint,
+.server-settings:not(:has([aria-describedby]:focus-visible)):has(
+    .server-option:hover [name="system"]
+  )
+  .system-hint,
+.server-settings:not(:has([aria-describedby]:focus-visible)):has(
+    .server-option:hover [name="docker"]
+  )
+  .docker-hint {
+  visibility: visible;
+}
+
+.server-settings footer {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .chat-waiting {

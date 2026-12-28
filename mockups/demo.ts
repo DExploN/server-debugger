@@ -1,11 +1,10 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { sudoEnabled } from "./Servers";
 import { Shell } from "../src/renderer/workbench/Shell";
 import { createTerminalJournal } from "../src/application/terminal";
 import { maxAgentTurns, type AgentTurn } from "../src/contracts/agent";
 import type { CommandPrompt } from "../src/contracts/approval";
-import type { Ide, ModelView, SessionView } from "../src/contracts/session";
+import type { Ide, ModelView, SessionView, SudoGroup } from "../src/contracts/session";
 
 type DemoChat = {
   id: string;
@@ -27,6 +26,19 @@ const models = [
 const preferred = new URLSearchParams(location.search).get("SD_CODEX_MODEL");
 const initialModel = models.find(({ id }) => id === preferred) ?? models[0]!;
 const servers = ["prod-web", "stage-web"].map((id) => ({ id, label: id }));
+const sudoKey = "server-debugger.mockup.sudo";
+const sudo = new Set<string>();
+try {
+  for (const setting of (localStorage.getItem(sudoKey) ?? "").split(",")) {
+    if (setting) sudo.add(setting);
+  }
+} catch {
+  // The demo can open when browser storage is unavailable.
+}
+
+function sudoEnabled(server: string, group: SudoGroup) {
+  return sudo.has(server + ":" + group);
+}
 const path = "/etc/nginx/nginx.conf";
 const terminal = createTerminalJournal<{ chatId: string }>(
   sessionId,
@@ -235,8 +247,29 @@ window.ide = {
   async listChats() {
     return [...chats.values()].map(({ id, title }) => ({ id, title }));
   },
-  async applyServers() {
-    throw new Error("Server settings use the demo dialog");
+  async applyServers(settings) {
+    const chat = chats.get(settings.chatId);
+    if (!chat || settings.importRevision !== 0 || settings.revision !== revision)
+      throw new Error("Server settings are stale");
+    if (settings.sudo.length) {
+      const next = new Set(sudo);
+      for (const { id, system, docker } of settings.sudo) {
+        for (const [group, enabled] of [["system", system], ["docker", docker]] as const) {
+          const key = id + ":" + group;
+          if (enabled) next.add(key);
+          else next.delete(key);
+        }
+      }
+      localStorage.setItem(sudoKey, [...next].join(","));
+      sudo.clear();
+      for (const key of next) sudo.add(key);
+    }
+    if (settings.serverIds.length !== chat.serverIds.length ||
+        settings.serverIds.some((id) => !chat.serverIds.includes(id))) {
+      await window.ide.setServers(settings.chatId, settings.serverIds);
+    } else if (settings.sudo.length) {
+      notify();
+    }
   },
   async setServers(chatId, serverIds) {
     const chat = chats.get(chatId)!;

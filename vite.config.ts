@@ -66,7 +66,6 @@ export default defineConfig(({ mode }) => {
 
   return {
     root,
-    resolve: mockup ? { alias: { "./Servers": resolve(project, "mockups/Servers.tsx") } } : {},
     base: "./",
     environments: { client: { keepProcessEnv: !browser } },
     publicDir: false,

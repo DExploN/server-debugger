@@ -244,7 +244,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await expect(page.getByRole("status")).toHaveCount(0);
       await serverButton.click();
       const alias = page.getByRole("checkbox", { name: "Artifact-Test", exact: true });
-      await expect(page.getByRole("checkbox")).toHaveCount(3);
+      await expect(page.getByRole("checkbox")).toHaveCount(9);
       await expect(alias).not.toBeChecked();
       await alias.check();
       await page.getByRole("button", { name: "Применить", exact: true }).click();
@@ -253,9 +253,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       expect(imported).toHaveLength(3);
       expect(imported).toEqual(
         expect.arrayContaining([
-          { id: "artifact-included", label: "Artifact-Included" },
-          { id: "artifact-other", label: "Artifact-Other" },
-          { id: "artifact-test", label: "Artifact-Test" },
+          { id: "artifact-included", label: "Artifact-Included", system: false, docker: false },
+          { id: "artifact-other", label: "Artifact-Other", system: false, docker: false },
+          { id: "artifact-test", label: "Artifact-Test", system: false, docker: false },
         ]),
       );
       if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();

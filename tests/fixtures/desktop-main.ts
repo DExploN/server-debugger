@@ -14,6 +14,17 @@ const importing = process.env.SD_DESKTOP_TEST_IMPORT === "1";
 const session = createSession(
   importing ? { status: "loading", revision: 0, targets: [] } : targets,
   "local",
+  undefined,
+  importing
+    ? {
+        grants: [],
+        resolve: async () => {
+          throw new Error("The import fixture does not resolve sudo endpoints");
+        },
+        save: () => {},
+        report: () => {},
+      }
+    : undefined,
 );
 const models = [
   {
