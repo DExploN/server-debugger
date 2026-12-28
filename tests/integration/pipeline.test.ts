@@ -31,6 +31,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     { openAudit },
     { createSshCommands },
     { observeSshAliases },
+    { createSystemTargetResolver },
     { handleToolCall },
     { createSdk },
   ] = await Promise.all([
@@ -46,12 +47,20 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     import("../../src/host/audit/jsonl"),
     import("../../src/host/ssh/hostname"),
     import("../../src/host/ssh/import"),
+    import("../../src/host/ssh/target"),
     import("../../src/application/agent/tools"),
     import("../../src/application/plugins/sdk"),
   ]).finally(() => hook.deregister());
   const directory = await mkdtemp("/tmp/pipeline-test-");
   const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
-  const session: Session = createSession(aliases.snapshot(), "pipeline");
+  const session: Session = createSession(aliases.snapshot(), "pipeline", undefined, {
+    grants: [],
+    save: () => {},
+    resolve: (target, snapshot) => sshSudo.resolveEndpoint(target, snapshot),
+    report: () => {},
+  });
+  const system = { aliases, verifySudoRoute: session.verifySudoRoute };
+  const sshSudo = createSystemTargetResolver({ system, session, sshPath: "/usr/bin/ssh" });
   await aliases.refresh();
   t.after(async () => {
     aliases.close();
@@ -70,7 +79,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const catalog = createCatalog(parseManifest);
   const revisions = new Map<string, string>();
   const tools = ["cat", "head", "grep", "sort", "tail"];
-  if (testCase === "checked") tools.push("hostname", "ps", "printenv", "ssh-exec");
+  if (testCase === "checked") tools.push("hostname", "ls", "ps", "printenv", "ssh-exec");
   if (symfony) tools.push("docker-ps", "docker-inspect", "docker-logs", "docker-exec", "ls");
   for (const id of tools) {
     const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
@@ -124,7 +133,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const results = createResults(session);
   const operatorIds: string[] = [];
   const ssh = createSshCommands({
-    system: { aliases },
+    system,
     sshPath: "/usr/bin/ssh",
     session,
     catalog,
@@ -529,6 +538,36 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       assert.equal(denied.code, code, name);
       if (reason) assert.match(JSON.stringify(denied), reason);
     }
+    const { revision, targetImport } = session.snapshot();
+    const readTerminal = () =>
+      session.terminal.read({
+        sessionId: scope.sessionId,
+        chatId: chat,
+        serverId: target.id,
+        operationId: null,
+        after: 0,
+      })?.latest;
+    const before = readTerminal();
+    await session.applyServers(
+      {
+        chatId: other,
+        serverIds: [target.id],
+        sudo: [{ id: target.id, system: true, docker: false }],
+        revision,
+        importRevision: targetImport!.revision,
+      },
+      () => true,
+    );
+    for (const [index, request] of [
+      read("special-file-link"),
+      call("_pipeline", [read("special-file-link"), head("1")]),
+      call("ls", [{ _concat: ["/fixture/", source("special-file-link")] }]),
+    ].entries()) {
+      const denied = await executePublic(`sudo-special-${index}`, input(request));
+      assert.equal(denied.status, "denied");
+      assert.match(JSON.stringify(denied), /guaranteed safe open of a regular file/);
+    }
+    assert.equal(readTerminal(), before);
     assert.equal(dispatched.length, commands.length);
     assert.equal((await audit.entries({})).length, commands.length);
     return;

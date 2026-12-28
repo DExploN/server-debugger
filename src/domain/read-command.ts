@@ -35,6 +35,13 @@ export const dockerExecUtilities = [
   "hostname",
 ] as const;
 
+export function readSudoGroup(id: string, stdin: boolean, container: boolean) {
+  if (container) return;
+  if (isDockerReadId(id)) return "docker";
+  if (!stdin && ["ps", "ls", "du", "df", "cat", "head", "tail", "grep"].includes(id))
+    return "system";
+}
+
 export function isDockerReadId(id: string): id is keyof typeof dockerSubcommands {
   return Object.hasOwn(dockerSubcommands, id);
 }

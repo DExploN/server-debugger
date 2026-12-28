@@ -256,6 +256,7 @@ test("catalog is not authority", async ({ profile }) => {
           identity: JSON.stringify([
             { kind: "utility", toolId: "hostname", revision: tool.revision, args: [] },
             [JSON.stringify(["7", "hostname", "hostname", ["-I", "-f", "-s"]])],
+            "[]",
           ]),
         },
       }),
@@ -557,6 +558,7 @@ async function checkFilePlan(profile: string, manifest: typeof catManifest | typ
             identity: JSON.stringify([
               { kind: "utility", toolId: manifest.id, revision: tool.revision, args: [path] },
               [JSON.stringify(["7", manifest.id, manifest.id, manifest.allowedArgs.toSorted()])],
+              JSON.stringify([["system", false, 0]]),
             ]),
           },
         });

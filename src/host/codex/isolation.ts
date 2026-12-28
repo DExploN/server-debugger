@@ -501,6 +501,7 @@ export async function openAgent(
           completed: boolean;
           earlyCompletions: Set<string>;
           current: () => boolean;
+          dockerCurrent?: (id: string) => boolean;
         }
       | undefined;
     transport.onFrame((_epoch, frame) => {
@@ -519,7 +520,8 @@ export async function openAgent(
       if (frame.method === "turn/started" && !active.id && turn.status === "inProgress") {
         active.id = turn.id;
         active.completed = active.earlyCompletions.has(turn.id);
-        if (!active.completed) tools?.start(turn.id, active.confirmation.promise, active.current);
+        if (!active.completed)
+          tools?.start(turn.id, active.confirmation.promise, active.current, active.dockerCurrent);
       }
       if (frame.method === "turn/completed" && active.id === turn.id) {
         tools?.end();
@@ -569,7 +571,9 @@ export async function openAgent(
           await checkPolicy();
           if (!authorized() || binding?.scope.signal.revoked) throw new CodexError("DENIED");
           const aliases = binding?.tools.selectedAliases?.(binding.scope);
+          const docker = binding?.tools.dockerContext?.(binding.scope);
           active = {
+            ...(docker && { dockerCurrent: docker.current }),
             confirmation: Promise.withResolvers(),
             completed: false,
             earlyCompletions: new Set(),
@@ -592,7 +596,12 @@ export async function openAgent(
                     : [
                         {
                           type: "text" as const,
-                          text: selectedTargetsPrefix + JSON.stringify(aliases),
+                          text:
+                            selectedTargetsPrefix +
+                            JSON.stringify(aliases) +
+                            (docker?.settings.some(({ sudo, revision }) => sudo || revision > 0)
+                              ? `\nCurrent Docker sudo settings: ${JSON.stringify(docker.settings)}.`
+                              : ""),
                           text_elements: [],
                         },
                       ]),
@@ -614,7 +623,12 @@ export async function openAgent(
             active.earlyCompletions.clear();
             if (!active.id && !active.completed) {
               active.id = turn.id;
-              tools?.start(turn.id, active.confirmation.promise, active.current);
+              tools?.start(
+                turn.id,
+                active.confirmation.promise,
+                active.current,
+                active.dockerCurrent,
+              );
             }
             if (active.completed) tools?.end();
             active.confirmation.resolve(!active.completed);

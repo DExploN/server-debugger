@@ -69,12 +69,14 @@ export function createContainers({
   async function openRoute(scope: Scope, serverId: string, guard?: ActionGuard) {
     assertSelected(scope, serverId);
     if (!guardCurrent(guard)) throw new Error("Container operation is obsolete");
+    const revision = session.sudoRevision(serverId, "docker");
     const route = await engine(scope, serverId, (kind, startedAt) =>
       session.terminal.begin(scope, serverId, kind, startedAt),
     );
-    const binding = guardCurrent(guard)
-      ? session.bindContainerRoute(scope, serverId, route.fingerprint)
-      : undefined;
+    const binding =
+      guardCurrent(guard) && revision === session.sudoRevision(serverId, "docker")
+        ? session.bindContainerRoute(scope, serverId, route.fingerprint)
+        : undefined;
     if (binding) return { route, binding };
     await route.release();
     throw new Error("Container route is unavailable");

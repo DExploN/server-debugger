@@ -180,7 +180,12 @@ export function createToolInvoker(
         },
         argumentPolicy,
       );
-      const prepared = prepare(call.key.callId, { toolId, revision, args: call.args }, parentGuard);
+      const prepared = prepare(
+        call.key.callId,
+        { toolId, revision, args: call.args },
+        parentGuard,
+        options.dockerCurrent,
+      );
       if (prepared.status !== "prepared") return prepared;
       if (!session.authorizedTargets(scope).has(prepared.input.targetId))
         return { status: "denied", code: "DENIED" };
@@ -280,7 +285,11 @@ export function createToolPreparation(
             command: {
               kind: "checked",
               toolId: command.toolId,
-              identity: JSON.stringify([command, checkedCommand.composition.ruleKeys]),
+              identity: JSON.stringify([
+                command,
+                checkedCommand.composition.ruleKeys,
+                checkedCommand.mode,
+              ]),
             },
           },
         },

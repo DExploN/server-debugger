@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import cat from "../../plugins/cat/plugin.json";
 import df from "../../plugins/df/plugin.json";
+import dockerPs from "../../plugins/docker-ps/plugin.json";
 import dockerExec from "../../plugins/docker-exec/plugin.json";
 import du from "../../plugins/du/plugin.json";
 import grep from "../../plugins/grep/plugin.json";
@@ -27,6 +28,7 @@ import { parseManifest } from "../../src/contracts/plugin";
 import type { Plan } from "../../src/domain/action";
 import { openSsh, prepareSshDiagnostics, type SshSpawn } from "../../src/host/ssh/client";
 import { startCommand, startReadCommand } from "../../src/host/ssh/command";
+import { checkedCommand } from "../../src/host/ssh/checked-command";
 import type { PinnedTarget } from "../../src/host/ssh/target";
 
 const target: PinnedTarget = {
@@ -509,6 +511,106 @@ test("a checked command cannot start after the chat revokes its target", async (
   expect(spawn).not.toHaveBeenCalled();
 });
 
+test.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  "checked SSH stages use only their own sudo setting (System %s, Docker %s)",
+  async (system, docker) => {
+    const imported = { status: "ready", targets: [target], revision: 1 } as const;
+    const session = createSession(imported, "ssh-output", undefined, {
+      grants: [{ ...target, system, docker }],
+      save: () => {},
+      resolve: async () => target,
+      report: () => {},
+    });
+    onTestFinished(() => session.close());
+    const { prepareCall, call, catalog, scope } = checkedFixture(
+      session,
+      ps,
+      dockerPs,
+      dockerExec,
+      ls,
+      cat,
+      head,
+      hostname,
+      grep,
+    );
+    const elevated = (enabled: boolean) => (enabled ? "sudo -n -k -- " : "");
+    const host = { _substitution: call("hostname", []) };
+    const container = call("docker-exec", ["same-name", call("cat", ["/fixture/content"])]);
+    for (const [request, expected] of [
+      [call("ps", ["-e"]), `exec ${elevated(system)}ps '-e'`],
+      [call("docker-ps", []), `exec ${elevated(docker)}docker ps`],
+      [
+        call("_pipeline", [container, call("grep", ["-F", "marker"])]),
+        `${elevated(docker)}docker exec -- 'same-name' cat -- '/fixture/content' 2>/dev/null | grep '-F' -- 'marker' 2>/dev/null`,
+      ],
+      [
+        call("_pipeline", [
+          call("ls", [{ _concat: ["/fixture/", host] }]),
+          call("head", ["-n", "1"]),
+        ]),
+        `${elevated(system)}ls -- '/fixture/'"$(hostname 2>/dev/null)" 2>/dev/null | head '-n' '1' 2>/dev/null`,
+      ],
+    ] as const satisfies readonly (readonly [ReturnType<typeof call>, string])[]) {
+      const prepared = prepareCall(request, request.toolId + expected);
+      assertPrepared(prepared);
+      expect(checkedCommand(prepared)).toBe(expected);
+    }
+
+    if (!docker || !system) return;
+    const invoke = createToolInvoker(catalog, vi.fn(), { session });
+    const tools = createDiagnosticCatalog({ session, catalog, invokeTool: invoke });
+    const action = session.actionScope(scope, [target.alias])!;
+    const oldDocker = tools.dockerContext!(scope);
+    const added = session.openChat("Add server during turn");
+    const addedScope = session.contextScope(added);
+    const beforeSelection = tools.dockerContext!(addedScope);
+    session.setServers(added, [target.id], session.snapshot().revision);
+    expect(beforeSelection.current(target.id)).toBe(false);
+    expect(tools.dockerContext!(addedScope).current(target.id)).toBe(true);
+    const oldRoute = session.bindContainerRoute(action, target.id, "same-engine-route")!;
+    const decision = session.requestContainer(action, target.id, "same-name", undefined, oldRoute);
+    session.decideContainer(session.snapshot().chats[0]!.containerRequests[0]!.requestId, true);
+    expect(await decision).toBe(true);
+    await session.applyServers(
+      {
+        chatId: scope.chatId,
+        serverIds: [target.id],
+        sudo: [{ id: target.id, system, docker: false }],
+        revision: session.snapshot().revision,
+        importRevision: imported.revision,
+      },
+      () => true,
+    );
+    expect(session.containerDecisions(action, target.id, oldRoute).size).toBe(0);
+    expect(session.bindContainerRoute(action, target.id, "same-engine-route")).not.toBe(oldRoute);
+    const reply = await tools.invokeTool(
+      action,
+      {
+        ...container,
+        args: { target: target.alias, args: container.args },
+        key: {
+          profileId: "fixture",
+          sessionId: scope.sessionId,
+          chatId: scope.chatId,
+          dialogId: "thread",
+          turnId: "turn",
+          callId: "old-engine",
+        },
+      },
+      { dockerCurrent: oldDocker.current },
+    );
+    expect(reply).toMatchObject({
+      status: "denied",
+      reason: expect.stringContaining("container identity"),
+    });
+  },
+);
+
 test("sudo revocation in another chat cancels pending checked commands and preserves an active send", async () => {
   const imported = { status: "ready", targets: [target], revision: 1 } as const;
   const session = createSession(imported, "ssh-output", undefined, {
@@ -518,7 +620,7 @@ test("sudo revocation in another chat cancels pending checked commands and prese
     report: () => {},
   });
   onTestFinished(() => session.close());
-  const { prepare, prepareCall, call } = checkedFixture(session, ls, hostname);
+  const { prepare, prepareCall, call } = checkedFixture(session, ls, hostname, du);
   const other = session.openChat("Settings");
   const pending = prepare(["/fixture"]);
   const active = prepareCall(call("ls", ["/fixture"]), "running");
@@ -527,9 +629,13 @@ test("sudo revocation in another chat cancels pending checked commands and prese
   assertPrepared(active);
   assertPrepared(ordinary);
   const { child, kill, spawn } = transport();
-  const result = startReadCommand(target, active, { spawn });
+  const observed: PinnedTarget = {
+    ...target,
+    terminal: (kind, at) => session.terminal.begin(active.scope, target.id, kind, at),
+  };
+  const result = startReadCommand(observed, active, { spawn });
   await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
-  expect(spawn.mock.calls[0]?.[1].at(-1)).toBe("exec ls -- '/fixture'");
+  expect(spawn.mock.calls[0]?.[1].at(-1)).toBe("exec sudo -n -k -- ls -- '/fixture'");
   child.stdout.write("fixture\n");
   await session.applyServers(
     {
@@ -550,6 +656,19 @@ test("sudo revocation in another chat cancels pending checked commands and prese
   child.stderr.end();
   child.emit("close", 0, null);
   expect(await result).toMatchObject({ status: "ok", stdout: { value: "fixture\n" } });
+  const page = session.terminal.read({
+    sessionId: active.scope.sessionId,
+    chatId: active.scope.chatId,
+    serverId: target.id,
+    operationId: null,
+    after: 0,
+  });
+  expect(page?.entries.map(({ event }) => event)).toContainEqual(
+    expect.objectContaining({
+      kind: "sent",
+      dispatch: { kind: "ssh", command: spawn.mock.calls[0]?.[1].at(-1) },
+    }),
+  );
 
   await session.applyServers(
     {
@@ -561,18 +680,22 @@ test("sudo revocation in another chat cancels pending checked commands and prese
     },
     () => true,
   );
-  const awaitingSend = prepareCall(call("ls", ["/fixture"]), "route-change");
+  const awaitingSend = prepareCall(call("du", ["-xs", "/fixture"]), "route-change");
   assertPrepared(awaitingSend);
   const changedRoute = {
     ...target,
     refresh: async () => session.verifySudoRoute(target.id, { ...target, port: 2200 }),
   };
   const blocked = transport();
-  expect(await startReadCommand(changedRoute, awaitingSend, { spawn: blocked.spawn })).toEqual({
+  const reserveWalk = vi.fn(() => () => {});
+  expect(
+    await startReadCommand(changedRoute, awaitingSend, { spawn: blocked.spawn, reserveWalk }),
+  ).toEqual({
     status: "notSent",
     reason: "PERMISSION",
   });
   expect(blocked.spawn).not.toHaveBeenCalled();
+  expect(reserveWalk).not.toHaveBeenCalled();
 });
 
 test.each<{ name: string; plan: Plan }>([

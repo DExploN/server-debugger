@@ -7,7 +7,7 @@ import { decodeRequest } from "../../src/host/codex/protocol";
 import { accountRead, accountResult, settleIO } from "../fixtures/codex/peer";
 import { threadId, toolPeer, turnId } from "../fixtures/codex/tool-call";
 
-async function setup(timeout?: number) {
+async function setup(timeout?: number, commandReplay?: DiagnosticCatalog["commandReplay"]) {
   const session = createSession([], "fixture-session");
   const scope = session.scope(session.openChat("Fixture"));
   const peer = await toolPeer(timeout);
@@ -24,6 +24,7 @@ async function setup(timeout?: number) {
       search: (_scope, query) => (query === "sample" ? [summary()] : []),
       describe: (_scope, id) => (id === "sample" ? { ...summary(), input: {} } : undefined),
       invokeTool,
+      ...(commandReplay && { commandReplay }),
     },
   });
   onTestFinished(() => {
@@ -233,6 +234,30 @@ test("a completed call returns its status to an identical new RPC without replay
     response(1, true, { status: "ok", output }),
     response(2, true, { status: "ok" }),
     response(3, false, { status: "denied", code: "ID_REUSED" }),
+  ]);
+});
+
+test("a changed command mode preserves the original result and denies duplicate RPCs", async () => {
+  let current = true;
+  const { peer, invokeTool } = await setup(undefined, () => () => current);
+  const args = { toolId: "sample", revision: "v1", args: {} };
+  const output = { status: "ok", stdout: { value: "first result", sources: ["public"] } } as const;
+  const result = Promise.withResolvers<ActionReply>();
+  invokeTool.mockReturnValueOnce(result.promise);
+  peer.item("execute_tool", args);
+  peer.call(1, "execute_tool", args);
+  peer.call(2, "execute_tool", args);
+  await settleIO();
+  current = false;
+  result.resolve({ status: "ok", output });
+  await settleIO();
+  peer.call(3, "execute_tool", args);
+  await settleIO();
+  expect(invokeTool).toHaveBeenCalledTimes(1);
+  expect(peer.replies()).toEqual([
+    response(1, true, { status: "ok", output }),
+    { id: 2, result: { success: false, contentItems: [] } },
+    { id: 3, result: { success: false, contentItems: [] } },
   ]);
 });
 

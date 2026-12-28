@@ -101,6 +101,7 @@ export interface Session {
   setModel(id: ChatId, modelId: string, effort: string): void;
   selectedModel(id: ChatId): SelectedModel | undefined;
   applyServers(this: void, settings: ServerSettings, authorized: () => boolean): Promise<void>;
+  sudoEnabled(this: void, id: string, group: SudoGroup): boolean;
   sudoRevision(this: void, id: string, group: SudoGroup): number;
   verifySudoRoute(this: void, id: string, endpoint: SudoEndpoint): boolean;
   setServers(id: ChatId, ids: readonly string[], revision?: number): void;
@@ -159,6 +160,16 @@ export function createContainerRequests(
   const bindingFor = (grants: Grants, serverId: string) => routes.get(grants)?.get(serverId);
   let nextBindingGeneration = 0;
 
+  function invalidateRoute(grants: Grants, serverId: string) {
+    routes.get(grants)?.delete(serverId);
+    grants.containerDecisions.delete(serverId);
+    for (const [id, request] of pending) {
+      if (request.grants !== grants || request.view.serverId !== serverId) continue;
+      pending.delete(id);
+      request.decision.resolve(false);
+    }
+  }
+
   function bindContainerRoute(scope: Scope, serverId: string, fingerprint: string) {
     const grants = currentGrants(scope);
     if (!fingerprint || !grants?.serverIds.has(serverId)) return undefined;
@@ -166,15 +177,10 @@ export function createContainerRequests(
     if (existing?.fingerprint === fingerprint) return existing;
 
     const binding = Object.freeze({ fingerprint, generation: ++nextBindingGeneration });
+    invalidateRoute(grants, serverId);
     const bound = routes.get(grants) ?? new Map<string, ContainerRouteBinding>();
     bound.set(serverId, binding);
     routes.set(grants, bound);
-    grants.containerDecisions.delete(serverId);
-    for (const [id, request] of pending) {
-      if (request.grants !== grants || request.view.serverId !== serverId) continue;
-      pending.delete(id);
-      request.decision.resolve(false);
-    }
     changed();
     if (currentGrants(scope) === grants && bindingFor(grants, serverId) === binding) return binding;
   }
@@ -334,6 +340,7 @@ export function createContainerRequests(
       changed();
     },
     bindContainerRoute,
+    invalidateRoute,
     containerDecisions,
     revoke,
     snapshot,
@@ -637,6 +644,9 @@ export function createSession(
         if ((sudoGrants.get(id)?.[group] ?? false) === (next.get(id)?.[group] ?? false)) continue;
         sudoRevisions.set(`${id}:${group}`, revision + 1);
         sudoRevision = revision + 1;
+        if (group === "docker") {
+          for (const chat of chats.values()) requests.invalidateRoute(chat.grants, id);
+        }
       }
     }
     sudoGrants = next;
@@ -719,6 +729,7 @@ export function createSession(
       changed();
       return id;
     },
+    sudoEnabled: (id, group) => sudoGrants.get(id)?.[group] ?? false,
     sudoRevision(id, group) {
       return sudoRevisions.get(`${id}:${group}`) ?? 0;
     },

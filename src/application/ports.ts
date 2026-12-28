@@ -32,13 +32,18 @@ export interface PreparedCommand {
   readonly scope: Scope;
   readonly input: CommandInput & { readonly targetId: string };
   readonly key: ActionKey;
+  readonly mode: string;
   readonly guard: ActionGuard;
   readonly composition: {
     readonly composed: boolean;
+    readonly walks: boolean;
     readonly ruleKeys: readonly string[];
-    command(
-      call: CommandStage,
-    ): Extract<ReturnType<typeof checkReadCommand<readonly CommandArgument[]>>, { ok: true }>;
+    command(call: CommandStage): Extract<
+      ReturnType<typeof checkReadCommand<readonly CommandArgument[]>>,
+      { ok: true }
+    > & {
+      readonly elevated: boolean;
+    };
     limits(call: CommandCall): PipelineLimits;
   };
   claim(): boolean;
@@ -48,6 +53,7 @@ export interface ToolInvocationOptions {
   readonly guard?: ActionGuard;
   readonly pluginRecipient?: PluginRecipient;
   readonly diagnostic?: true;
+  readonly dockerCurrent?: (targetId: string) => boolean;
   /** Set by the diagnostic catalog for direct ssh-exec, outside tool arguments. */
   readonly agentSshExec?: true;
 }

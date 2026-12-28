@@ -27,7 +27,12 @@ export function checkedCommand({ input, composition }: PreparedCommand): string 
     );
     if (!command.separator && command.operandIndex < words.length)
       words.splice(command.operandIndex, 0, "--");
-    return [command.executable, ...(command.prefix ?? []), ...words];
+    return [
+      ...(command.elevated ? ["sudo", "-n", "-k", "--"] : []),
+      command.executable,
+      ...(command.prefix ?? []),
+      ...words,
+    ];
   }
 
   function fragment(call: CommandCall): string {

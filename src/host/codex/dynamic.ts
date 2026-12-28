@@ -88,6 +88,7 @@ type Work<Input> = {
   element: PromiseWithResolvers<Input | undefined>;
   running: boolean;
   replay?: Response;
+  replayCurrent?: () => boolean;
 };
 
 type AuthorizedInput<Input> = { input: Input; scope?: Scope };
@@ -109,9 +110,15 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
     ...(thread.tools.selectedAliases && {
       aliases: () => thread.tools.selectedAliases?.(thread.scope),
     }),
-    execute(turnId, callId, input, guard, scope) {
+    execute(turnId, callId, input, guard, scope, dockerCurrent) {
       if (!scope) return Promise.resolve(refused);
-      return handleToolCall(thread.tools, { ...thread, scope, turnId }, callId, input, guard);
+      return handleToolCall(
+        thread.tools,
+        { ...thread, scope, turnId, ...(dockerCurrent && { dockerCurrent }) },
+        callId,
+        input,
+        guard,
+      );
     },
   });
   const unsubscribe = thread.scope.signal.subscribe(tools.end);
@@ -122,8 +129,13 @@ export function attachDynamicTools(transport: Transport, thread: ThreadBinding) 
   void transport.closed.then(close, close);
   return {
     ...tools,
-    start(id: string, confirmed = Promise.resolve(true), current = () => true) {
-      tools.start(id, confirmed, () => !thread.scope.signal.revoked && current());
+    start(
+      id: string,
+      confirmed = Promise.resolve(true),
+      current = () => true,
+      dockerCurrent?: Binding["dockerCurrent"],
+    ) {
+      tools.start(id, confirmed, () => !thread.scope.signal.revoked && current(), dockerCurrent);
     },
     close,
   };
@@ -143,7 +155,16 @@ export function attachThreadTools<Input>(
       input: Input,
       guard: ActionGuard,
       scope?: Scope,
-    ): Promise<Response | { response: Response; replay: Response; singleResponse?: true }>;
+      dockerCurrent?: Binding["dockerCurrent"],
+    ): Promise<
+      | Response
+      | {
+          response: Response;
+          replay: Response;
+          replayCurrent?: () => boolean;
+          singleResponse?: true;
+        }
+    >;
   },
 ) {
   let turn:
@@ -153,6 +174,7 @@ export function attachThreadTools<Input>(
         items: Map<string, AuthorizedInput<Input> | undefined>;
         calls: Map<string, Work<Input>>;
         current: () => boolean;
+        dockerCurrent: Binding["dockerCurrent"];
       }
     | undefined;
   let closed = false;
@@ -222,7 +244,7 @@ export function attachThreadTools<Input>(
     }
     const callId = params.callId;
     const turnId = current.id;
-    const confirmed = current.confirmed;
+    const { confirmed, dockerCurrent } = current;
     let work = current.calls.get(callId);
     if (!work) {
       if (
@@ -261,7 +283,7 @@ export function attachThreadTools<Input>(
       return;
     }
     if (work.replay) {
-      respond(id, work.replay, live);
+      respond(id, work.replay, () => live() && (work.replayCurrent?.() ?? true));
       return;
     }
 
@@ -297,7 +319,7 @@ export function attachThreadTools<Input>(
       if (!item || !isDeepStrictEqual(item, expected) || !(await confirmed) || !active()) {
         return refused;
       }
-      return handlers.execute(turnId, callId, expected, guard, scope);
+      return handlers.execute(turnId, callId, expected, guard, scope, dockerCurrent);
     }
     void execute()
       .catch(() => refused)
@@ -306,6 +328,8 @@ export function attachThreadTools<Input>(
         const result = "response" in outcome ? outcome.response : outcome;
         if (active()) {
           operation.replay = "replay" in outcome ? outcome.replay : result;
+          if ("replayCurrent" in outcome && outcome.replayCurrent)
+            operation.replayCurrent = outcome.replayCurrent;
         }
         for (const [recipientId, signal] of recipients) {
           if (!signal.aborted) {
@@ -314,7 +338,11 @@ export function attachThreadTools<Input>(
                 "replay" in outcome && outcome.singleResponse && recipientId !== id
                   ? outcome.replay
                   : result;
-              respond(recipientId, reply, live);
+              respond(
+                recipientId,
+                reply,
+                () => live() && (recipientId === id || (operation.replayCurrent?.() ?? true)),
+              );
             } else respond(recipientId, refused);
           }
         }
@@ -375,10 +403,15 @@ export function attachThreadTools<Input>(
   }
   void transport.closed.then(close, close);
   return {
-    start(id: string, confirmed = Promise.resolve(true), current = () => true) {
+    start(
+      id: string,
+      confirmed = Promise.resolve(true),
+      current = () => true,
+      dockerCurrent?: Binding["dockerCurrent"],
+    ) {
       end();
       if (!closed && current())
-        turn = { id, confirmed, items: new Map(), calls: new Map(), current };
+        turn = { id, confirmed, items: new Map(), calls: new Map(), current, dockerCurrent };
     },
     end,
     close,

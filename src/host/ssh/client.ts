@@ -267,7 +267,7 @@ export function openSsh(
     function recordSent() {
       if (!operation || sent) return;
       sent = true;
-      operation.sent({ kind: "ssh", command: Buffer.from(command).toString() });
+      operation.sent({ kind: "ssh", command });
       recordStdin();
     }
 

@@ -563,7 +563,9 @@ export function createExecution(ports: ExecutionPorts) {
       input = snapshotInput(request.input);
       fingerprint = audit.fingerprint(
         utilityVersion,
-        request.preparedCommand ? [input, request.preparedCommand.composition.ruleKeys] : input,
+        request.preparedCommand
+          ? [input, request.preparedCommand.composition.ruleKeys, request.preparedCommand.mode]
+          : input,
       );
     } catch {
       return denied;

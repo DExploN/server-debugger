@@ -255,14 +255,15 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
 export function* commandCalls(
   call: CommandCall,
   stdin = false,
-): Generator<{ call: CommandCall; stdin: boolean }> {
-  yield { call, stdin };
+  container = false,
+): Generator<{ call: CommandCall; stdin: boolean; container: boolean }> {
+  yield { call, stdin, container };
   if (call.kind === "pipeline") {
     for (const [index, stage] of call.args.entries()) yield* commandCalls(stage, index > 0);
     return;
   }
   if (call.kind === "dockerExec") {
-    yield* commandCalls(call.args[1]);
+    yield* commandCalls(call.args[1], false, true);
     return;
   }
   for (const word of call.args) {

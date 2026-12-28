@@ -1,6 +1,8 @@
 import type { CommandArgument, CommandCall, CommandStage } from "../contracts/command";
 import type { DataClass } from "../domain/disclosure";
 import type { PipelineLimits } from "../domain/pipeline";
+import { readSudoGroup } from "../domain/read-command";
+import type { SudoGroup } from "../contracts/session";
 import { checkReadCommand } from "../domain/policy";
 import { commandCalls, commandParts } from "./command-input";
 import { limitPipelineOutput } from "./pipeline-contract";
@@ -20,11 +22,12 @@ export function planReadCommand(
   scope: Scope,
   root: CommandCall,
   classifyArgument: ClassifyArgumentSource | undefined,
+  sudo: (group: SudoGroup) => boolean,
 ) {
   const calls = [...commandCalls(root)];
   const composed = calls.length > (root.kind === "dockerExec" ? 2 : 1);
   const tools = new Map<CommandStage, NonNullable<ReturnType<typeof catalog.describe>>>();
-  const commands = new Map<CommandStage, CheckedUtility>();
+  const commands = new Map<CommandStage, CheckedUtility & { readonly elevated: boolean }>();
   const limits = new Map<CommandCall, PipelineLimits>();
   const sources: CommandCall[] = [];
   const invalid = (reason: string) => ({ status: "denied", code: "INVALID", reason }) as const;
@@ -39,7 +42,7 @@ export function planReadCommand(
     );
   };
 
-  for (const { call, stdin } of calls) {
+  for (const { call, stdin, container } of calls) {
     if (call.kind === "pipeline") {
       if (call.revision !== commandPipelineRevision) return stale;
       continue;
@@ -68,9 +71,18 @@ export function planReadCommand(
       checked.args.some((arg) => typeof arg === "string" && /^-I+$/.test(arg))
     )
       return invalid("Hostname address lists are only supported in standalone commands");
+    const group = readSudoGroup(checked.id, stdin, container);
+    const elevated = group !== undefined && sudo(group);
+    if (elevated && ["cat", "head", "tail", "grep"].includes(checked.id))
+      return invalid(
+        `${checked.id}: sudo file reads on the SSH host require a guaranteed safe open of a regular file. This command cannot provide it.`,
+      );
     tools.set(call, tool);
-    commands.set(call, Object.freeze(checked));
+    commands.set(call, Object.freeze({ ...checked, elevated }));
   }
+
+  const walks = calls.filter(({ call }) => call.toolId === "du").length;
+  if (walks > 1) return invalid("Only one directory size traversal is allowed per command");
 
   for (const { call } of calls.reverse()) {
     if (call.kind === "pipeline") {
@@ -107,6 +119,7 @@ export function planReadCommand(
   return {
     status: "planned",
     composed,
+    walks: walks > 0,
     ruleKeys: Object.freeze([...commands.values()].map(({ key }) => key)),
     command: (call: CommandStage) => commands.get(call)!,
     limits: (call: CommandCall) => limits.get(call)!,

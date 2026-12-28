@@ -6,6 +6,11 @@ import type { Scope } from "../session.js";
 export interface DiagnosticCatalog {
   actionScope?(context: Scope, input: DiagnosticInput): Scope | undefined;
   commandInstructions?(scope: Scope): readonly string[];
+  dockerContext?(scope: Scope): {
+    readonly settings: readonly { alias: string; sudo: boolean; revision: number }[];
+    readonly current: (targetId: string) => boolean;
+  };
+  commandReplay?(scope: Scope, input: DiagnosticInput): (() => boolean) | undefined;
   selectedAliases?(scope: Scope): readonly string[] | undefined;
   search(scope: Scope, query: string): readonly ToolSummary[];
   describe(
@@ -25,6 +30,7 @@ export interface Binding {
   readonly scope: Scope;
   readonly threadId: string;
   readonly turnId: string;
+  readonly dockerCurrent?: (targetId: string) => boolean;
 }
 
 export function diagnosticCallKey(
@@ -76,6 +82,7 @@ export async function handleToolCall(
       if (tool.revision !== input.revision) {
         return toolResponse(false, { code: "STALE", message: "Call describe_tool again" });
       }
+      const replayCurrent = catalog.commandReplay?.(scope, input);
       const reply = await catalog.invokeTool(
         scope,
         {
@@ -84,7 +91,7 @@ export async function handleToolCall(
           revision: input.revision,
           args: input.args,
         },
-        { guard },
+        { guard, ...(binding.dockerCurrent && { dockerCurrent: binding.dockerCurrent }) },
       );
       const success = reply.status === "ok" && !reply.code;
       const fullOutput = tool.checkedCommand || input.toolId === "ssh-exec";
@@ -98,6 +105,7 @@ export async function handleToolCall(
           reply.reason !== undefined && {
             singleResponse: true as const,
           }),
+        ...(replayCurrent && { replayCurrent }),
         replay: toolResponse(success, {
           status: reply.status,
           ...(reply.code && { code: reply.code }),

@@ -19,6 +19,7 @@ import { checkedCommand } from "./checked-command";
 interface CommandOptions {
   readonly diagnostics?: Awaited<ReturnType<typeof prepareSshDiagnostics>>;
   readonly spawn?: SshSpawn;
+  reserveWalk?(): (() => void) | undefined;
   readonly classifyOutput?: (plan: Plan, stream: "stdout" | "stderr") => readonly DataClass[];
   readonly classifyExit?: (plan: Plan, code: number) => "PERMISSION" | undefined;
   readonly reportRefusal?: (code: "HOST_KEY" | "AUTH") => void;
@@ -48,7 +49,11 @@ function commandFailure(
 export async function startReadCommand(
   target: PinnedTarget,
   prepared: PreparedCommand,
-  { spawn, reportRefusal }: Pick<CommandOptions, "spawn" | "reportRefusal"> = {},
+  {
+    spawn,
+    reportRefusal,
+    reserveWalk,
+  }: Pick<CommandOptions, "spawn" | "reportRefusal" | "reserveWalk"> = {},
 ): Promise<Outcome> {
   const { guard, input, composition } = prepared;
   if (
@@ -73,7 +78,13 @@ export async function startReadCommand(
     if (target.refresh && !(await target.refresh()))
       return { status: "notSent", reason: "PERMISSION" };
     if (target.current?.() === false) return { status: "notSent", reason: "PERMISSION" };
-    if (!prepared.claim()) return { status: "notSent", reason: "CANCELLED" };
+    const releaseWalk = composition.walks ? reserveWalk?.() : undefined;
+    if (composition.walks && reserveWalk && !releaseWalk)
+      return { status: "notSent", reason: "PERMISSION" };
+    if (!prepared.claim()) {
+      releaseWalk?.();
+      return { status: "notSent", reason: "CANCELLED" };
+    }
     const channel = diagnostics;
     diagnostics = undefined;
     result = await openSsh(
@@ -84,13 +95,20 @@ export async function startReadCommand(
       limits?.maxBytes,
       limits && 4096,
     );
+    // A lost exit status leaves the remote traversal potentially active.
+    if (result.status !== "unknown") releaseWalk?.();
   } finally {
     await diagnostics?.close();
   }
   if (result.status !== "exited") return commandFailure(result, reportRefusal);
   const root = input.command;
   const utility = root.kind === "dockerExec" ? root.args[1] : root;
-  const ok = result.code === 0 || (root.toolId === "grep" && result.code === 1);
+  const ok =
+    result.code === 0 ||
+    (root.kind === "utility" &&
+      root.toolId === "grep" &&
+      !composition.command(root).elevated &&
+      result.code === 1);
   const exit = { code: result.code, ...(result.truncated && { truncated: true as const }) };
   if (utility.toolId === "hostname" && (root.kind !== "dockerExec" || ok)) {
     const value = result.stdout.replace(/\r?\n$/, "");

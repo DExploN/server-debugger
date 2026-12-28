@@ -1,3 +1,5 @@
+import { readSudoGroup } from "../../domain/read-command";
+import type { CommandCall } from "../../contracts/command";
 import { commandCalls, parseCommandInput } from "../command-input";
 import { planReadCommand, type ClassifyArgumentSource } from "../pipeline";
 import type { createCatalog } from "../plugins/catalog";
@@ -13,7 +15,25 @@ interface ArgumentSourcePolicy {
 const maxCallsPerTurn = 256;
 const denied = { status: "denied", code: "DENIED" } as const;
 const reused = { status: "denied", code: "ID_REUSED" } as const;
-const systemTools = new Set(["ps", "ls", "du", "df", "cat", "head", "tail", "grep"]);
+function sudoGroups(command: CommandCall) {
+  return new Set(
+    [...commandCalls(command)].map(({ call, stdin, container }) =>
+      readSudoGroup(call.toolId, stdin, container),
+    ),
+  );
+}
+
+export function commandMode(session: Session, targetId: string, command: CommandCall) {
+  const groups = sudoGroups(command);
+  return () =>
+    JSON.stringify(
+      [...groups].flatMap((group) =>
+        group
+          ? [[group, session.sudoEnabled(targetId, group), session.sudoRevision(targetId, group)]]
+          : [],
+      ),
+    );
+}
 
 type Catalog = Pick<ReturnType<typeof createCatalog>, "describe" | "subscribe">;
 
@@ -29,7 +49,12 @@ export function createCommandTurn(
     { identity: string; targetId: string; started: boolean; rules?: string; mode?: string }
   >();
 
-  return function prepare(callId: string, input: unknown, parent: ActionGuard) {
+  return function prepare(
+    callId: string,
+    input: unknown,
+    parent: ActionGuard,
+    dockerCurrent?: (targetId: string) => boolean,
+  ) {
     if (!parent.current() || !callId) return denied;
     const request = parseCommandInput(input);
     if (!request) return { status: "denied", code: "INVALID" } as const;
@@ -47,31 +72,26 @@ export function createCommandTurn(
     const record = previous ?? { identity, targetId, started: false };
     seen.set(callId, record);
 
-    const composition = planReadCommand(catalog, scope, request.command, argumentPolicy?.classify);
+    const composition = planReadCommand(
+      catalog,
+      scope,
+      request.command,
+      argumentPolicy?.classify,
+      (group) => session.sudoEnabled(targetId, group),
+    );
     if (composition.status !== "planned") return composition;
     const rules = JSON.stringify(composition.ruleKeys);
     if (record.rules !== undefined && record.rules !== rules) return reused;
     record.rules = rules;
 
-    const calls = [...commandCalls(request.command)];
-    const docker = calls.some(
-      ({ call }) => call.kind === "dockerExec" || call.toolId.startsWith("docker-"),
-    );
-    const containerTools = new Set(
-      calls.flatMap(({ call }) => (call.kind === "dockerExec" ? [call.args[1]] : [])),
-    );
-    const system = calls.some(
-      ({ call, stdin }) =>
-        call.kind === "utility" &&
-        !stdin &&
-        !containerTools.has(call) &&
-        systemTools.has(call.toolId),
-    );
-    const mode = () =>
-      JSON.stringify([
-        system ? session.sudoRevision(targetId, "system") : 0,
-        docker ? session.sudoRevision(targetId, "docker") : 0,
-      ]);
+    if (dockerCurrent && sudoGroups(request.command).has("docker") && !dockerCurrent(targetId))
+      return {
+        status: "denied",
+        code: "DENIED",
+        reason:
+          "The current Docker sudo setting was not available for this target at the start of this turn. Discard the prior container identity and wait for the next operator request.",
+      } as const;
+    const mode = commandMode(session, targetId, request.command);
     const expectedMode = mode();
     if (record.mode !== undefined && record.mode !== expectedMode) return denied;
     record.mode = expectedMode;
@@ -115,6 +135,7 @@ export function createCommandTurn(
       scope,
       input: Object.freeze({ targetId, ...request }),
       composition: Object.freeze(composition),
+      mode: expectedMode,
       claim() {
         if (record.started || !current()) return false;
         record.started = true;

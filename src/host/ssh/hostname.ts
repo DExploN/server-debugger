@@ -64,6 +64,7 @@ function createSshAdapter(
   const targets = ports.profile && parseTargets(ports.profile.targets);
   const resolve = createTargetResolver(ports);
   const running = new WeakMap<Scope, Set<Promise<Outcome>>>();
+  const walks = new Set<string>();
   const prepare = createToolPreparation(ports.catalog, {
     resolveTarget(alias) {
       if (targets) return targets.find((target) => target.alias === alias);
@@ -204,6 +205,14 @@ function createSshAdapter(
                 ...(ports.spawn && { spawn: ports.spawn }),
                 ...(ports.classifyOutput && { classifyOutput: ports.classifyOutput }),
                 ...(ports.classifyExit && { classifyExit: ports.classifyExit }),
+                reserveWalk() {
+                  const endpoint = JSON.stringify([target.hostname, target.port]);
+                  if (walks.has(endpoint)) return;
+                  walks.add(endpoint);
+                  return () => {
+                    walks.delete(endpoint);
+                  };
+                },
                 reportRefusal: (code: "HOST_KEY" | "AUTH") =>
                   ports.reportRefusal?.({ callId: plan.callId, code }),
               };

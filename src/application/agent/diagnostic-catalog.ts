@@ -6,9 +6,9 @@ import { sshExecId } from "../plugins/catalog";
 import { createResults } from "../results";
 import type { Session } from "../session";
 import { readCommandRules } from "../../domain/read-command";
-import { commandSchema } from "../command-input";
+import { commandCalls, commandSchema, parseCommandInput } from "../command-input";
 import { commandPipelineRevision } from "../pipeline";
-import { createCommandTurn } from "./command-turn";
+import { commandMode, createCommandTurn } from "./command-turn";
 import type { Binding, DiagnosticCatalog } from "./tools";
 
 const pipeline = {
@@ -84,6 +84,46 @@ export function createDiagnosticCatalog({
     },
     selectedAliases: (scope) =>
       session.snapshot().targetImport ? session.selectedAliases(scope) : undefined,
+    dockerContext(scope) {
+      const snapshot = session.snapshot();
+      const selected = session.authorizedTargets(session.actionScope(scope) ?? scope);
+      return {
+        settings:
+          snapshot.targetImport?.servers
+            .filter(({ id }) => selected.has(id))
+            .map(({ id, label, docker }) => ({
+              alias: label,
+              sudo: docker,
+              revision: session.sudoRevision(id, "docker"),
+            })) ?? [],
+        current(id) {
+          const revision = session.sudoRevision(id, "docker");
+          return (
+            revision <= snapshot.revision &&
+            (selected.has(id) || (revision === 0 && !session.sudoEnabled(id, "docker")))
+          );
+        },
+      };
+    },
+    commandReplay(scope, input) {
+      if (input.tool !== "execute_tool") return;
+      const tool = describeTool(scope, input.toolId);
+      if (!tool || !("checkedCommand" in tool)) return;
+      const command = parseCommandInput({
+        toolId: input.toolId,
+        revision: input.revision,
+        args: input.args,
+      })?.command;
+      const [id] = session.authorizedTargets(scope);
+      if (!command || !id) return;
+      const mode = commandMode(session, id, command);
+      const expected = mode();
+      return () =>
+        mode() === expected &&
+        [...commandCalls(command)].every(
+          ({ call }) => describeTool(scope, call.toolId)?.revision === call.revision,
+        );
+    },
     commandInstructions(scope) {
       return search(scope, "").flatMap(({ id }) => {
         const tool = describe(scope, id);
@@ -107,6 +147,7 @@ export function createDiagnosticCatalog({
           ...(options.guard && { guard: options.guard }),
           ...(options.pluginRecipient && { pluginRecipient: options.pluginRecipient }),
           diagnostic: true,
+          ...(options.dockerCurrent && { dockerCurrent: options.dockerCurrent }),
           ...(tool?.id === sshExecId && !options.pluginRecipient && { agentSshExec: true }),
         });
       if (tool.revision !== call.revision) return { status: "denied", code: "STALE" };
@@ -117,7 +158,11 @@ export function createDiagnosticCatalog({
         session,
         catalog,
         results,
-        invokeTool,
+        invokeTool: (scope, call, nested) =>
+          invokeTool(scope, call, {
+            ...nested,
+            ...(options.dockerCurrent && { dockerCurrent: options.dockerCurrent }),
+          }),
         run,
         describe: catalog.describeProgram,
         authorize: () => guard.current(),
