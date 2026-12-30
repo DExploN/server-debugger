@@ -121,7 +121,10 @@ function fixture(profile: string, sessionId = "audit-first") {
 }
 
 test("dispatch order survives reversed completion", async ({ profile }) => {
-  const { a, b, file, open } = fixture(profile);
+  const nestedProfile = join(profile, "profile");
+  await chmod(profile, 0o775);
+  await mkdir(nestedProfile, { mode: 0o700 });
+  const { a, b, file, open } = fixture(nestedProfile);
   const audit = await open((input) => ({
     ...describe(input, input.scope === a ? "A" : "B"),
     ...(input.action.kind === "ssh" ? { stdin: publicText("permitted input") } : {}),

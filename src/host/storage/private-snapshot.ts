@@ -19,8 +19,7 @@ function checkDirectory(directory: string, uid: number, privateDirectory = true)
   const info = lstatSync(directory);
   const restricted = privateDirectory
     ? info.uid === uid && (info.mode & 0o777) === 0o700
-    : (info.uid === uid || info.uid === 0) &&
-      ((info.mode & 0o022) === 0 || (info.mode & 0o1000) !== 0);
+    : info.uid === uid || info.uid === 0;
   if (!info.isDirectory() || !restricted) {
     throw new Error(`Unsafe profile directory: ${directory}`);
   }

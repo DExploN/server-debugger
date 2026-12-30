@@ -57,8 +57,7 @@ export async function directoryAt<T>(
     const uid = getuid?.();
     if (
       kind === "ancestor"
-        ? (info.uid !== uid && info.uid !== 0) ||
-          ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)
+        ? info.uid !== uid && info.uid !== 0
         : info.uid !== uid || (info.mode & 0o022) !== 0
     ) {
       throw auditError();

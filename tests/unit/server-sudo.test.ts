@@ -11,8 +11,11 @@ test("persists server settings atomically and clears a changed effective SSH end
   const home = await mkdtemp(join(tmpdir(), "server-sudo-"));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   const directory = join(home, ".ssh");
-  const profile = join(home, "profile");
+  const project = join(home, "project");
+  const profile = join(project, "profile");
   await mkdir(directory, { mode: 0o700 });
+  await mkdir(project);
+  await chmod(project, 0o775);
   await mkdir(profile, { mode: 0o700 });
   const config = join(directory, "config");
   const file = join(profile, "server-sudo.json");
