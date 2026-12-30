@@ -52,17 +52,13 @@ const changedKeyWarning = (target: SshEndpoint) => [
 ];
 
 /** Close the channels if the prepared command is abandoned before openSsh takes ownership. */
-export async function prepareSshDiagnostics(target?: Pick<PinnedTarget, "proxyCommand">) {
+export async function prepareSshDiagnostics() {
   const log = sshDiagnosticPipe();
-  let proxy: ReturnType<typeof sshDiagnosticPipe> | undefined;
   let closed = false;
   try {
-    if (target?.proxyCommand) proxy = sshDiagnosticPipe();
-    if (!statSync(log.path).isFIFO() || (proxy && !statSync(proxy.path).isFIFO()))
-      throw new Error("Separate SSH diagnostics are unavailable");
+    if (!statSync(log.path).isFIFO()) throw new Error("Separate SSH diagnostics are unavailable");
   } catch (error) {
     log.close();
-    proxy?.close();
     throw error;
   }
   return {
@@ -70,12 +66,10 @@ export async function prepareSshDiagnostics(target?: Pick<PinnedTarget, "proxyCo
       return closed ? -1 : log.reader;
     },
     path: log.path,
-    proxy,
     async close() {
       if (closed) return;
       closed = true;
       log.close();
-      proxy?.close();
     },
   };
 }
@@ -112,9 +106,11 @@ function refusal(diagnostics: string, target: SshEndpoint): SshResult | undefine
   }
   const prefix = `${target.user}@${target.hostname}: Permission denied (`;
   if (
-    lines.length === 1 &&
-    first?.startsWith(prefix) &&
-    /^[a-z0-9@._,-]+\)\.$/i.test(first.slice(prefix.length))
+    last?.startsWith(prefix) &&
+    /^[a-z0-9@._,-]+\)\.$/i.test(last.slice(prefix.length)) &&
+    lines
+      .slice(0, -1)
+      .every((line) => /^no such identity: .+: No such file or directory$/.test(line))
   ) {
     return { status: "refused", code: "AUTH" };
   }
@@ -201,14 +197,12 @@ export function openSsh(
   if (
     !isAbsolute(target.sshPath) ||
     diagnostics.fd < 0 ||
-    (target.proxyCommand && (diagnostics.proxy?.reader ?? -1) < 0) ||
     (stdin !== undefined && (typeof stdin !== "string" || Buffer.byteLength(stdin) > maxInput))
   ) {
     diagnostics.close().catch(() => {});
     throw new Error("Invalid SSH launch");
   }
   let child: ChildProcess;
-  const { proxy } = diagnostics;
   const startedAt = Date.now();
   const began = performance.now();
   try {
@@ -217,10 +211,6 @@ export function openSsh(
       target.sshPath,
       [
         ...(terminal ? ["-o", "LogVerbose=clientloop.c:client_status_confirm():*"] : []),
-        // OpenSSH prepends exec. Redirect the proxy shell before running its configured command.
-        ...(proxy && target.proxyCommand
-          ? ["-o", `ProxyCommand=2>${proxy.path} && exec ${target.proxyCommand}`]
-          : []),
         ...target.args,
         "-E",
         diagnostics.path,
@@ -230,9 +220,8 @@ export function openSsh(
       ],
       {
         shell: false,
-        // BatchMode does not suppress every OpenSSH prompt, such as a security key PIN.
         detached: true,
-        env: { ...target.env, SSH_ASKPASS_REQUIRE: "never" },
+        env: target.env,
         stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       },
     );
@@ -337,32 +326,8 @@ export function openSsh(
     );
     const journalStdout = operation && observeStream(operation, "stdout");
     const journalStderr = operation && observeStream(operation, "stderr");
-    const proxyLog = proxy && Buffer.alloc(maxDiagnostics + 1);
-    let proxyBytes = 0;
-    function drainProxy() {
-      if (proxy && proxyLog) proxyBytes = readLog(proxy.reader, proxyLog, proxyBytes);
-    }
-    function diagnosedRefusal() {
-      const direct = refusal(log.toString("utf8", 0, logBytes), target);
-      if (direct || !proxyLog || !proxyBytes) return direct;
-      // A failed jump closes the stream seen by every downstream client.
-      const text = proxyLog
-        .toString("utf8", 0, proxyBytes)
-        .replace(
-          /^(?:kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535)\r?\n/gm,
-          "",
-        );
-      for (const hop of target.proxyHops ?? []) {
-        const result = refusal(text, hop);
-        if (result) return result;
-      }
-    }
-
     const timer = setTimeout(() => interrupt("TIMEOUT"), timeoutMs);
-    const poll = setInterval(() => {
-      readDiagnostics();
-      drainProxy();
-    }, 25);
+    const poll = setInterval(readDiagnostics, 25);
     function onExit() {
       exited = true;
       clearTimeout(timer);
@@ -371,12 +336,16 @@ export function openSsh(
     child.once("exit", onExit);
     child.stdout
       ?.on("data", (chunk: Buffer) => {
+        // LocalCommand can print even if the server rejects the session.
+        if (operation && !sent && target.localCommand) {
+          readDiagnostics();
+          if (!sent) return;
+        }
         sawStdout ||= chunk.length > 0;
         if (operation && chunk.length) {
           recordSent();
           journalStdout?.(chunk);
         }
-        drainProxy();
         stdout.collect(chunk);
       })
       .on("error", () => interrupt());
@@ -384,7 +353,6 @@ export function openSsh(
       ?.on("data", (chunk: Buffer) => {
         if (operation && !sent) readDiagnostics();
         if (sent) journalStderr?.(chunk);
-        drainProxy();
         stderr.collect(chunk);
       })
       .on("error", () => interrupt());
@@ -397,13 +365,15 @@ export function openSsh(
       clearInterval(poll);
       clearTimeout(timer);
       readDiagnostics();
-      drainProxy();
       let result: SshResult;
       if (failedLaunch) result = failedLaunch;
       else if (interrupted || signal || code === null)
         result = interrupted ? { status: "unknown", reason: interrupted } : statusLost;
       else if (code === 255)
-        result = sawStdout || sent ? statusLost : (diagnosedRefusal() ?? statusLost);
+        result =
+          sawStdout || sent
+            ? statusLost
+            : (refusal(log.toString("utf8", 0, logBytes), target) ?? statusLost);
       else {
         result = {
           status: "exited",

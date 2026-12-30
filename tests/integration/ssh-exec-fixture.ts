@@ -209,7 +209,7 @@ updatehostkeys false
         : undefined,
     spawn(file, args, spawnOptions) {
       assert.equal(spawnOptions.shell, false);
-      assert.ok(args.includes("-T"));
+      assert.equal(args.includes("-T"), !options.live);
       const sent = args.at(-1);
       assert.ok(sent);
       const child = launch(file, args, spawnOptions);

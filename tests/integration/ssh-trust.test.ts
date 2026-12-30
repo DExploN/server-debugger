@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { copyFile, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -27,7 +27,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       scenario === "jump-auth" ||
       scenario === "agent" ||
       scenario === "relative-missing" ||
-      scenario === "jump-token" ||
+      scenario === "proxy-command" ||
       scenario === "unconfirmed",
     "expected a selected ssh-trust case",
   );
@@ -95,11 +95,8 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     }
     await rm(directory, { recursive: true, force: true });
   });
-  if (scenario === "trusted" || scenario === "jump-auth" || scenario === "jump-token") {
-    configured = original.replace(
-      "Host test-prod\n",
-      "Host test-prod\n    ProxyJump test-stage\n    ForwardAgent yes\n    ForwardX11 yes\n    RequestTTY force\n",
-    );
+  if (scenario === "trusted" || scenario === "jump-auth") {
+    configured = original.replace("Host test-prod\n", "Host test-prod\n    ProxyJump test-stage\n");
   }
   if (scenario === "trusted") {
     await copyFile(
@@ -115,7 +112,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       )
       .replace(
         "Host test-stage\n",
-        `Host test-stage\n    IdentityFile ${JSON.stringify(jumpIdentity)}\n    IdentityAgent "${agentSocket}"\n    ForwardAgent yes\n    ForwardX11 yes\n    RequestTTY force\n`,
+        `Host test-stage\n    IdentityFile ${JSON.stringify(jumpIdentity)}\n    IdentityAgent "${agentSocket}"\n`,
       )
       .replace(`    IdentityFile ${clientDirectory}/id_ed25519\n`, "");
   }
@@ -141,10 +138,15 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       `IdentityFile ${relativeIdentity}`,
     );
   }
-  if (scenario === "jump-token")
+  if (scenario === "unconfirmed")
     configured = configured.replace(
-      `IdentityFile ${clientDirectory}/id_ed25519`,
-      "IdentityFile ~/.ssh/%j-key",
+      "Host test-stage\n",
+      "Host test-stage\n    PermitLocalCommand yes\n    LocalCommand printf local-only\n",
+    );
+  if (scenario === "proxy-command")
+    configured = configured.replace(
+      "Host test-prod\n",
+      "Host test-prod\n    ProxyCommand ssh test-stage -W %h:%p\n",
     );
   if (configured !== original) await writeFile(config, configured);
   const aliases = observeSshAliases("/home/node", (snapshot) => session.updateTargets(snapshot));
@@ -221,20 +223,13 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
         assert.equal(file, sshPath);
         assert.equal(options?.shell, false);
         assert.equal(options?.detached, true);
-        assert.equal(options?.env?.SSH_ASKPASS_REQUIRE, "never");
-        assert.ok(args.includes("StrictHostKeyChecking=yes"));
-        for (const policy of ["ClearAllForwardings=yes", "LogLevel=ERROR"]) {
-          const index = args.indexOf(policy);
-          assert.equal(args[index - 1], "-o");
-          assert.equal(args.lastIndexOf(policy), index);
-        }
-        if (scenario === "trusted" || scenario === "relative-missing") {
-          const configIndex = args.indexOf("-F");
-          assert.ok(configIndex >= 0);
-          const config = readFileSync(args[configIndex + 1]!, "utf8");
-          assert.match(config, /^identityfile "\.\/id_ed25519"$/m);
-          assert.match(config, /^identityagent "none"$/m);
-        }
+        assert.equal(options.env?.SSH_ASKPASS_REQUIRE, process.env.SSH_ASKPASS_REQUIRE);
+        assert.deepEqual(args.slice(0, -4), [
+          "-o",
+          "LogVerbose=clientloop.c:client_status_confirm():*",
+          "-E",
+        ]);
+        assert.equal(args.at(-3), "--");
         assert.deepEqual(args.slice(-2), [target.alias, "exec hostname"]);
         const child = spawn(file, [...args], options);
         attempts++;
@@ -274,27 +269,15 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     });
 
     existsSync("/__ssh_call_end__");
-    async function writeReceipt() {
-      await writeFile(
-        `/output/ssh-trust-${scenario}.json`,
-        JSON.stringify({ marker, sessionId: scope.sessionId, chat, alias }),
-        { flag: "wx" },
-      );
-    }
-    if (scenario === "jump-token") {
-      assert.deepEqual(reply, { status: "denied", code: "PREPARE_FAILED" });
-      assert.equal(attempts, 0);
-      assert.equal(intents.length, 0);
-      await writeReceipt();
-      return;
-    }
-    const delivered = scenario === "trusted" || scenario === "agent";
+    const delivered =
+      scenario === "trusted" || scenario === "agent" || scenario === "proxy-command";
+    const unknown = scenario === "unconfirmed" || scenario === "jump-auth";
     assert.equal(attempts, 1, "expected one SSH process for the selected profile");
     assert.equal(intents.length, 1, "expected one durable intent");
     const intent = intents[0]!;
     assert.deepEqual(await readFile(knownHosts), trustBefore);
     const reopened = await openAudit(directory, auditOptions);
-    assert.deepEqual(await reopened.unresolved(), scenario === "unconfirmed" ? [intent] : []);
+    assert.deepEqual(await reopened.unresolved(), unknown ? [intent] : []);
     const final = await reopened.lookup(intent.key);
     assert.equal(final?.kind, "final");
     const entries = await reopened.entries({});
@@ -306,7 +289,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       assert.equal(entries.length, 1);
       assert.equal(entries[0]?.status, "ok");
       assert.equal(final?.status, "ok");
-    } else if (scenario === "unconfirmed") {
+    } else if (unknown) {
       assert.deepEqual(reply, { status: "unknown" });
       assert.deepEqual(refusals, []);
       assert.equal(final?.status, "unknown");
@@ -331,12 +314,13 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
       delivered,
     );
     const finished = events?.find((event) => event.kind === "finish");
-    assert.equal(
-      finished?.outcome.delivery,
-      delivered ? "sent" : scenario === "unconfirmed" ? "unknown" : "not-sent",
-    );
+    assert.equal(finished?.outcome.delivery, delivered ? "sent" : unknown ? "unknown" : "not-sent");
 
-    await writeReceipt();
+    await writeFile(
+      `/output/ssh-trust-${scenario}.json`,
+      JSON.stringify({ marker, sessionId: scope.sessionId, chat, alias }),
+      { flag: "wx" },
+    );
   } finally {
     aliases.close();
     await session.close();

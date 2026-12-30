@@ -161,8 +161,8 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       assert.equal(file, "/usr/bin/ssh");
       assert.equal(options.shell, false);
       if (sudo || args.at(-1)?.startsWith("exec sudo ")) {
-        assert.ok(args.includes("-T"));
-        assert.ok(args.includes("BatchMode=yes"));
+        assert.ok(!args.includes("-T"));
+        assert.ok(!args.includes("BatchMode=yes"));
         assert.deepEqual(options.stdio, ["ignore", "pipe", "pipe"]);
       }
       dispatched.push(args.at(-1)!);

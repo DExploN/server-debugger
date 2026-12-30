@@ -71,7 +71,7 @@ export async function runTrustCases(run, test) {
     ["jump-auth", enrolledHost, enrolledClient, 0],
     ["agent", enrolledHost, enrolledClient, 1],
     ["relative-missing", enrolledHost, enrolledClient, 0],
-    ["jump-token", enrolledHost, enrolledClient, 0],
+    ["proxy-command", enrolledHost, enrolledClient, 1],
     ["unconfirmed", enrolledHost, enrolledClient, 0],
   ]) {
     const marker = randomUUID();
@@ -93,17 +93,9 @@ export async function runTrustCases(run, test) {
       const receipt = JSON.parse(await read(runner, `/output/ssh-trust-${name}.json`));
       assert.equal(receipt.marker, marker);
       const clientTrace = await read(runner, "/output/ssh-trust.trace");
-      assert.deepEqual(
-        sshCommands(clientTrace, trustSshPath),
-        name === "jump-token"
-          ? []
-          : [
-              {
-                alias: name === "unconfirmed" ? "test-stage" : "test-prod",
-                command: "exec hostname",
-              },
-            ],
-      );
+      assert.deepEqual(sshCommands(clientTrace, trustSshPath), [
+        { alias: name === "unconfirmed" ? "test-stage" : "test-prod", command: "exec hostname" },
+      ]);
       const duringCall = clientTrace
         .split(tracedPath("/__ssh_call_begin__"))[1]
         ?.split(tracedPath("/__ssh_call_end__"))[0];
@@ -148,7 +140,7 @@ export async function runTrustCases(run, test) {
       for (const [index, service] of services.entries()) {
         const after = await read(service, trace);
         const recipient = name === "unconfirmed" || name === "jump-auth" ? jump : server;
-        if (name !== "jump-token" && service === recipient)
+        if (service === recipient || name === "trusted" || name === "proxy-command")
           assert.ok(after.length > before[index].length, "Expected live SSH server trace");
         noTemporarySshFiles(
           after.slice(before[index].length),

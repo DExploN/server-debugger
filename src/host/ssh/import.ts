@@ -163,13 +163,14 @@ function declarations(text: string) {
     const entry = /^([a-z][a-z0-9]*)(?=[ \t=]|$)[ \t]*=?[ \t]*(.*)$/i.exec(line);
     if (!entry) throw new InvalidConfig();
     const key = entry[1]!.toLowerCase();
+    if (!["host", "match", "include", "identityfile"].includes(key)) return [];
     const args = words(entry[2]!);
     if (!args.length) throw new InvalidConfig();
-    return [{ key, args, raw }];
+    return [{ key, args }];
   });
 }
 
-async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
+async function readAliases(home: string) {
   const directory = join(home, ".ssh");
   const fingerprint = createHash("sha256");
   const aliases = new Set<string>();
@@ -192,8 +193,8 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
   async function include(
     base: string,
     parts: readonly string[],
-    visitFile: (path: string, optional: boolean) => Promise<string[]>,
-  ): Promise<string[]> {
+    visitFile: (path: string, optional: boolean) => Promise<void>,
+  ): Promise<void> {
     const [part, ...rest] = parts;
     if (part === undefined) return visitFile(base, true);
     const prefix = base.endsWith("/") ? base : base + "/";
@@ -201,21 +202,18 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
     // shortcut: component globs only, extend if OpenSSH needs additional glob syntax.
     if (/[{}()\\]/.test(part)) throw new InvalidConfig();
     const info = await observe(base);
-    if (typeof info === "string" || !info.isDirectory()) return [];
+    if (typeof info === "string" || !info.isDirectory()) return;
     const dir = await opendir(base);
     const names: string[] = [];
     for await (const entry of dir) {
       if (++scanned > 4096) throw new InvalidConfig();
       if (matchesGlob(entry.name, part.replace(/\*+/g, "*"))) names.push(entry.name);
     }
-    const files: string[] = [];
     for (const name of names.sort()) {
       const path = prefix + name;
-      files.push(
-        ...(rest.length ? await include(path, rest, visitFile) : await visitFile(path, false)),
-      );
+      if (rest.length) await include(path, rest, visitFile);
+      else await visitFile(path, false);
     }
-    return files;
   }
 
   async function visit(
@@ -223,12 +221,11 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
     optional: boolean,
     inherited: Condition,
     chain: readonly string[],
-    system = false,
-  ): Promise<string[]> {
+  ): Promise<void> {
     if (++visits > maxFiles || chain.length >= 16) throw new InvalidConfig();
     const before = await observe(path);
     if (typeof before === "string") {
-      if (optional && (before === "ENOENT" || chain.length > 0)) return [];
+      if (optional && (before === "ENOENT" || chain.length > 0)) return;
       throw new Error("SSH configuration file is unavailable");
     }
     const fileId = identity(before);
@@ -238,11 +235,6 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
       /^id_(rsa|dsa|ecdsa|ed25519|ecdsa_sk|ed25519_sk|xmss)$/.test(basename(path))
     ) {
       throw new InvalidConfig();
-    }
-    if (pin) {
-      const uid = BigInt(process.getuid!());
-      if ((before.uid !== 0n && (system || before.uid !== uid)) || (before.mode & 0o022n) !== 0n)
-        throw new Error("Unsafe SSH configuration ownership or permissions");
     }
     const input = await readInput(path, before);
     fingerprint.update(JSON.stringify([path, input]));
@@ -265,15 +257,7 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
       }
     }
     let active = inherited;
-    const output: string[] = [];
-    for (const { key, args, raw } of entries) {
-      if (
-        pin &&
-        key === "match" &&
-        (raw.includes("\\") || args.some((arg) => /^!?exec(?:=|$)/i.test(arg)))
-      )
-        throw new Error("Executable SSH configuration cannot be pinned");
-      if (pin && key !== "include") output.push(raw);
+    for (const { key, args } of entries) {
       if (key !== "host" && key !== "match" && key !== "include") continue;
       if (args.length > 512) throw new InvalidConfig();
       if (key !== "match" && args.some((arg) => arg === "" || arg === "!"))
@@ -282,35 +266,26 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
         for (const arg of args) {
           // shortcut: no token, environment or other-user expansion, add a trusted expansion context if required.
           if (/%|\$\{|^~(?!\/)/.test(arg)) throw new InvalidConfig();
-          const base = arg.startsWith("~/")
-            ? home
-            : isAbsolute(arg)
-              ? "/"
-              : system
-                ? "/etc/ssh"
-                : directory;
+          const base = arg.startsWith("~/") ? home : isAbsolute(arg) ? "/" : directory;
           const parts = (arg.startsWith("~/") ? arg.slice(2) : arg).split("/").filter(Boolean);
           if (!parts.length || parts.length > 64 || arg.endsWith("/")) throw new InvalidConfig();
-          const files = await include(base, parts, (child, optional) =>
-            visit(child, optional, active, [...chain, fileId], system),
+          await include(base, parts, (child, optional) =>
+            visit(child, optional, active, [...chain, fileId]),
           );
-          for (const file of files) output.push(`Include ${file}`);
         }
       } else {
         const matches = key === "host" ? hostCondition(args) : matchCondition(args);
         active = (alias) => inherited(alias) && matches(alias);
-        if (key === "host" && !system) {
+        if (key === "host") {
           for (const alias of args) {
             if (!/[!*?]/.test(alias) && active(alias)) aliases.add(alias);
           }
         }
       }
     }
-    return pin ? [pin(Buffer.from(output.join("\n") + "\n"))] : [];
   }
 
-  const files = await visit(join(directory, "config"), true, () => true, []);
-  files.push(...(await visit("/etc/ssh/ssh_config", true, () => true, [], true)));
+  await visit(join(directory, "config"), true, () => true, []);
   for (const [path, previous] of inputs) {
     if (stamp(await inspect(path)) !== previous)
       throw new Error("SSH configuration changed during import");
@@ -319,7 +294,6 @@ async function readAliases(home: string, pin?: (bytes: Buffer) => string) {
     return {
       targets: importedTargets(aliases),
       key: fingerprint.digest("hex"),
-      configuration: pin?.(Buffer.from(files.map((file) => `Include ${file}\n`).join(""))),
     };
   } catch {
     throw new InvalidConfig();
@@ -375,12 +349,6 @@ export function observeSshAliases(home: string, changed: (snapshot: TargetImport
   return {
     snapshot: () => snapshot,
     refresh,
-    async configuration(pin: (bytes: Buffer) => string, expected: TargetImport) {
-      const input = await readAliases(home, pin);
-      if (!input.configuration || expected !== snapshot || input.key !== key)
-        throw new Error("SSH configuration changed during preparation");
-      return input.configuration;
-    },
     close() {
       if (stopped) return;
       stopped = true;

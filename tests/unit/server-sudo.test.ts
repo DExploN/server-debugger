@@ -25,10 +25,8 @@ test("persists server settings atomically and clears a changed effective SSH end
   async function start() {
     const aliases = observeSshAliases(home, (snapshot) => session.updateTargets(snapshot));
     const readConfig = vi.fn(async (_file: string, args: readonly string[]) => {
-      expect(args[0]).toBe("-G");
-      expect(args.at(-1)).toBe("stage");
-      const include = await readFile(args[2]!, "utf8");
-      const contents = await readFile(include.split(/\s+/)[1]!, "utf8");
+      expect(args).toEqual(["-G", "--", "stage"]);
+      const contents = await readFile(config, "utf8");
       return contents
         .trim()
         .toLowerCase()

@@ -153,7 +153,7 @@ function createSshAdapter(
           throw new Error("SSH route changed");
         const transport = transportFingerprint === undefined ? {} : { transportFingerprint };
         if (final) {
-          if (command.kind !== "checked") diagnostics = await prepareSshDiagnostics(target);
+          if (command.kind !== "checked") diagnostics = await prepareSshDiagnostics();
           if (target.refresh && !(await target.refresh())) throw new Error("SSH route changed");
         }
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");

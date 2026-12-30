@@ -61,7 +61,7 @@ export function createContainerEngine(
           ...observation,
           command: `${docker} inspect --format '${fields.join("\t")}' -- ${name}`,
         });
-        const diagnostics = await prepareSshDiagnostics(target);
+        const diagnostics = await prepareSshDiagnostics();
         const result = await openSsh(request, diagnostics, spawn, scope.signal);
         return parseMetadata(result, name);
       },
@@ -74,7 +74,7 @@ export function createContainerEngine(
           command: containerCommand(ref, op),
         });
         let diagnostics: Awaited<ReturnType<typeof prepareSshDiagnostics>> | undefined =
-          await prepareSshDiagnostics(target);
+          await prepareSshDiagnostics();
         return {
           async start() {
             const channel = diagnostics;

@@ -9,13 +9,7 @@ import type { Scope, Session, Target } from "../../application/session";
 import type { BeginTerminal } from "../../application/terminal";
 import { hasSelectedTarget, parseTargets } from "../../application/targets";
 import { closeSshInputs, pinSshInput, sshFdPath } from "./anonymous";
-import {
-  sshLaunchPolicy,
-  systemTargetResolver,
-  type SystemSsh,
-  type PinnedTarget,
-  type ReadConfig,
-} from "./system";
+import { systemTargetResolver, type SystemSsh, type PinnedTarget, type ReadConfig } from "./system";
 
 export type { PinnedTarget } from "./system";
 
@@ -282,7 +276,7 @@ async function readWithSsh(
     });
     return stdout;
   } catch {
-    throw new Error("SSH could not resolve the pinned profile");
+    throw new Error("SSH could not resolve the target");
   }
 }
 
@@ -488,7 +482,10 @@ function createProfileResolver({
         "-x",
         "-S",
         "none",
-        ...sshLaunchPolicy,
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "LogLevel=ERROR",
         ...Object.entries(requiredOptions).flatMap(([key, value]) => ["-o", `${key}=${value}`]),
       ]);
       if (!current()) throw new Error("SSH target grant was revoked");

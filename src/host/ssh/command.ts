@@ -73,7 +73,7 @@ export async function startReadCommand(
     },
     subscribe: (cancel: () => void) => guard.subscribe(cancel),
   };
-  let diagnostics: CommandOptions["diagnostics"] = await prepareSshDiagnostics(target);
+  let diagnostics: CommandOptions["diagnostics"] = await prepareSshDiagnostics();
   let result: SshResult;
   try {
     if (target.refresh && !(await target.refresh()))
@@ -256,7 +256,7 @@ export async function startCommand(
       ...(command.stdin !== undefined && { stdin: command.stdin }),
     });
     if (signal.revoked) return { status: "notSent", reason: "CANCELLED" };
-    diagnostics ??= await prepareSshDiagnostics(target);
+    diagnostics ??= await prepareSshDiagnostics();
     if (target.refresh && !(await target.refresh()))
       return { status: "notSent", reason: "PERMISSION" };
 

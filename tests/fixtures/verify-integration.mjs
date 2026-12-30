@@ -19,7 +19,7 @@ export const integrationCases = {
       "jump-auth",
       "agent",
       "relative-missing",
-      "jump-token",
+      "proxy-command",
       "unconfirmed",
     ],
   ),
