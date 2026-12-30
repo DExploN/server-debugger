@@ -1,7 +1,17 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants, existsSync, readFileSync, statSync } from "node:fs";
-import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { createSession } from "../../src/application/session";
@@ -237,6 +247,9 @@ test("opt-in local App Server uses the supplied profile and requires ChatGPT log
 
 test("local diagnosis opens a tools-only thread with a configured MCP and hooks", async () => {
   const directory = await scratch();
+  const localBinary = join(directory, "codex");
+  await copyFile(binary, localBinary);
+  await chmod(localBinary, 0o775);
   const home = join(directory, "fixture-home");
   await mkdir(home, { mode: 0o700 });
   const marker = join(home, "spawned");
@@ -262,7 +275,7 @@ test("local diagnosis opens a tools-only thread with a configured MCP and hooks"
     directory,
     binary,
     reserve: vi.fn(async () => undefined),
-    local: { binary, home, codexHome: home },
+    local: { binary: localBinary, home, codexHome: home },
   });
   const calls: ClientRequest[] = [];
   const port = await openAgent({

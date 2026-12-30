@@ -158,7 +158,7 @@ export function codexContext(options: {
         !executable.isFile() ||
         (executable.uid !== 0 && (!local || executable.uid !== process.getuid?.())) ||
         !(executable.mode & 0o111) ||
-        (executable.mode & 0o022) !== 0 ||
+        (!local && (executable.mode & 0o022) !== 0) ||
         (await realpath(executablePath)) !== executablePath
       )
         return;
