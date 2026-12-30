@@ -8,6 +8,8 @@
 
 `server-debugger` задуман как настольное приложение для диагностики нескольких серверов в одном чате. Codex предлагает действия. Приложение проверяет полномочия, запрашивает решение оператора, выполняет допустимые операции и показывает команды и ответы в терминале чата.
 
+[Проектная диагностика с локальным Codex](application/codex.md#project-diagnostics) и [проверки запрета самостоятельного SSH](tests/scenarios/sessions.md#codex-boundary) согласованы как целевое поведение.
+
 ## Рабочее окно и диагностика
 
 [Поле сообщения и Markdown в ответах агента](application/chats.md#chat-formatting) · [Модель и effort в чате](application/chats.md#chat-effort) · [Начальная модель и параметры хода](application/codex.md#turn-effort) · [Сценарии макета](application/chats.md#в-макете)
