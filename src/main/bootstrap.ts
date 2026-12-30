@@ -35,6 +35,7 @@ import shippedDu from "../../plugins/du/plugin.json";
 import shippedHead from "../../plugins/head/plugin.json";
 import shippedGrep from "../../plugins/grep/plugin.json";
 import shippedSort from "../../plugins/sort/plugin.json";
+import shippedSshExec from "../../plugins/ssh-exec/plugin.json";
 import shippedTail from "../../plugins/tail/plugin.json";
 import shippedLs from "../../plugins/ls/plugin.json";
 import shippedPrintenv from "../../plugins/printenv/plugin.json";
@@ -100,6 +101,7 @@ async function startDesktop() {
     shippedHead,
     shippedGrep,
     shippedSort,
+    shippedSshExec,
     shippedTail,
     shippedPrintenv,
     shippedPs,

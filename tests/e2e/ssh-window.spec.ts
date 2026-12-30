@@ -90,6 +90,11 @@ function makeScript() {
             name === "execute_tool" || tools?.some(({ name }) => name === "execute_tool"),
         );
         assert(declared, "Missing diagnostic tools");
+        if (toolId === "ssh-exec")
+          assert.match(
+            JSON.stringify(request),
+            /submit docker exec CONTAINER_ID php -v through ssh-exec/,
+          );
         namespace = declared.tools && declared.name;
         next = (description) => {
           const { id, revision } = payload(description);
@@ -182,7 +187,6 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         SD_CODEX_LOCAL: binary,
         CODEX_HOME: codexHome,
         CODEX_VERSION: version,
-        SD_PLUGIN_PROJECT: "/workspace",
       },
     });
   try {
