@@ -393,7 +393,7 @@ let nextSessionId = 0;
 export function createSession(
   targets: readonly Target[] | TargetImport,
   sessionId = `local:${++nextSessionId}`,
-  preferredModel?: string,
+  preference?: string | { model?: string; model_reasoning_effort?: string },
   sudo?: SudoSettings,
 ): Session {
   let imported = "status" in targets ? targets : undefined;
@@ -407,6 +407,9 @@ export function createSession(
   let checkingRoutes = false;
   let sudoDirty = false;
   const chats = new Map<ChatId, Chat>();
+  const preferredModel = typeof preference === "string" ? preference : preference?.model;
+  const preferredEffort =
+    typeof preference === "string" ? undefined : preference?.model_reasoning_effort;
   let models: Map<string, ModelView> | undefined;
   const scopes = new WeakMap<Scope, { chat: Chat; state: ScopeState }>();
   const listeners = new Set<Listener>();
@@ -707,7 +710,12 @@ export function createSession(
       if (models && !initial) throw new Error("Empty model catalog");
       const model = initial && {
         ...initial,
-        effort: initial.levels.includes("medium") ? "medium" : initial.recommended,
+        effort:
+          preferredEffort && initial.levels.includes(preferredEffort)
+            ? preferredEffort
+            : initial.levels.includes("medium")
+              ? "medium"
+              : initial.recommended,
       };
       const id = `${sessionId}:chat:${++nextChatId}`;
       const state = newScope(id, 0);

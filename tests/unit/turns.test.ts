@@ -59,7 +59,7 @@ it("detaches failed recovery before awaiting cleanup", async () => {
 });
 
 it("validates the chat pair and captures it before opening the connection", async () => {
-  const desktop = createSession([], "fixture");
+  const desktop = createSession([], "fixture", { model: "sol", model_reasoning_effort: "high" });
   const models = [
     {
       id: "sol",
@@ -78,16 +78,23 @@ it("validates the chat pair and captures it before opening the connection", asyn
   ];
   desktop.updateModels(models);
   const chatId = desktop.openChat("A");
-  const other = desktop.openChat("B");
+
   expect(() => desktop.setModel(chatId, "outside-catalog", "medium")).toThrow("Unknown model");
   expect(() => desktop.setModel(chatId, "astra", "medium")).toThrow("Unsupported effort");
   expect(() => desktop.setModel("foreign:chat:1", "astra", "high")).toThrow("Unknown chat");
-  for (const setting of ["astra", "", "unknown"]) {
+  for (const [setting, id, effort] of [
+    ["astra", "astra", "xhigh"],
+    [{ model: "astra", model_reasoning_effort: "low" }, "astra", "xhigh"],
+    [{ model: "unknown", model_reasoning_effort: "high" }, "sol", "high"],
+    [{ model: "", model_reasoning_effort: "low" }, "sol", "medium"],
+    [{}, "sol", "medium"],
+  ] as const) {
     const configured = createSession([], "configured", setting);
     configured.updateModels(models);
-    expect(configured.selectedModel(configured.openChat("Configured"))).toMatchObject(
-      setting === "astra" ? { id: "astra", effort: "xhigh" } : { id: "sol", effort: "medium" },
-    );
+    expect(configured.selectedModel(configured.openChat("Configured"))).toMatchObject({
+      id,
+      effort,
+    });
     await configured.close();
   }
   const connection = peer();
@@ -108,7 +115,7 @@ it("validates the chat pair and captures it before opening the connection", asyn
   expect(connection.port.startTurn).toHaveBeenLastCalledWith(
     "first",
     expect.any(Function),
-    expect.objectContaining({ id: "sol", effort: "medium" }),
+    expect.objectContaining({ id: "sol", effort: "high" }),
   );
   desktop.setModel(chatId, "sol", "high");
   desktop.setModel(chatId, "astra", "xhigh");
@@ -121,9 +128,10 @@ it("validates the chat pair and captures it before opening the connection", asyn
     expect.objectContaining({ id: "astra", effort: "xhigh" }),
   );
   expect(open).toHaveBeenCalledOnce();
+  const other = desktop.openChat("B");
   expect(desktop.snapshot().chats.map(({ id, model }) => [id, model?.id, model?.effort])).toEqual([
     [chatId, "astra", "xhigh"],
-    [other, "sol", "medium"],
+    [other, "sol", "high"],
   ]);
   await desktop.close();
 });

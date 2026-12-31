@@ -7,3 +7,4 @@
 /.local/
 /.env
 /plugins/.draft-*/
+/workspace/.codex/local.toml
