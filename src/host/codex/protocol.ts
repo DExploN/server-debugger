@@ -55,16 +55,18 @@ type RequestParams = {
   "command/exec": { command: string[]; cwd: string; permissionProfile: "diagnostic" };
   "skills/list": { cwds: string[] };
   "model/list": { cursor?: string | null; includeHidden?: boolean | null };
-  "thread/start": ThreadOptions & {
-    model?: string | null;
-    approvalsReviewer?: "user";
-    ephemeral?: boolean | null;
-    isolatedDynamicTools?: boolean;
-    dynamicTools?: readonly DynamicToolSpec[] | null;
-    baseInstructions?: string;
-    developerInstructions?: string;
-    environments?: readonly [];
-  };
+  "thread/start":
+    | ProjectThread
+    | (ThreadOptions & {
+        model?: string | null;
+        approvalsReviewer?: "user";
+        ephemeral?: boolean | null;
+        isolatedDynamicTools?: boolean;
+        dynamicTools?: readonly DynamicToolSpec[] | null;
+        baseInstructions?: string;
+        developerInstructions?: string;
+        environments?: readonly [];
+      });
   "thread/resume": ThreadOptions & { threadId: string };
   "turn/start": {
     threadId: string;
@@ -498,7 +500,7 @@ function isTextInput(value: unknown): boolean {
   );
 }
 
-export function decodeRequest(frame: unknown, project = false): ClientRequest {
+export function decodeRequest(frame: unknown, project = false, node?: string): ClientRequest {
   check(object(frame) && fields(frame, "id", "method", "params") && Object.hasOwn(frame, "id"));
   readId(frame.id);
   const { params } = frame;
@@ -513,7 +515,8 @@ export function decodeRequest(frame: unknown, project = false): ClientRequest {
           string(params.cwd) &&
           Array.isArray(argv) &&
           argv.length === 6 &&
-          argv[0] === "/usr/local/bin/node" &&
+          string(node) &&
+          argv[0] === node &&
           argv[1] === "-e" &&
           argv[2] === probeSource &&
           string(argv[3]) &&

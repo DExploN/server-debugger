@@ -26,7 +26,7 @@ function readSettings(root) {
         throw new Error("Expected .env to be a small regular file.");
       for (const line of readFileSync(fd, "utf8").split(/\r?\n/)) {
         const entry =
-          /^\s*(HOST_UID|HOST_GID|CODEX_VERSION|SD_CODEX_LOCAL|SD_PLUGIN_PROJECT|SD_CODEX_MODEL)(?=\s|=|$)(.*)$/.exec(
+          /^\s*(HOST_UID|HOST_GID|CODEX_VERSION|SD_CODEX_LOCAL|SD_PLUGIN_PROJECT)(?=\s|=|$)(.*)$/.exec(
             line,
           );
         if (!entry) continue;
@@ -149,14 +149,13 @@ function desktopLauncher(build) {
     'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)',
     `package="$here/builds/${build}/package"`,
     'settings=$(env -u NODE_OPTIONS -u NODE_PATH "$package/resources/node" "$here/../scripts/local-settings.mjs" desktop "$here/..")',
-    "{ IFS= read -r version; IFS= read -r codex; IFS= read -r project; IFS= read -r model; } <<SETTINGS",
+    "{ IFS= read -r version; IFS= read -r codex; IFS= read -r project; } <<SETTINGS",
     "$settings",
     "SETTINGS",
     'export CODEX_VERSION="${CODEX_VERSION-${version#*=}}"',
     "codex=${SD_CODEX_LOCAL-${codex#*=}}",
     'if [ -n "$codex" ]; then export SD_CODEX_LOCAL="$codex"; fi',
     'export SD_PLUGIN_PROJECT="${SD_PLUGIN_PROJECT-${project#*=}}"',
-    'export SD_CODEX_MODEL="${SD_CODEX_MODEL-${model#*=}}"',
     'export SD_PROFILE="$here/profile"',
     'exec "$package/start" "$@"',
   ].join("\n");
@@ -172,12 +171,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } else if (mode === "desktop") {
       const options = readSettings(option);
       if (!options.has("CODEX_VERSION")) options.set("CODEX_VERSION", "auto");
-      for (const key of [
-        "CODEX_VERSION",
-        "SD_CODEX_LOCAL",
-        "SD_PLUGIN_PROJECT",
-        "SD_CODEX_MODEL",
-      ]) {
+      if (!options.get("SD_PLUGIN_PROJECT")) options.set("SD_PLUGIN_PROJECT", resolve(option));
+      for (const key of ["CODEX_VERSION", "SD_CODEX_LOCAL", "SD_PLUGIN_PROJECT"]) {
         console.log(`${key}=${options.get(key) ?? ""}`);
       }
     } else {

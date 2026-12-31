@@ -56,7 +56,10 @@ async function withFileRead(
     const catalog = createCatalog(parseManifest);
     async function register(plugin: "cat" | "ssh-exec") {
       const manifest: unknown = JSON.parse(
-        await readFile(new URL(`../../plugins/${plugin}/plugin.json`, import.meta.url), "utf8"),
+        await readFile(
+          new URL(`../../workspace/plugins/${plugin}/plugin.json`, import.meta.url),
+          "utf8",
+        ),
       );
       const registered = catalog.register(manifest);
       if (registered.code !== "OK") throw new Error(registered.message);

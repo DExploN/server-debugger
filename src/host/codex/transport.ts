@@ -248,6 +248,7 @@ export function createTransport(
   io: Stdio,
   limits: FrameLimits,
   projectConfig?: Record<string, unknown>,
+  node?: string,
 ): Transport {
   const config = structuredClone(projectConfig);
   const { requestTimeoutMs, toolTimeoutMs = requestTimeoutMs, maxOutgoingFrames } = limits;
@@ -419,7 +420,7 @@ export function createTransport(
     closed: completion.promise,
     async request(input, current) {
       if (closed) throw closed;
-      const frame = decodeRequest(input, !!config);
+      const frame = decodeRequest(input, !!config, node);
       if (
         config &&
         frame.method === "thread/start" &&

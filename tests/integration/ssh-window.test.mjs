@@ -9,12 +9,13 @@ await test("packaged SSH diagnostic chat", () => {
   assert.equal(process.env.SD_OUT, "/output");
   const exec = (file, args) => execFileSync(file, args, { encoding: "utf8", timeout: 90_000 });
   exec("pnpm", ["build"]);
+  exec("pnpm", ["exec", "vite", "build", "--configLoader", "native", "--mode", "project-test"]);
+  exec("node", ["scripts/build-outputs.mjs"]);
   exec("pnpm", ["package:dir"]);
   const packagePath = join(process.env.SD_OUT, "package");
   const { runId, buildDigest } = JSON.parse(
     readFileSync(join(packagePath, "resources/app/package.json"), "utf8"),
   );
-  exec("pnpm", ["exec", "vite", "build", "--configLoader", "native", "--mode", "project-test"]);
   exec("xvfb-run", [
     "-a",
     "env",

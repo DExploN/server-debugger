@@ -83,7 +83,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const scope = session.scope(chat);
   const catalog = createCatalog(parseManifest);
   const manifest: unknown = JSON.parse(
-    await readFile(new URL("../../plugins/cat/plugin.json", import.meta.url), "utf8"),
+    await readFile(new URL("../../workspace/plugins/cat/plugin.json", import.meta.url), "utf8"),
   );
   const registered = catalog.register(manifest);
   if (registered.code !== "OK") assert.fail(registered.message);
@@ -91,7 +91,9 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const template = tool?.templates[0];
   assert.ok(tool && template);
   const lsManifest = parseManifest(
-    JSON.parse(await readFile(new URL("../../plugins/ls/plugin.json", import.meta.url), "utf8")),
+    JSON.parse(
+      await readFile(new URL("../../workspace/plugins/ls/plugin.json", import.meta.url), "utf8"),
+    ),
   );
   const digest = (value: unknown) =>
     createHash("sha256").update(JSON.stringify(value)).digest("hex");

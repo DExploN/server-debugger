@@ -75,7 +75,10 @@ async function fixture(directory: string, config: string) {
   });
   const catalog = createCatalog(parseManifest);
   const raw: Record<string, unknown> = JSON.parse(
-    await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
+    await readFile(
+      new URL("../../workspace/plugins/hostname/plugin.json", import.meta.url),
+      "utf8",
+    ),
   );
   const { allowedArgs: _allowedArgs, ...legacy } = raw;
   const registered = catalog.register({ ...legacy, id: "hostname.legacy" });
@@ -433,7 +436,10 @@ test("free-form SSH does not offer an override for a denied container ID", async
     expect(await deny).toBe(false);
 
     const manifest: unknown = JSON.parse(
-      await readFile(new URL("../../plugins/ssh-exec/plugin.json", import.meta.url), "utf8"),
+      await readFile(
+        new URL("../../workspace/plugins/ssh-exec/plugin.json", import.meta.url),
+        "utf8",
+      ),
     );
     const tool = run.catalog.register(manifest);
     if (tool.code !== "OK" || !tool.tool.revision) throw new Error("Missing shell tool");

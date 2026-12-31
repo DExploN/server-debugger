@@ -113,7 +113,11 @@ export function commandProvider(command: string, skills: string[]) {
       tools: { name?: string }[];
       input: { output?: unknown; content?: { text?: string }[] }[];
     };
-    const id = input.at(-1)?.content?.[0]?.text === "hold response" ? "global" : samples.shift();
+    const text = input.at(-1)?.content?.[0]?.text;
+    if (text === "reject-on-provider") return 400;
+    if (text === "second-input")
+      return { name: "search_tools", namespace: "functions", arguments: '{"query":"fixture"}' };
+    const id = text === "hold response" ? "global" : samples.shift();
     if (id) {
       const namespace = "mcp__" + id;
       if (!tools.some((tool) => tool.name === namespace)) return 400;

@@ -673,7 +673,12 @@ async function runHost(destination) {
             `CHECK_COMMAND=SD_VERIFY_RUN=${runId} node scripts/verify.mjs --container ${step}`,
             ...(desktop ? ["CHECK_DESKTOP=1"] : []),
             ...(step === "contracts" || step === "docs" ? ["CHECK_DOCS=1"] : []),
-            ...(step === "artifact" ? [`CHECK_ARTIFACT=${join(output, "package")}`] : []),
+            ...(step === "artifact"
+              ? [
+                  `CHECK_ARTIFACT=${join(output, "package")}`,
+                  "RUNNER_IMAGE=" + integrationImages(settings.tag)[0],
+                ]
+              : []),
           ],
           { env },
         );
@@ -780,7 +785,7 @@ async function runArtifact(target, payload) {
           "CHECK_IMAGE=desktop",
           "CHECK_DESKTOP=1",
           "CHECK_OUTPUT=" + directory,
-          ...(project ? ["RUNNER_IMAGE=" + runner] : []),
+          "RUNNER_IMAGE=" + runner,
           "CHECK_COMMAND=export SD_OUT=/home/node/out SD_VERIFY_RUN=" + runId + "; " + script,
           ...options,
         ],
@@ -801,7 +806,7 @@ async function runArtifact(target, payload) {
       const { readWorkspaceInput } = await import("../tests/environment/inputs.mjs");
       writeFileSync(
         join(pkg, "hostname.json"),
-        readWorkspaceInput("plugins/hostname/plugin.json"),
+        readWorkspaceInput("workspace/plugins/hostname/plugin.json"),
         {
           flag: "wx",
         },

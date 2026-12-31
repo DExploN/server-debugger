@@ -31,7 +31,7 @@ RUN apt-get update \
     && chown root:root /workspace && chmod 755 /workspace \
     && mv /home/node/electron /opt/server-debugger-electron
 
-COPY --from=codex /usr/lib/server-debugger/codex /usr/lib/server-debugger/codex
+COPY --from=codex /usr/lib/server-debugger/codex /opt/fixture/bin/codex
 COPY --from=dependencies /workspace/package.json /workspace/pnpm-lock.yaml ./
 COPY --from=dependencies /workspace/node_modules ./node_modules
 

@@ -17,7 +17,10 @@ import { prod } from "../fixtures/session";
 
 test("a legacy hostname alias keeps its reviewed template grant after a description change", async () => {
   const manifest = JSON.parse(
-    await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
+    await readFile(
+      new URL("../../workspace/plugins/hostname/plugin.json", import.meta.url),
+      "utf8",
+    ),
   ) as Record<string, unknown>;
   const profile = await mkdtemp(join(tmpdir(), "server-debugger-hostname-"));
   const sessionId = "hostname";

@@ -3,7 +3,6 @@ import { openServerSudo } from "../host/storage/server-sudo";
 import { createSystemTargetResolver } from "../host/ssh/target";
 import { openTemplateGrants } from "../host/storage/template-grants";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { app } from "electron";
 import { createToolInvoker } from "../application/plugins/invoke";
@@ -15,7 +14,7 @@ import { parseManifest } from "../contracts/plugin";
 import { isHostnameTemplate } from "../domain/action";
 import { openAudit } from "../host/audit/jsonl";
 import { CodexError } from "../host/codex/isolation";
-import { createCodexHost, diagnosticHost, type prepareProject } from "../host/codex/runtime";
+import { diagnosticHost, prepareProject } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
 import { buildPlugin, type SourceSet } from "../host/plugins/build";
 import { createSshCommands } from "../host/ssh/hostname";
@@ -23,37 +22,37 @@ import { observeSshAliases } from "../host/ssh/import";
 import { openDiagnosticPlugins } from "./plugins";
 import { attachSession } from "./ipc";
 import { openWindow, prepareDesktop } from "./window";
-import shippedHostname from "../../plugins/hostname/plugin.json";
-import shippedCat from "../../plugins/cat/plugin.json";
-import shippedDf from "../../plugins/df/plugin.json";
-import shippedDockerExec from "../../plugins/docker-exec/plugin.json";
-import shippedDockerInspect from "../../plugins/docker-inspect/plugin.json";
-import shippedDockerLogs from "../../plugins/docker-logs/plugin.json";
-import shippedDockerNetworkInspect from "../../plugins/docker-network-inspect/plugin.json";
-import shippedDockerPs from "../../plugins/docker-ps/plugin.json";
-import shippedDockerStats from "../../plugins/docker-stats/plugin.json";
-import shippedDu from "../../plugins/du/plugin.json";
-import shippedHead from "../../plugins/head/plugin.json";
-import shippedGrep from "../../plugins/grep/plugin.json";
-import shippedSort from "../../plugins/sort/plugin.json";
-import shippedSshExec from "../../plugins/ssh-exec/plugin.json";
-import shippedTail from "../../plugins/tail/plugin.json";
-import shippedLs from "../../plugins/ls/plugin.json";
-import shippedPrintenv from "../../plugins/printenv/plugin.json";
-import shippedPs from "../../plugins/ps/plugin.json";
-import shippedJournalctl from "../../plugins/journalctl/plugin.json";
-import shippedDmesg from "../../plugins/dmesg/plugin.json";
-import shippedSystemctlStatus from "../../plugins/systemctl-status/plugin.json";
-import shippedSystemctlShow from "../../plugins/systemctl-show/plugin.json";
-import shippedSs from "../../plugins/ss/plugin.json";
-import shippedLsof from "../../plugins/lsof/plugin.json";
-import shippedLsblk from "../../plugins/lsblk/plugin.json";
-import shippedFindmnt from "../../plugins/findmnt/plugin.json";
-import shippedStat from "../../plugins/stat/plugin.json";
-import shippedGetfacl from "../../plugins/getfacl/plugin.json";
+import shippedHostname from "../../workspace/plugins/hostname/plugin.json";
+import shippedCat from "../../workspace/plugins/cat/plugin.json";
+import shippedDf from "../../workspace/plugins/df/plugin.json";
+import shippedDockerExec from "../../workspace/plugins/docker-exec/plugin.json";
+import shippedDockerInspect from "../../workspace/plugins/docker-inspect/plugin.json";
+import shippedDockerLogs from "../../workspace/plugins/docker-logs/plugin.json";
+import shippedDockerNetworkInspect from "../../workspace/plugins/docker-network-inspect/plugin.json";
+import shippedDockerPs from "../../workspace/plugins/docker-ps/plugin.json";
+import shippedDockerStats from "../../workspace/plugins/docker-stats/plugin.json";
+import shippedDu from "../../workspace/plugins/du/plugin.json";
+import shippedHead from "../../workspace/plugins/head/plugin.json";
+import shippedGrep from "../../workspace/plugins/grep/plugin.json";
+import shippedSort from "../../workspace/plugins/sort/plugin.json";
+import shippedSshExec from "../../workspace/plugins/ssh-exec/plugin.json";
+import shippedTail from "../../workspace/plugins/tail/plugin.json";
+import shippedLs from "../../workspace/plugins/ls/plugin.json";
+import shippedPrintenv from "../../workspace/plugins/printenv/plugin.json";
+import shippedPs from "../../workspace/plugins/ps/plugin.json";
+import shippedJournalctl from "../../workspace/plugins/journalctl/plugin.json";
+import shippedDmesg from "../../workspace/plugins/dmesg/plugin.json";
+import shippedSystemctlStatus from "../../workspace/plugins/systemctl-status/plugin.json";
+import shippedSystemctlShow from "../../workspace/plugins/systemctl-show/plugin.json";
+import shippedSs from "../../workspace/plugins/ss/plugin.json";
+import shippedLsof from "../../workspace/plugins/lsof/plugin.json";
+import shippedLsblk from "../../workspace/plugins/lsblk/plugin.json";
+import shippedFindmnt from "../../workspace/plugins/findmnt/plugin.json";
+import shippedStat from "../../workspace/plugins/stat/plugin.json";
+import shippedGetfacl from "../../workspace/plugins/getfacl/plugin.json";
 
 export async function startDesktop(
-  prepare?: () => ReturnType<typeof prepareProject>,
+  prepare = prepareProject,
   observe?: (
     catalog: ReturnType<typeof createCatalog>,
     session: ReturnType<typeof createSession>,
@@ -65,7 +64,10 @@ export async function startDesktop(
     return;
   }
   await app.whenReady();
-  const diagnostics = await prepare?.();
+  const pluginNode = app.isPackaged
+    ? join(process.resourcesPath, "node")
+    : (process.env.SD_PLUGIN_NODE ?? "/usr/bin/node");
+  const diagnostics = await prepare(app.isPackaged, process.env, pluginNode);
   const sessionId = randomUUID();
   const home = app.getPath("home");
   const reportSudoError = (error: unknown) =>
@@ -80,7 +82,7 @@ export async function startDesktop(
   const session = createSession(
     { status: "loading", revision: 0, targets: [] },
     sessionId,
-    diagnostics?.settings ?? process.env.SD_CODEX_MODEL,
+    diagnostics.settings,
     sudo && {
       ...sudo,
       resolve: (target, snapshot) => sshTargets.resolveEndpoint(target, snapshot),
@@ -179,9 +181,6 @@ export async function startDesktop(
       session.invalidate();
     },
   };
-  const pluginNode = app.isPackaged
-    ? join(process.resourcesPath, "node")
-    : (process.env.SD_PLUGIN_NODE ?? "/usr/bin/node");
   const plugins =
     isAbsolute(pluginNode) &&
     createPluginRuntime({
@@ -189,15 +188,6 @@ export async function startDesktop(
       worker: resolve(__dirname, "../workers/index.cjs"),
       sandbox: resolve(__dirname, "../workers/sandbox.node"),
     });
-  // Launchers keep the trusted checkout as cwd even when the bundle is in SD_OUT.
-  const projectRoot =
-    diagnostics?.settings.cwd ??
-    (app.isPackaged ? (process.env.SD_PLUGIN_PROJECT ?? "") : process.cwd());
-  const sourceRoot = await lstat(
-    diagnostics || app.isPackaged
-      ? projectRoot
-      : join(projectRoot, "scripts", "start-isolated.mjs"),
-  ).catch(() => undefined);
   const build = app.isPackaged
     ? (input: SourceSet) => buildPlugin(input, app.getAppPath())
     : buildPlugin;
@@ -229,36 +219,28 @@ export async function startDesktop(
     ...execution,
   });
   const invokeTool = createToolInvoker(catalog, execute, { session });
-  const project =
-    isAbsolute(projectRoot) &&
-    (diagnostics || app.isPackaged ? sourceRoot?.isDirectory() : sourceRoot?.isFile())
-      ? {
-          projectRoot: diagnostics?.workspace ?? projectRoot,
-          build,
-          report: (id: string, reason: string) =>
-            console.warn(id ? `Plugin ${id}: ${reason}` : `Plugin catalog: ${reason}`),
-        }
-      : undefined;
-  if (!project) console.warn("Plugin catalog unavailable: expected the application project root");
+  const project = {
+    projectRoot: diagnostics.workspace,
+    build,
+    report: (id: string, reason: string) =>
+      console.warn(id ? `Plugin ${id}: ${reason}` : `Plugin catalog: ${reason}`),
+  };
   const { watcher, tools } = await openDiagnosticPlugins(
     { session, catalog, forms: prompts.forms, invokeTool },
     project,
     plugins ? plugins.runPlugin : undefined,
   );
   observe?.(catalog, session);
-  const localCodex = process.env.SD_CODEX_LOCAL;
-  const codex = diagnostics
-    ? diagnosticHost(diagnostics.context, tools)
-    : createCodexHost(
-        app.getPath("userData"),
-        undefined,
-        tools,
-        localCodex
-          ? { binary: localCodex, home, codexHome: process.env.CODEX_HOME ?? join(home, ".codex") }
-          : undefined,
-      );
+  const codex = diagnosticHost(diagnostics.context, tools);
+  const startup = new AbortController();
+  void codex.listModels(startup.signal).catch((error: unknown) => {
+    if (!startup.signal.aborted && error instanceof CodexError) console.warn(error.message);
+  });
   const win = openWindow();
-  win.once("closed", () => aliases.close());
+  win.once("closed", () => {
+    startup.abort();
+    aliases.close();
+  });
   const canSend = (chatId: string) => {
     const { chats, targetImport } = session.snapshot();
     return (
@@ -266,16 +248,11 @@ export async function startDesktop(
       chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0)
     );
   };
-  const agent = createAgentSessions(
-    session,
-    codex.openDiagnosticThread,
-    canSend,
-    diagnostics && {
-      version: diagnostics.version,
-      workspace: diagnostics.workspace.cwd,
-      refusal: (error) => (error instanceof CodexError ? error.refusal : undefined),
-    },
-  );
+  const agent = createAgentSessions(session, codex.openDiagnosticThread, canSend, {
+    version: diagnostics.version,
+    workspace: diagnostics.workspace.cwd,
+    refusal: (error) => (error instanceof CodexError ? error.refusal : undefined),
+  });
   let closed: Promise<void> | undefined;
   try {
     closed = attachSession(win, session, {

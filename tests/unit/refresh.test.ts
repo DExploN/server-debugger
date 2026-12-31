@@ -1,4 +1,4 @@
-import hostname from "../../plugins/hostname/plugin.json";
+import hostname from "../../workspace/plugins/hostname/plugin.json";
 import { expect, test, vi } from "vitest";
 import { createCatalog } from "../../src/application/plugins/catalog";
 import { createRefresh } from "../../src/application/plugins/refresh";

@@ -20,7 +20,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createAgentSessions } from "../../src/application/agent/session";
 import { createSession } from "../../src/application/session";
 import { openAgent, readModelCatalog, verifyDiagnostic } from "../../src/host/codex/isolation.js";
-import { createCodexHost, trackCodexPorts } from "../../src/host/codex/runtime.js";
+import { diagnosticHost, trackCodexPorts } from "../../src/host/codex/runtime.js";
 import { systemPrompt } from "../../src/host/codex/system-prompt.js";
 import { settleIO } from "../fixtures/codex/peer";
 
@@ -70,7 +70,7 @@ it("projects scoped wire notifications and interrupts the original active turn",
   expect(id).toBe(turn.id);
   expect(peer.requests.find(({ method }) => method === "thread/start")).toMatchObject({
     params: {
-      baseInstructions: `${systemPrompt([])}\nSelected SSH aliases: ["Stage"].`,
+      developerInstructions: `${systemPrompt([])}\nSelected SSH aliases: ["Stage"].`,
     },
   });
   const params = { threadId: "thread", turnId: id, itemId: "item", delta: "text" };
@@ -124,7 +124,7 @@ it("refuses a saved thread in the production host before reserving a process", a
   const desktop = createSession([], "fixture");
   const scope = desktop.scope(desktop.openChat("A"));
   const reserve = vi.fn(async () => undefined);
-  const host = createCodexHost("/fixture", reserve);
+  const host = diagnosticHost({ prepare: reserve });
   await expect(host.openDiagnosticThread(scope, "saved")).rejects.toMatchObject({ code: "DENIED" });
   expect(reserve).not.toHaveBeenCalled();
   await host.close();
@@ -155,7 +155,10 @@ describe("diagnostic policy", () => {
       { peer: fixture({ "config/read": new Error("fixture") }), code: "POLICY_UNVERIFIED" },
       {
         peer: fixture({
-          "config/read": { ...effective, config: { ...effective.config, unrecognized: true } },
+          "config/read": {
+            ...effective,
+            config: { ...effective.config, sandbox_mode: "workspace-write" },
+          },
         }),
         code: "POLICY_UNVERIFIED",
       },
@@ -169,7 +172,7 @@ describe("diagnostic policy", () => {
         code: "POLICY_UNVERIFIED",
       },
       {
-        peer: fixture({ "config/read": { ...effective, cwd: "/foreign" } }),
+        peer: fixture({ "config/read": { ...effective, layers: [{ name: "foreign" }] } }),
         code: "POLICY_UNVERIFIED",
       },
       { peer: fixture({ "account/read": { ...signedIn, account: null } }), code: "AUTH_REQUIRED" },
@@ -279,8 +282,8 @@ describe("diagnostic policy", () => {
 
   it.each([
     { cwd: "/outside" },
-    { isolatedDynamicTools: false },
-    { isolatedDynamicTools: undefined },
+    { isolatedDynamicTools: true },
+    { activePermissionProfile: null },
     { instructionSources: ["/foreign/AGENTS.md"] },
     { runtimeWorkspaceRoots: ["/foreign"] },
   ])("closes a divergent thread before sending input (%j)", async (override) => {
@@ -291,9 +294,10 @@ describe("diagnostic policy", () => {
         sandbox,
         approvalPolicy: "never",
         approvalsReviewer: "user",
-        isolatedDynamicTools: true,
+        modelProvider: "openai",
+        activePermissionProfile: { id: "diagnostic", extends: null },
         instructionSources: [],
-        runtimeWorkspaceRoots: [],
+        runtimeWorkspaceRoots: [cwd],
         ...override,
       },
     });
@@ -432,9 +436,10 @@ int main(int argc, char **argv) {
               sandbox,
               approvalPolicy: "never",
               approvalsReviewer: "user",
-              isolatedDynamicTools: true,
+              modelProvider: "openai",
+              activePermissionProfile: { id: "diagnostic", extends: null },
               instructionSources: [],
-              runtimeWorkspaceRoots: [],
+              runtimeWorkspaceRoots: [workspace],
             },
       ];
       await writeFile(
@@ -445,12 +450,16 @@ int main(int argc, char **argv) {
         async prepare() {
           const child = await installation.start(settings, () => true);
           const closed = once(child, "close");
-          const transport = createTransport(child, {
-            maxFrameBytes: 65536,
-            maxIncomingFrames: 8,
-            maxOutgoingFrames: 8,
-            requestTimeoutMs: 2000,
-          });
+          const transport = createTransport(
+            child,
+            {
+              maxFrameBytes: 65536,
+              maxIncomingFrames: 8,
+              maxOutgoingFrames: 8,
+              requestTimeoutMs: 2000,
+            },
+            {},
+          );
           async function close() {
             transport.close();
             expect(await closed).toEqual([0, null]);
@@ -459,7 +468,7 @@ int main(int argc, char **argv) {
             cwd: workspace,
             codexHome: installation.codexHome,
             version: installation.version,
-            project: true,
+            policy: (await fixture().context.prepare())!.policy,
             start: () => ({ transport, close }),
             close,
           };
@@ -499,12 +508,7 @@ it("checks project account and initialize before catalog or chat and permits ret
   for (const catalog of [true, false]) {
     const overrides: Record<string, unknown> = { "model/list": { data: [], nextCursor: null } };
     const peer = fixture(overrides);
-    const context = {
-      async prepare() {
-        const prepared = await peer.context.prepare();
-        return prepared && { ...prepared, project: true as const };
-      },
-    };
+    const context = peer.context;
     const run = async () => {
       const port = await openAgent(context);
       if (catalog) await readModelCatalog(port);

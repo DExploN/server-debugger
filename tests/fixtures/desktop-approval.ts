@@ -23,7 +23,9 @@ import { stage, targets } from "./session";
 
 export async function desktopApproval(session: Session, directory: string, now: () => number) {
   const catalog = createCatalog(parseManifest);
-  const result = catalog.register(await readPluginManifest(process.cwd(), sshExecId));
+  const result = catalog.register(
+    await readPluginManifest(join(process.cwd(), "workspace"), sshExecId),
+  );
   if (result.code !== "OK") throw new Error(result.code);
   const fixture = createContainerEngine();
   fixture.put("prod", { ...nginx, id: "3".repeat(64) });
@@ -31,7 +33,7 @@ export async function desktopApproval(session: Session, directory: string, now: 
   const editions = await openTemplateGrants(join(directory, "plugin-grants.json"));
   const hostnameId = "hostname.legacy";
   const { allowedArgs: _allowedArgs, ...shippedHostname } = parseManifest(
-    await readPluginManifest(process.cwd(), "hostname"),
+    await readPluginManifest(join(process.cwd(), "workspace"), "hostname"),
   );
   const hostnameManifest = {
     ...shippedHostname,

@@ -217,7 +217,7 @@ await test("workspace mounts expose only allowlisted regular files for reading",
     "src/nested/main.ts",
     "scripts/run.mjs",
     "tests/fixtures/example.json",
-    "plugins/example.ts",
+    "workspace/plugins/example.ts",
   ];
   const ignored = [
     ".env",
@@ -226,6 +226,8 @@ await test("workspace mounts expose only allowlisted regular files for reading",
     ".ssh/id_ed25519",
     "home/notes.ts",
     "unlisted.ts",
+    "workspace/.codex/local.toml",
+    "workspace/docs/private.md",
     "src/nested/archive.bin",
   ];
   for (const file of [...allowed, ...ignored]) {
@@ -273,7 +275,7 @@ await test("workspace mounts expose only allowlisted regular files for reading",
   }
 });
 
-for (const directory of ["plugins/nested", "src/nested"]) {
+for (const directory of ["workspace/plugins/nested", "src/nested"]) {
   await test(`workspace mounts reject ${directory}/.env before returning a list`, (t) => {
     const root = mkdtempSync(join(realpathSync(tmpdir()), "server-debugger-inputs-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));

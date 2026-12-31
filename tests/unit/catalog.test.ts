@@ -5,18 +5,18 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
-import catManifest from "../../plugins/cat/plugin.json";
-import dfManifest from "../../plugins/df/plugin.json";
-import dockerExecManifest from "../../plugins/docker-exec/plugin.json";
-import dockerInspectManifest from "../../plugins/docker-inspect/plugin.json";
-import dockerLogsManifest from "../../plugins/docker-logs/plugin.json";
-import dockerPsManifest from "../../plugins/docker-ps/plugin.json";
-import grepManifest from "../../plugins/grep/plugin.json";
-import hostnameManifest from "../../plugins/hostname/plugin.json";
-import headManifest from "../../plugins/head/plugin.json";
-import listManifest from "../../plugins/ls/plugin.json";
-import printenvManifest from "../../plugins/printenv/plugin.json";
-import psManifest from "../../plugins/ps/plugin.json";
+import catManifest from "../../workspace/plugins/cat/plugin.json";
+import dfManifest from "../../workspace/plugins/df/plugin.json";
+import dockerExecManifest from "../../workspace/plugins/docker-exec/plugin.json";
+import dockerInspectManifest from "../../workspace/plugins/docker-inspect/plugin.json";
+import dockerLogsManifest from "../../workspace/plugins/docker-logs/plugin.json";
+import dockerPsManifest from "../../workspace/plugins/docker-ps/plugin.json";
+import grepManifest from "../../workspace/plugins/grep/plugin.json";
+import hostnameManifest from "../../workspace/plugins/hostname/plugin.json";
+import headManifest from "../../workspace/plugins/head/plugin.json";
+import listManifest from "../../workspace/plugins/ls/plugin.json";
+import printenvManifest from "../../workspace/plugins/printenv/plugin.json";
+import psManifest from "../../workspace/plugins/ps/plugin.json";
 import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
@@ -150,7 +150,7 @@ function call(scope: Scope, toolId: string, revision: string, callId: string, ar
 
 async function pluginManifest(id: string): Promise<unknown> {
   return JSON.parse(
-    await readFile(new URL(`../../plugins/${id}/plugin.json`, import.meta.url), "utf8"),
+    await readFile(new URL(`../../workspace/plugins/${id}/plugin.json`, import.meta.url), "utf8"),
   ) as unknown;
 }
 
@@ -215,7 +215,7 @@ test("plugin reader is confined to regular manifests within plugins", async ({ p
 test("catalog is not authority", async ({ profile }) => {
   const { a, b, session, executor, audit, approval, catalog, execute, invokeTool, publish } =
     await openCatalogFixture(profile);
-  const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+  const projectRoot = fileURLToPath(new URL("../../workspace/", import.meta.url));
   const raw = await readPluginManifest(projectRoot, "hostname");
   const { allowedArgs: _allowedArgs, ...manifest } = parseManifest(raw);
   const validArgs = { target: prod.alias, args: [] };
@@ -363,7 +363,7 @@ test("ssh-exec validates input and warns before running approved text", async ({
   const { a, session, executor, audit, approval, catalog, invokeTool, publish } =
     await openCatalogFixture(profile);
   try {
-    const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+    const projectRoot = fileURLToPath(new URL("../../workspace/", import.meta.url));
     const raw = await readPluginManifest(projectRoot, "ssh-exec");
     expect(catalog.register(raw)).toMatchObject({ code: "OK" });
     expect(catalog.register({ ...hostnameManifest, id: "ssh-command" })).toMatchObject({
@@ -480,7 +480,7 @@ for (const { streams, output } of [
     const { a, session, executor, approval, catalog, invokeTool, publish } =
       await openCatalogFixture(profile);
     try {
-      const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
+      const projectRoot = fileURLToPath(new URL("../../workspace/", import.meta.url));
       const manifest = parseManifest(await readPluginManifest(projectRoot, "hostname"));
       expect(
         catalog.register({ ...manifest, result: { ...manifest.result, maxBytes: 5 }, streams }),

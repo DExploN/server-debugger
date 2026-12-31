@@ -2,7 +2,17 @@ import { diagnosticToml } from "../fixtures/codex/diagnostic.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { access, readdir, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  readdir,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
@@ -13,6 +23,10 @@ const packagePath = "/opt/server-debugger";
 test("starts and closes the current portable application from an isolated directory", async ({
   profile,
 }) => {
+  await checkPackage(profile);
+});
+
+async function checkPackage(profile: string) {
   const runId = process.env.SD_VERIFY_RUN;
   expect(runId).toMatch(/^[a-f0-9-]{36}$/);
   const appPath = join(packagePath, "resources/app");
@@ -37,46 +51,15 @@ test("starts and closes the current portable application from an isolated direct
   );
 
   const env = await privateDesktopEnv(profile);
-  const codex = join(dirname(profile), "fixture-codex");
+  const codex = join(env.HOME!, ".codex");
+  const workspace = join(project, "workspace");
+  await mkdir(codex);
+  await mkdir(join(workspace, ".codex"), { recursive: true });
   await writeFile(
-    codex,
-    `#!/usr/local/bin/node
-const version = "0.180.0";
-if (process.argv[2] === "--version") {
-  console.log("codex-cli " + version);
-  process.exit(0);
-}
-const args = process.argv.slice(3);
-const config = {
-  mcp_servers: {}, plugins: {}, model_providers: {},
-  chatgpt_base_url: "https://chatgpt.com/backend-api/",
-  features: {},
-};
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === "-c") {
-    const [key, value] = args[++i].split("=");
-    config[key] = JSON.parse(value);
-  } else if (args[i] === "--disable") config.features[args[++i]] = false;
-}
-const replies = {
-  initialize: {
-    userAgent: "server_debugger/" + version + " fixture", codexHome: process.env.CODEX_HOME,
-    platformOs: "linux", platformFamily: "unix",
-  },
-  "config/read": { config, origins: {}, layers: null },
-  "configRequirements/read": { requirements: null, supportsIndependentSpeedModes: true },
-  "model/list": { data: [
-    { id: "catalog-fixture", model: "fixture", displayName: "Fixture", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "Fixture effort" }], defaultReasoningEffort: "medium" },
-    { id: "catalog-alternate", model: "alternate", displayName: "Alternate", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "high", description: "Fixture effort" }], defaultReasoningEffort: "high" },
-  ] },
-};
-require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-  const { id, method } = JSON.parse(line);
-  if (id !== undefined) console.log(JSON.stringify({ id, result: replies[method] }));
-});
-`,
-    { mode: 0o700 },
+    join(codex, "config.toml"),
+    '[projects."' + workspace + '"]\ntrust_level="trusted"',
   );
+  await expect(access("/usr/lib/server-debugger/codex")).rejects.toMatchObject({ code: "ENOENT" });
   const ssh = join(env.HOME!, ".ssh");
   await mkdir(ssh, { mode: 0o700 });
   const config = join(ssh, "config");
@@ -85,7 +68,6 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const oldTargets = JSON.stringify([{ id: "ofset-test", alias: "ofset-test" }]);
   const oldConfig = "Host legacy\n    HostName legacy.invalid\n";
 
-  await mkdir(project, { mode: 0o700 });
   const legacyDraft = join(profile, "plugin-drafts");
   const legacyStage = join(project, "plugins/.draft-old");
   for (const directory of [legacyDraft, legacyStage]) {
@@ -147,7 +129,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   };
   for (const phase of ["fresh-profile", "same-profile"]) {
     for (const [id, declaration] of Object.entries(retired)) {
-      const bundle = join(project, "plugins", id);
+      const bundle = join(workspace, "plugins", id);
       await mkdir(join(bundle, "tests"), { recursive: true, mode: 0o700 });
       await writeFile(join(bundle, "index.ts"), entry);
       await writeFile(join(bundle, "tests/contract.json"), contract);
@@ -178,6 +160,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await writeFile(join(profile, "config"), oldConfig, { mode: 0o600 });
     }
     const preferred = phase === "same-profile" ? "alternate" : "";
+    await writeFile(
+      join(workspace, ".codex/config.toml"),
+      (preferred ? 'model="alternate"\nmodel_reasoning_effort="high"\n' : "") + diagnosticToml(),
+    );
     const desktop = await _electron.launch({
       cwd: project,
       executablePath: launcher,
@@ -186,10 +172,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       env: {
         ...env,
         SD_PLUGIN_PROJECT: project,
+        SD_PLUGIN_NODE: process.execPath,
         SD_FIXTURE_DIAGNOSTICS: diagnostics,
-        SD_CODEX_LOCAL: codex,
-        SD_CODEX_MODEL: preferred,
-        CODEX_VERSION: "0.180.0",
+        PATH: "/opt/fixture/bin:" + env.PATH,
+        ...(preferred && { SD_CODEX_LOCAL: "/opt/fixture/bin/codex" }),
       },
     });
     const child = desktop.process();
@@ -222,6 +208,15 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await expect(page.getByRole("heading", { name: "Студия разработки" })).toHaveCount(0);
       expect(await page.evaluate(() => "listPlugins" in window.ide)).toBe(false);
       await page.locator("button.new-chat").click();
+      if (!process.env.SD_PROJECT_CASE) {
+        await expect(
+          page.getByRole("alert").filter({ hasText: "Войдите в Codex через ChatGPT" }),
+        ).toBeVisible();
+        expect((await page.evaluate(() => window.ide.snapshot())).chats).toEqual([]);
+        await desktop.close();
+        expect(await exit).toEqual([0, null]);
+        continue;
+      }
       const input = page.getByRole("textbox", { name: "Сообщение" });
       await expect(page.locator('label[for="draft"]')).toHaveCount(0);
       await expect(input).toHaveAttribute("placeholder", "Напишите сообщение…");
@@ -243,7 +238,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await writeFile(config, sshConfig, { mode: 0o600 });
       const snapshot = () => page.evaluate(() => window.ide.snapshot());
       const serverButton = page.getByRole("button", { name: "Серверы", exact: true });
-      await expect(page.getByRole("status")).toHaveCount(0);
+      await expect(page.getByText("В конфигурации SSH нет алиасов серверов.")).toHaveCount(0);
       await serverButton.click();
       const alias = page.getByRole("checkbox", { name: "Artifact-Test", exact: true });
       await expect(page.getByRole("checkbox")).toHaveCount(9);
@@ -340,19 +335,24 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     expect(await readFile(join(directory, "fixture"), "utf8")).toBe("existing plugin data");
   expect(await readFile(join(profile, "targets.json"), "utf8")).toBe(oldTargets);
   expect(await readFile(join(profile, "config"), "utf8")).toBe(oldConfig);
-});
+}
 
 if (process.env.SD_PROJECT_CASE)
   test("checks project diagnostics from source and package", async ({ profile }) => {
     test.setTimeout(60000);
     const packaged = process.env.SD_PROJECT_CASE !== "source";
     const base = dirname(profile);
+    if (packaged) {
+      const other = join(base, "repeat/profile");
+      await mkdir(other, { recursive: true, mode: 0o700 });
+      await checkPackage(other);
+    }
     const project = join(base, "fixture");
     const workspace = join(project, "workspace");
     const env = await privateDesktopEnv(profile);
     const home = env.HOME!;
     const codex = join(home, packaged ? "custom" : ".codex");
-    const cli = "/usr/lib/server-debugger/codex";
+    const cli = "/opt/fixture/bin/codex";
     const options = {
       executablePath: packaged
         ? join(packagePath, "start")
@@ -362,8 +362,9 @@ if (process.env.SD_PROJECT_CASE)
       env: {
         ...env,
         SD_PLUGIN_PROJECT: project,
+        SD_PLUGIN_NODE: process.execPath,
         ...(packaged && { CODEX_HOME: codex }),
-        PATH: "/usr/lib/server-debugger:" + env.PATH,
+        PATH: "/opt/fixture/bin:" + env.PATH,
       },
     };
     function rejected(reason: RegExp) {
@@ -379,7 +380,7 @@ if (process.env.SD_PROJECT_CASE)
     }
     const manifest = JSON.parse(
       await readFile(
-        packaged ? join(packagePath, "hostname.json") : "plugins/hostname/plugin.json",
+        packaged ? join(packagePath, "hostname.json") : "workspace/plugins/hostname/plugin.json",
         "utf8",
       ),
     );
@@ -409,8 +410,7 @@ if (process.env.SD_PROJECT_CASE)
     for (const configured of [true, false]) {
       await writeFile(
         join(workspace, ".codex/config.toml"),
-        (configured ? 'model="alternate"\nmodel_reasoning_effort="high"\n' : "") +
-          diagnosticToml(workspace, codex),
+        (configured ? 'model="alternate"\nmodel_reasoning_effort="high"\n' : "") + diagnosticToml(),
       );
       const desktop = await _electron.launch({
         ...options,
@@ -516,6 +516,7 @@ if (process.env.SD_PROJECT_CASE)
         }
         for (const [marker, reason] of [
           ["trust", workspace],
+          ["readonly", "Отправка заблокирована"],
           ["incomplete", "Отправка заблокирована"],
           ["native", "доступность песочницы"],
           ["signed-out", "Войдите в Codex через ChatGPT"],
@@ -525,6 +526,7 @@ if (process.env.SD_PROJECT_CASE)
           await input.fill(draft);
           const flag = join(profile, marker);
           if (marker === "trust") await writeFile(join(codex, "config.toml"), "");
+          else if (marker === "readonly") await chmod(workspace, 0o500);
           else await writeFile(flag, "");
           await retry.click();
           await expect(page.getByRole("alert").filter({ hasText: reason })).toBeVisible();
@@ -533,6 +535,7 @@ if (process.env.SD_PROJECT_CASE)
           await expect(page.locator("body")).not.toContainText("user@example.test");
           await expect(input).toHaveValue(draft);
           if (marker === "trust") await writeFile(join(codex, "config.toml"), trust);
+          else if (marker === "readonly") await chmod(workspace, 0o700);
           else await rm(flag);
           if (marker === "native") {
             expect(await readFile(join(profile, "refusal"), "utf8")).toMatch(

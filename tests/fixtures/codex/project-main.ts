@@ -8,15 +8,48 @@ import { emitTool, policyPeer, signedIn, sandbox, turn } from "./policy-peer";
 
 let catRevision: () => string | undefined;
 
-async function prepare() {
-  const project = await prepareProject(app.isPackaged);
+async function prepare(...args: Parameters<typeof prepareProject>) {
+  const project = await prepareProject(...args);
   const prepare = project.context.prepare.bind(project.context);
   project.context.prepare = async (current) => {
     const prepared = await prepare(current);
     assert(prepared);
     const { cwd } = prepared;
     const profile = app.getPath("userData");
-    const peer = existsSync(join(profile, "ssh")) ? policyPeer() : undefined;
+    const route = join(profile, "provider-url");
+    const provider = existsSync(route) ? readFileSync(route, "utf8") : undefined;
+    const peer = provider || existsSync(join(profile, "ssh")) ? policyPeer() : undefined;
+    let sequence = 0;
+    let active = turn;
+    let thread = {};
+    async function respond(input: unknown[]) {
+      assert(peer && provider && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(provider));
+      const response = await fetch(provider + "/responses", {
+        method: "POST",
+        body: JSON.stringify({ ...thread, input, client_metadata: { thread_id: "thread" } }),
+      });
+      const line = (await response.text())
+        .split("\n")
+        .findLast((line) => line.startsWith("data: "));
+      assert(line);
+      const {
+        response: {
+          output: [item],
+        },
+      } = JSON.parse(line.slice(6));
+      if (item.type === "function_call") {
+        emitTool(peer, "thread", active.id, item.call_id, item.name, JSON.parse(item.arguments));
+      } else {
+        const message = { type: "agentMessage", id: item.id, text: item.content[0].text };
+        peer.emit({
+          method: "turn/completed",
+          params: {
+            threadId: "thread",
+            turn: { ...active, status: "completed", items: [message] },
+          },
+        });
+      }
+    }
     const simulated = (await peer?.context.prepare())?.start().transport;
     const start = prepared.start.bind(prepared);
     prepared.start = () => {
@@ -28,6 +61,15 @@ async function prepare() {
         transport.requestSignal = simulated.requestSignal.bind(simulated);
         transport.respond = (...args) => {
           simulated.respond(...args);
+          if (provider) {
+            const reply = peer.replies.at(-1);
+            assert(reply && "result" in reply);
+            const { contentItems } = reply.result as { contentItems: unknown[] };
+            respond([{ type: "function_call_output", output: contentItems }]).catch(() =>
+              transport.close(),
+            );
+            return;
+          }
           writeFileSync(join(profile, "tool-reply"), JSON.stringify(peer.replies));
           peer.emit({
             method: "turn/completed",
@@ -82,6 +124,7 @@ async function prepare() {
             },
           };
         if (frame.method === "thread/start") {
+          thread = { ...frame.params, tools: frame.params.dynamicTools };
           if (existsSync(join(profile, "native"))) {
             const reply = await request(frame, valid);
             if ("error" in reply)
@@ -100,7 +143,7 @@ async function prepare() {
               modelProvider: "openai",
               activePermissionProfile: { id: "diagnostic", extends: null },
               runtimeWorkspaceRoots: [cwd],
-              instructionSources: prepared.policy?.sources,
+              instructionSources: prepared.policy.sources,
             },
           };
         }
@@ -109,6 +152,12 @@ async function prepare() {
             join(profile, "selection"),
             JSON.stringify([frame.params.model, frame.params.effort]),
           );
+          if (provider && peer) {
+            active = { ...turn, id: "turn-" + ++sequence };
+            peer.emit({ method: "turn/started", params: { threadId: "thread", turn: active } });
+            respond([{ role: "user", content: frame.params.input }]).catch(() => transport.close());
+            return { id, result: { turn: active } };
+          }
           if (peer) {
             peer.emit({ method: "turn/started", params: { threadId: "thread", turn } });
             emitTool(peer, "thread", turn.id, "read", "execute_tool", {

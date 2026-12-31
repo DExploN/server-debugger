@@ -130,9 +130,15 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: "synthetic-window" }),
     { mode: 0o600 },
   );
-  const binary = join(dirname(profile), "codex");
-  const peer = await readFile("tests/fixtures/codex/window-peer.mjs", "utf8");
-  await writeFile(binary, `#!${process.execPath}\n${peer}`, { mode: 0o700 });
+  const binary = "/opt/fixture/bin/codex";
+  const root = dirname(profile);
+  const workspace = join(root, "workspace");
+  await mkdir(join(workspace, ".codex"), { recursive: true });
+  await writeFile(join(workspace, ".codex/config.toml"), diagnosticToml());
+  await writeFile(
+    join(codexHome, "config.toml"),
+    '[projects."' + workspace + '"]\ntrust_level="trusted"',
+  );
   const version = process.env.SD_SSH_WINDOW_CODEX_VERSION;
   assert(version, "The integration controller must select a Codex version");
   expect(version).toMatch(/^\d+\.\d+\.\d+/);
@@ -185,13 +191,14 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       chromiumSandbox: false,
       env: {
         ...env,
+        SD_PLUGIN_PROJECT: root,
         SD_CODEX_LOCAL: binary,
         CODEX_HOME: codexHome,
         CODEX_VERSION: version,
       },
     });
   try {
-    await writeFile(join(dirname(profile), "provider-url"), provider.baseUrl, { mode: 0o600 });
+    await writeFile(join(profile, "provider-url"), provider.baseUrl, { mode: 0o600 });
     await test.step("server settings apply across chats and survive a restart", async () => {
       const aliases = Array.from(
         { length: 20 },
@@ -769,10 +776,7 @@ test("project chat sends a checked cat call through OpenSSH", async ({ profile }
     join(codex, "config.toml"),
     [root, workspace].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n"),
   );
-  await writeFile(
-    join(workspace, ".codex/config.toml"),
-    'model="fixture"\n' + diagnosticToml(workspace, codex),
-  );
+  await writeFile(join(workspace, ".codex/config.toml"), 'model="fixture"\n' + diagnosticToml());
   await writeFile(join(profile, "ssh"), envPath);
   const trace = join(root, "project.trace");
   const launcher = join(root, "trace-project");
@@ -786,7 +790,7 @@ test("project chat sends a checked cat call through OpenSSH", async ({ profile }
     executablePath: launcher,
     args: ["/output/dist/main/index.cjs"],
     chromiumSandbox: false,
-    env: { ...env, SD_CODEX_LOCAL: "/usr/lib/server-debugger/codex" },
+    env: { ...env, SD_PLUGIN_NODE: process.execPath, SD_CODEX_LOCAL: "/opt/fixture/bin/codex" },
   });
   try {
     const page = await desktop.firstWindow();

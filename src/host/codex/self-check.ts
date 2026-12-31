@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open, access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { open, access, realpath, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { createConnection, createServer, type Server } from "node:net";
 import { once } from "node:events";
@@ -33,6 +33,7 @@ async function denied(target){
 
 export async function selfCheck(
   cwd: string,
+  node: string,
   run: (command: string[]) => Promise<Record<string, unknown>>,
 ) {
   const servers: Server[] = [];
@@ -41,7 +42,18 @@ export async function selfCheck(
   const root = await mkdtemp("/proc/self/fd/" + workspace.fd + "/.sd-check-");
   let sockets: string | undefined;
   try {
-    await Promise.all(clients.map((path) => access(path, constants.X_OK)));
+    for (const path of clients) {
+      await access(path, constants.X_OK);
+      if ((await realpath(path)) !== path) throw new Error("Unexpected OpenSSH installation");
+      for (const dir of ["/bin", "/usr/local/bin"]) {
+        const other = await realpath(join(dir, basename(path))).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+          },
+        );
+        if (other && other !== path) throw new Error("Additional OpenSSH installation");
+      }
+    }
     sockets = await mkdtemp("/tmp/sd-check-");
     const file = join(root, "control");
     const token = randomUUID();
@@ -72,7 +84,7 @@ export async function selfCheck(
     const tcp = servers[0]!.address();
     if (!tcp || typeof tcp === "string") throw new Error("Missing TCP control");
     const result = await run([
-      "/usr/local/bin/node",
+      node,
       "-e",
       probeSource,
       join(cwd, basename(root), "control"),

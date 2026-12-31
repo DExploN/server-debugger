@@ -29,7 +29,7 @@ function anchors(body) {
 }
 
 await test("documentation links resolve and form a navigable tree", () => {
-  const files = ["README.md", "AGENTS.md", "plugins/README.md", ...markdownFiles("docs")];
+  const files = ["README.md", "AGENTS.md", "workspace/plugins/README.md", ...markdownFiles("docs")];
   const graph = new Map();
   const errors = [];
   for (const file of files) {

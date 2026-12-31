@@ -199,7 +199,10 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     });
     const catalog = createCatalog(parseManifest);
     const raw: unknown = JSON.parse(
-      await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
+      await readFile(
+        new URL("../../workspace/plugins/hostname/plugin.json", import.meta.url),
+        "utf8",
+      ),
     );
     const registered = catalog.register(raw);
     if (registered.code !== "OK") assert.fail(registered.message);

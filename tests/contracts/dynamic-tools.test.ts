@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test, vi } from "vitest";
-import ps from "../../plugins/ps/plugin.json";
+import ps from "../../workspace/plugins/ps/plugin.json";
 import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
 import type { DiagnosticCatalog } from "../../src/application/agent/tools";
 import { createCatalog } from "../../src/application/plugins/catalog";

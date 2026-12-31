@@ -70,7 +70,10 @@ export async function initiate(directory: string, sessionId: string) {
     }),
   });
   const catalog = createCatalog(parseManifest);
-  assert.equal(catalog.register(await readPluginManifest(process.cwd(), sshExecId)).code, "OK");
+  assert.equal(
+    catalog.register(await readPluginManifest(join(process.cwd(), "workspace"), sshExecId)).code,
+    "OK",
+  );
   const sshPath = "/usr/bin/ssh";
   const starts = { ssh: 0 };
   const remoteStderr: Buffer[] = [];

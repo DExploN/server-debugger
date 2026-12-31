@@ -9,9 +9,10 @@ export function scriptedThread(threadId: string) {
       sandbox,
       approvalPolicy: "never",
       approvalsReviewer: "user",
-      isolatedDynamicTools: true,
+      modelProvider: "openai",
+      activePermissionProfile: { id: "diagnostic", extends: null },
       instructionSources: [],
-      runtimeWorkspaceRoots: [],
+      runtimeWorkspaceRoots: [cwd],
     },
   };
   const peer = policyPeer(overrides);

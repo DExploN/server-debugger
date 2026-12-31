@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentConnection } from "../../application/agent/session.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
@@ -7,7 +6,6 @@ import { isAgentId, type DiagnosticRefusal } from "../../contracts/agent.js";
 import { isSessionIdentifier, maxModels, type ModelView } from "../../contracts/session.js";
 import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
 import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
-import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult, projectThreadId } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
@@ -28,7 +26,7 @@ type ErrorCode =
 
 const messages: Record<ErrorCode, string> = {
   ISOLATION_UNVERIFIED: "Codex operating system isolation could not be confirmed",
-  AUTH_REQUIRED: "Sign in with a ChatGPT subscription in the private Codex profile",
+  AUTH_REQUIRED: "Sign in to Codex with ChatGPT.",
   AUTH_UNVERIFIED: "Codex subscription status could not be verified",
   POLICY_UNVERIFIED: "Codex diagnostic policy could not be verified",
   DENIED: "This operation is unavailable in the current Codex session",
@@ -93,54 +91,7 @@ function same(actual: unknown, expected: unknown) {
   if (!isDeepStrictEqual(actual, expected)) throw new CodexError("POLICY_UNVERIFIED");
 }
 
-const profileKeys = [
-  ...Object.keys(diagnosticSettings).filter((key) => key !== "features"),
-  ...Object.keys(diagnosticSettings.features).map((key) => "features." + key),
-];
-
-// None of these optional fields may introduce values in the diagnostic profile.
-const unsetKeys = new Set(
-  `
-model review_model model_context_window model_auto_compact_token_limit model_auto_compact_token_limit_scope
-model_provider approvals_reviewer sandbox_workspace_write forced_chatgpt_workspace_id forced_login_method
-instructions developer_instructions compact_prompt model_reasoning_effort model_reasoning_summary model_verbosity
-service_tier analytics apps browser_use computer_use desktop personality mcp_enterprise_managed_auth notify
-auto_review plan_mode_reasoning_effort experimental_realtime_ws_backend_prompt allow_symlinked_codex_home
-tool_output_token_limit mcp_oauth_callback_port thread_unload_delay_secs otel daybreak audio js_repl_node_path
-realtime check_for_update_on_startup feedback experimental_realtime_start_instructions
-experimental_realtime_ws_startup_context experimental_use_unified_exec_tool openai_base_url
-experimental_realtime_ws_model mcp_oauth_callback_url orchestrator experimental_realtime_webrtc_call_base_url
-code_mode show_raw_agent_reasoning mcp_optional_startup_grace_ms suppress_unstable_features_warning
-ghost_snapshot rollout_trace notice default_permissions hooks model_instructions_file js_repl_node_module_dirs
-apps_mcp_product_sku responses responses_api_metadata skills experimental_thread_store_endpoint
-experimental_thread_store experimental_realtime_ws_base_url permissions experimental_compact_prompt_file profile
-oss_provider log_dir disable_paste_burst model_catalog_json tui cloud goals windows projects agents memories
-sqlite_home tool_suggest model_post_turn_compact_threshold_percent tools
-`
-    .trim()
-    .split(/\s+/),
-);
-
-const configDefaults: Record<string, unknown> = {
-  hide_agent_reasoning: false,
-  mcp_servers: {},
-  background_terminal_max_timeout: 300000,
-  include_apps_instructions: true,
-  project_doc_max_bytes: 32768,
-  project_doc_fallback_filenames: [],
-  history: { persistence: "save-all", max_bytes: null },
-  marketplaces: {},
-  project_root_markers: [".git"],
-  plugins: {},
-  model_providers: {},
-  profiles: {},
-  include_collaboration_mode_instructions: true,
-  cli_auth_credentials_store: "file",
-  mcp_oauth_credentials_store: "auto",
-  include_environment_context_time: true,
-  file_opener: "vscode",
-  include_permissions_instructions: true,
-  include_environment_context: true,
+const configDefaults = {
   chatgpt_base_url: "https://chatgpt.com/backend-api/",
   shell_environment_policy: {
     inherit: null,
@@ -152,74 +103,6 @@ const configDefaults: Record<string, unknown> = {
     experimental_use_profile: null,
   },
 };
-
-const featureDefaults: Record<string, unknown> = {
-  network_proxy: null,
-  api_key_cyber_access_programs: true,
-  api_key_model_discovery: true,
-  auth_elicitation: true,
-  background_paginated_rollout_migration: false,
-  codex_apps_mcp_2026_07_28: false,
-  daybreak_program_propagation: false,
-  mcp_2026_07_28: false,
-  mcp_connection_sharing: true,
-  mcp_lazy_stdio_startup: true,
-  mcp_shared_repl_cwd: true,
-  memories: false,
-  mentions_v2: true,
-  realtime_frames_local: false,
-  remote_control: false,
-  chatgpt_account_switching: false,
-  tool_suggest: true,
-  windows_sandbox_service: false,
-};
-
-function checkConfiguration(value: Record<string, unknown>, codexHome: string) {
-  const { config, origins, layers } = value;
-  same(Object.keys(value).sort(), ["config", "layers", "origins"]);
-  if (!Array.isArray(layers) || layers.length !== 2) throw new CodexError("POLICY_UNVERIFIED");
-  const [user, system] = layers.map(record);
-  if (!user || !system) throw new CodexError("POLICY_UNVERIFIED");
-  same(user.name, { type: "user", file: join(codexHome, "config.toml"), profile: null });
-  same(user.config, diagnosticSettings);
-  same(system.name, { type: "system", file: "/etc/codex/config.toml" });
-  same(system.config, {});
-  for (const layer of [user, system]) {
-    same(Object.keys(layer).sort(), ["config", "name", "version"]);
-    if (typeof layer.version !== "string" || !layer.version)
-      throw new CodexError("POLICY_UNVERIFIED");
-  }
-  const origin = { name: user.name, version: user.version };
-  same(origins, Object.fromEntries(profileKeys.map((key) => [key, origin])));
-
-  const effective = record(config);
-  same(effective.mcp_servers, {});
-  same(effective.plugins, {});
-  const { features, ...required } = diagnosticSettings;
-  for (const [key, expected] of Object.entries(required)) same(effective[key], expected);
-  const allowed: Record<string, unknown> = { ...configDefaults, ...required };
-  for (const [key, value] of Object.entries(effective)) {
-    if (key !== "features") same(value, unsetKeys.has(key) ? null : allowed[key]);
-  }
-  const activeFeatures = record(effective.features);
-  for (const [key, expected] of Object.entries(features)) same(activeFeatures[key], expected);
-  const allowedFeatures: Record<string, unknown> = { ...featureDefaults, ...features };
-  for (const [key, value] of Object.entries(activeFeatures)) same(value, allowedFeatures[key]);
-}
-
-function checkLocalConfiguration(value: Record<string, unknown>) {
-  const config = record(value.config);
-  const { features, ...settings } = diagnosticSettings;
-  for (const [key, expected] of Object.entries(settings)) same(config[key], expected);
-  const activeFeatures = record(config.features);
-  for (const [key, expected] of Object.entries(features)) same(activeFeatures[key], expected);
-  same(activeFeatures.hooks, false);
-  same(activeFeatures.remote_control, false);
-  same(config.model_provider, "openai");
-  same(config.openai_base_url ?? null, null);
-  same(config.chatgpt_base_url, configDefaults.chatgpt_base_url);
-  same(record(config.model_providers).openai, undefined);
-}
 
 export async function openAgent(
   context: AgentContext,
@@ -241,10 +124,10 @@ export async function openAgent(
       console.error(error.message);
       throw new CodexError("ISOLATION_UNVERIFIED", false, error.message);
     }
-    throw new CodexError("ISOLATION_UNVERIFIED", error instanceof CodexPreparationCleanupError);
+    throw new CodexError("ISOLATION_UNVERIFIED", false);
   }
   if (!prepared) throw new CodexError("ISOLATION_UNVERIFIED");
-  const { cwd, codexHome, local, project, policy, version } = prepared;
+  const { cwd, codexHome, policy, version } = prepared;
   let connection: ReturnType<PreparedCodex["start"]>;
   try {
     if (!openingCurrent()) throw new CodexError("DENIED");
@@ -312,9 +195,9 @@ export async function openAgent(
       const frame = { ...request, id: nextId++ } as ClientRequest;
       const response: RpcReply = await transport.request(
         frame,
-        policy ? () => policy.current() && current?.() !== false : current,
+        () => policy.current() && current?.() !== false,
       );
-      if (policy && !policy.current()) throw new CodexError("DENIED");
+      if (!policy.current()) throw new CodexError("DENIED");
       if (response.id !== frame.id) throw new CodexError(errorCode);
       if ("error" in response) {
         if (request.method === "turn/start") throw new TurnRefused();
@@ -327,56 +210,60 @@ export async function openAgent(
         errorCode,
         false,
         undefined,
-        policy && request.method === "thread/start" ? { code: "POLICY_UNVERIFIED" } : undefined,
+        request.method === "thread/start" ? { code: "POLICY_UNVERIFIED" } : undefined,
       );
     }
   }
 
   async function checkPolicy(current?: () => boolean) {
     const config = await rpc(
-      { method: "config/read", params: { cwd, includeLayers: !local } },
+      { method: "config/read", params: { cwd, includeLayers: true } },
       "POLICY_UNVERIFIED",
       current,
     );
-    if (policy) {
-      if (!Array.isArray(config.layers) || config.layers.length !== policy.layers.length)
-        throw new CodexError(
-          "POLICY_UNVERIFIED",
-          false,
-          "Check Codex trust and project settings for " + cwd,
-        );
-      same(
-        config.layers.map((layer) => {
-          const { name, config, disabledReason } = record(layer);
-          return { name, config, ...(disabledReason != null && { disabledReason }) };
-        }),
-        policy.layers,
+    if (!Array.isArray(config.layers) || config.layers.length !== policy.layers.length)
+      throw new CodexError(
+        "POLICY_UNVERIFIED",
+        false,
+        "Check Codex trust and project settings for " + cwd,
       );
-      const effective = record(config.config);
-      const { permissions } = policy;
-      same(effective.default_permissions, "diagnostic");
-      const { features, mcp_servers, shell_environment_policy, ...top } = policy.flags;
-      for (const [key, value] of Object.entries(top)) same(effective[key], value);
-      for (const [key, value] of Object.entries(features))
-        same(record(effective.features)[key], value);
-      same(effective.chatgpt_base_url, configDefaults.chatgpt_base_url);
-      same(effective.openai_base_url, null);
-      same(effective.model_providers, {});
-      same(effective.mcp_servers, mcp_servers ? policy.mcp.effective : {});
-      same(effective.plugins, {});
-      same(effective.hooks, null);
-      same(effective.notify, null);
-      same(effective.sandbox_mode, null);
-      same(effective.sandbox_workspace_write, null);
-      same(effective.shell_environment_policy, {
-        ...record(configDefaults.shell_environment_policy),
-        ...shell_environment_policy,
-      });
-      const profile = record(record(effective.permissions).diagnostic);
-      same(profile.filesystem, { glob_scan_max_depth: null, ...permissions.diagnostic.filesystem });
-      same(record(profile.network).enabled, false);
-    } else if (local) checkLocalConfiguration(config);
-    else checkConfiguration(config, codexHome);
+    same(
+      config.layers.map((layer) => {
+        const { name, config, disabledReason } = record(layer);
+        return { name, config, ...(disabledReason != null && { disabledReason }) };
+      }),
+      policy.layers,
+    );
+    const effective = record(config.config);
+    const { permissions } = policy;
+    same(effective.default_permissions, "diagnostic");
+    const {
+      features,
+      mcp_servers,
+      shell_environment_policy,
+      permissions: _permissions,
+      ...top
+    } = policy.flags;
+    for (const [key, value] of Object.entries(top)) same(effective[key], value);
+    for (const [key, value] of Object.entries(features))
+      same(record(effective.features)[key], value);
+    same(effective.chatgpt_base_url, configDefaults.chatgpt_base_url);
+    same(effective.openai_base_url, null);
+    same(effective.model_providers, {});
+    same(effective.mcp_servers, mcp_servers ? policy.mcp.effective : {});
+    same(effective.plugins, {});
+    same(effective.hooks, null);
+    same(effective.notify, null);
+    same(effective.sandbox_mode, null);
+    same(effective.sandbox_workspace_write, null);
+    same(effective.shell_environment_policy, {
+      ...record(configDefaults.shell_environment_policy),
+      ...shell_environment_policy,
+    });
+    const profile = record(record(effective.permissions).diagnostic);
+    same(profile.filesystem, { glob_scan_max_depth: null, ...permissions.diagnostic.filesystem });
+    same(record(profile.network).enabled, false);
+
     const limits = await rpc(
       { method: "configRequirements/read", params: {} },
       "POLICY_UNVERIFIED",
@@ -435,7 +322,7 @@ export async function openAgent(
     },
     async listModels() {
       await checkPolicy(openingCurrent);
-      if (project) await verifyAccount();
+      await verifyAccount();
       const models = new Map<string, ModelView>();
       const seen = new Set<string>();
       let cursor: string | undefined;
@@ -501,21 +388,16 @@ export async function openAgent(
       openingCurrent,
     );
     if (status.account === null)
-      throw new CodexError(
-        "AUTH_REQUIRED",
-        false,
-        project ? "Sign in to Codex with ChatGPT." : undefined,
-        project ? { code: "SIGN_IN" } : undefined,
-      );
+      throw new CodexError("AUTH_REQUIRED", false, undefined, { code: "SIGN_IN" });
     const account = record(status.account);
     const plans = ["plus", "pro", "business", "enterprise", "edu", "team"];
-    if (local || project) plans.push("promax", "prolite", "edu_plus", "edu_pro");
+    plans.push("promax", "prolite", "edu_plus", "edu_pro");
     if (account.type !== "chatgpt" || !plans.includes(String(account.planType))) {
       throw new CodexError(
         "AUTH_REQUIRED",
         false,
-        project ? "A supported ChatGPT subscription is required." : undefined,
-        project ? { code: "PLAN_REQUIRED" } : undefined,
+        "A supported ChatGPT subscription is required.",
+        { code: "PLAN_REQUIRED" },
       );
     }
   }
@@ -525,7 +407,7 @@ export async function openAgent(
     await verifyAccount();
     const aliases = diagnostic?.tools.selectedAliases?.(diagnostic.scope);
     const instructions =
-      systemPrompt(diagnostic?.tools.commandInstructions?.(diagnostic.scope) ?? [], !!policy) +
+      systemPrompt(diagnostic?.tools.commandInstructions?.(diagnostic.scope) ?? []) +
       (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : "");
     const result = await rpc(
       {
@@ -535,20 +417,9 @@ export async function openAgent(
           ...(model !== undefined && { model }),
           approvalPolicy: "never",
           ephemeral: true,
-          ...(policy
-            ? {
-                permissions: "diagnostic" as const,
-                config: policy.config,
-                developerInstructions: instructions,
-              }
-            : {
-                ...(local && { approvalsReviewer: "user" as const }),
-                sandbox: "read-only" as const,
-                isolatedDynamicTools: true,
-                baseInstructions: instructions,
-                developerInstructions: "",
-                environments: [] as const,
-              }),
+          permissions: "diagnostic",
+          config: policy.config,
+          developerInstructions: instructions,
           dynamicTools: diagnosticTools(),
         },
       },
@@ -558,22 +429,13 @@ export async function openAgent(
 
     if (!openingCurrent()) throw new CodexError("DENIED");
     if (model !== undefined) same(result.model, model);
-    if (policy) {
-      projectThreadId(result, cwd, policy.sources);
-    } else {
-      same(result.cwd, cwd);
-      same(result.approvalPolicy, "never");
-      same(result.approvalsReviewer, "user");
-      same(result.sandbox, { type: "readOnly", networkAccess: false });
-      same(result.isolatedDynamicTools, true);
-      same(result.instructionSources, []);
-      same(result.runtimeWorkspaceRoots, []);
+    same(result.modelProvider, "openai");
+    let threadId: string;
+    try {
+      threadId = projectThreadId(result, cwd, policy.sources);
+    } catch {
+      throw new CodexError("POLICY_UNVERIFIED", false, undefined, { code: "POLICY_UNVERIFIED" });
     }
-    if (local || policy) same(result.modelProvider, "openai");
-    const thread = record(result.thread);
-    same(thread.cwd, cwd);
-    same(thread.ephemeral, true);
-    const threadId = thread.id;
     if (!isAgentId(threadId)) throw new CodexError("POLICY_UNVERIFIED");
 
     if (binding) tools = attachDynamicTools(transport, { ...binding, threadId });
@@ -622,36 +484,34 @@ export async function openAgent(
     return Object.freeze({
       threadId,
       ephemeral: true,
-      ...(policy && {
-        async check() {
-          await checkPolicy(openingCurrent);
-          await verifyAccount();
-          try {
-            await selfCheck(cwd, (command) =>
-              rpc(
-                {
-                  method: "command/exec",
-                  params: { cwd, command, permissionProfile: "diagnostic" },
-                },
-                "POLICY_UNVERIFIED",
-                openingCurrent,
-              ),
-            );
-          } catch {
-            throw new CodexError("POLICY_UNVERIFIED", false, undefined, {
-              code: "CHECK_INCOMPLETE",
-            });
-          }
-          if (!openingCurrent() || !policy.current()) throw new CodexError("DENIED");
-        },
-      }),
+      async check() {
+        await checkPolicy(openingCurrent);
+        await verifyAccount();
+        try {
+          await selfCheck(cwd, policy.node, (command) =>
+            rpc(
+              {
+                method: "command/exec",
+                params: { cwd, command, permissionProfile: "diagnostic" },
+              },
+              "POLICY_UNVERIFIED",
+              openingCurrent,
+            ),
+          );
+        } catch {
+          throw new CodexError("POLICY_UNVERIFIED", false, undefined, {
+            code: "CHECK_INCOMPLETE",
+          });
+        }
+        if (!openingCurrent() || !policy.current()) throw new CodexError("DENIED");
+      },
       closed: port.closed,
       close: port.close,
       onEvent(listener: Parameters<AgentConnection["onEvent"]>[0]) {
         return transport.onFrame((_epoch, frame) => {
           if (!("method" in frame) || "id" in frame) return;
           const event = projectEvent(frame);
-          if (event?.threadId === threadId && (!policy || policy.current())) listener(event);
+          if (event?.threadId === threadId && policy.current()) listener(event);
         });
       },
       async interrupt(requestedThread: string, turnId: string, authorized: () => boolean) {
@@ -683,7 +543,7 @@ export async function openAgent(
             confirmation: Promise.withResolvers(),
             completed: false,
             earlyCompletions: new Set(),
-            current: () => !binding?.scope.signal.revoked && (!policy || policy.current()),
+            current: () => !binding?.scope.signal.revoked && policy.current(),
           };
           const reply = await rpc(
             {
@@ -691,12 +551,7 @@ export async function openAgent(
               params: {
                 threadId,
                 ...(selection && { model: selection.id, effort: selection.effort }),
-                ...(!policy && {
-                  environments: [] as const,
-                  sandboxPolicy: { type: "readOnly" as const, networkAccess: false as const },
-                }),
                 approvalPolicy: "never",
-                ...(local && { approvalsReviewer: "user" }),
                 input: [
                   { type: "text", text, text_elements: [] },
                   ...(aliases === undefined

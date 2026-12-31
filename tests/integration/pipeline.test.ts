@@ -85,7 +85,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   if (symfony) tools.push("docker-ps", "docker-inspect", "docker-logs", "docker-exec", "ls");
   if (sudo) tools.push("docker-ps", "ps");
   for (const id of tools) {
-    const raw: object = JSON.parse(await readFile(`plugins/${id}/plugin.json`, "utf8"));
+    const raw: object = JSON.parse(await readFile(`workspace/plugins/${id}/plugin.json`, "utf8"));
     const manifest =
       id === "tail" && testCase === "limited"
         ? {

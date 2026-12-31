@@ -29,7 +29,10 @@ async function setup(atBarrier = false) {
   const catalog = createCatalog(parseManifest);
   const toolId = "hostname.legacy";
   const raw: Record<string, unknown> = JSON.parse(
-    await readFile(new URL("../../plugins/hostname/plugin.json", import.meta.url), "utf8"),
+    await readFile(
+      new URL("../../workspace/plugins/hostname/plugin.json", import.meta.url),
+      "utf8",
+    ),
   );
   const { allowedArgs: _allowedArgs, ...legacy } = raw;
   expect(catalog.register({ ...legacy, id: toolId })).toMatchObject({ code: "OK" });

@@ -22,8 +22,9 @@ const models = [
   { isDefault: true, id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", levels: ["low", "medium", "high", "xhigh", "max"], recommended: "medium" },
   { isDefault: false, id: "demo-only-high", displayName: "Demo High", levels: ["high", "xhigh"], recommended: "high" },
 ] satisfies ModelView[];
-// В макете параметр ссылки заменяет SD_CODEX_MODEL из .env.
-const preferred = new URLSearchParams(location.search).get("SD_CODEX_MODEL");
+// В макете параметры ссылки имитируют поля TOML.
+const settings = new URLSearchParams(location.search);
+const preferred = settings.get("model");
 const initialModel = models.find(({ id }) => id === preferred) ?? models[0]!;
 const servers = ["prod-web", "stage-web"].map((id) => ({ id, label: id }));
 const sudoKey = "server-debugger.mockup.sudo";
@@ -59,7 +60,8 @@ function notify() {
 }
 
 function createChat(title: string, model = initialModel): DemoChat {
-  const effort = model.levels.includes("medium") ? "medium" : model.recommended;
+  const configured = settings.get("model_reasoning_effort");
+  const effort = configured && model.levels.includes(configured) ? configured : model.levels.includes("medium") ? "medium" : model.recommended;
   return { id: id(), title, model, effort, serverIds: [], turns: [], prompts: [] };
 }
 

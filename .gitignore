@@ -6,5 +6,5 @@
 /.run/
 /.local/
 /.env
-/plugins/.draft-*/
+/workspace/plugins/.draft-*/
 /workspace/.codex/local.toml

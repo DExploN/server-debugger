@@ -5,7 +5,7 @@ import {
   type AgentContext,
 } from "../../../src/host/codex/process.js";
 import { projectWorkspace } from "../../../src/host/codex/settings.js";
-import { CODEX_BINARY } from "../../../src/host/codex/runtime.js";
+
 import {
   decodeRequest,
   projectThreadId,
@@ -19,12 +19,15 @@ export async function fixtureProject(
   baseUrl: string,
   codexHome?: string,
   packaged = true,
+  node = process.execPath,
 ) {
   const env = {
     HOME: home,
     FIXTURE_ACCESS: "synthetic-mcp-secret",
     SD_PLUGIN_PROJECT: root,
-    SD_CODEX_LOCAL: CODEX_BINARY,
+    ...(packaged
+      ? { PATH: "/usr/lib/server-debugger" }
+      : { SD_CODEX_LOCAL: "/usr/lib/server-debugger/codex" }),
     ...(codexHome && { CODEX_HOME: codexHome }),
   };
   const workspace = await projectWorkspace(packaged, root, env);
@@ -39,33 +42,39 @@ export async function fixtureProject(
   };
   const calls: ClientRequest[] = [];
   let starts = 0;
-  const real = projectContext(workspace, {
-    ...installation,
-    async start(settings, current, overrides = [], names) {
-      starts++;
-      const child = await installation.start(
-        settings,
-        current,
-        [
-          ...overrides,
-          'model_provider="fixture"',
-          ...Object.entries(routing).map(
-            ([k, v]) => "model_providers.fixture." + k + "=" + JSON.stringify(v),
-          ),
-        ],
-        names,
-      );
-      for (const stream of [child.stdout, child.stderr]) {
-        let tail = "";
-        stream.on("data", (chunk: Buffer) => {
-          const text = tail + chunk.toString();
-          assert(!text.includes(env.FIXTURE_ACCESS), "MCP credential in App Server output");
-          tail = text.slice(-env.FIXTURE_ACCESS.length);
-        });
-      }
-      return child;
+  let processHandle: Awaited<ReturnType<typeof installation.start>> | undefined;
+  const real = projectContext(
+    workspace,
+    {
+      ...installation,
+      async start(settings, current, overrides = [], names) {
+        starts++;
+        const child = await installation.start(
+          settings,
+          current,
+          [
+            ...overrides,
+            'model_provider="fixture"',
+            ...Object.entries(routing).map(
+              ([k, v]) => "model_providers.fixture." + k + "=" + JSON.stringify(v),
+            ),
+          ],
+          names,
+        );
+        processHandle = child;
+        for (const stream of [child.stdout, child.stderr]) {
+          let tail = "";
+          stream.on("data", (chunk: Buffer) => {
+            const text = tail + chunk.toString();
+            assert(!text.includes(env.FIXTURE_ACCESS), "MCP credential in App Server output");
+            tail = text.slice(-env.FIXTURE_ACCESS.length);
+          });
+        }
+        return child;
+      },
     },
-  });
+    node,
+  );
   const context: AgentContext = {
     async prepare(current) {
       const prepared = await real.prepare(current);
@@ -133,7 +142,7 @@ export async function fixtureProject(
                     projectThreadId(
                       { ...result, activePermissionProfile: null },
                       workspace.cwd,
-                      prepared.policy?.sources ?? [],
+                      prepared.policy.sources,
                     ),
                   );
                   const skills = await transport.request({
@@ -161,6 +170,9 @@ export async function fixtureProject(
   return {
     context,
     calls,
+    get child() {
+      return processHandle;
+    },
     get starts() {
       return starts;
     },

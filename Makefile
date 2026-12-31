@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: prepare prepare-desktop prepare-integration prepare-codex prepare-plugin-qemu export-codex build test-full check check-topology check-images
+.PHONY: prepare prepare-desktop prepare-integration prepare-codex prepare-plugin-qemu build test-full check check-topology check-images
 
 override IMAGE_PINS := docker/images.json
 override IMAGE_STATE := .run/images.json
@@ -100,16 +100,6 @@ prepare-plugin-qemu: prepare
 	stage "$$cli_home/input" docker/plugin-qemu/Dockerfile; \
 	$(docker_cli) build --builder default --platform linux/amd64 --build-arg RUNNER_IMAGE="$$runner_image" \
 		--tag "$$plugin_image" - < "$$cli_home/input/docker/plugin-qemu/Dockerfile"
-
-export-codex:
-	@set -eu; $(input_controller); $(call settings,run,codex); $(docker_home); \
-	selected="$$probe_image"; prepare=prepare-codex; $(check_image); \
-	$(docker_cli) $(offline_run) --user "$$runner_uid:$$runner_gid" "$$image_id" sh -ec '\
-		test "$$(/usr/lib/server-debugger/codex --version)" = "codex-cli $$1"; \
-		exec cat /usr/lib/server-debugger/codex' sh "$$codex_version" > "$$cli_home/codex"; \
-	chmod 755 "$$cli_home/codex"; \
-	target="$$local_dir/codex-$$codex_version-linux-amd64-$$suffix"; \
-	mv -T -- "$$cli_home/codex" "$$target"; printf '%s\n' "$$target"
 
 .PHONY: sandbox-up sandbox-status sandbox-down
 sandbox-up sandbox-status sandbox-down:

@@ -84,11 +84,11 @@ export function fixture(fault) {
         case "docs": {
           write(
             "README.md",
-            "[Docs](docs/README.md) [Rules](AGENTS.md) [Plugins](plugins/README.md)",
+            "[Docs](docs/README.md) [Rules](AGENTS.md) [Plugins](workspace/plugins/README.md)",
           );
           write("docs/README.md", fault === "link" ? "[Up](../missing.md)" : "[Up](../README.md)");
           write("AGENTS.md", "# Rules");
-          write("plugins/README.md", "# Plugins");
+          write("workspace/plugins/README.md", "# Plugins");
           const test = fileURLToPath(new URL("../contracts/docs.test.mjs", import.meta.url));
           const child = spawnSync(process.execPath, ["--test", test], {
             cwd: root,

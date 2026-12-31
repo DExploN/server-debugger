@@ -1,4 +1,4 @@
-import hostname from "../../plugins/hostname/plugin.json";
+import hostname from "../../workspace/plugins/hostname/plugin.json";
 import { toolResponse } from "../../src/application/agent/tools";
 import { attachDynamicTools } from "../../src/host/codex/dynamic";
 import { openDiagnosticPlugins } from "../../src/main/plugins";

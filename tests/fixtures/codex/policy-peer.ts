@@ -1,5 +1,4 @@
 import type { AgentContext } from "../../../src/host/codex/isolation.js";
-import { diagnosticSettings } from "../../../src/host/codex/process.js";
 import type { ClientRequest, IncomingFrame, RpcReply } from "../../../src/host/codex/protocol.js";
 
 export const cwd = "/fixture/work";
@@ -10,35 +9,45 @@ export const signedIn = {
   workspaceRouting: null,
 };
 export const sandbox = { type: "readOnly", networkAccess: false };
-const userLayer = {
-  name: { type: "user", file: "/fixture/profile/config.toml", profile: null },
-  version: "fixture",
-  config: diagnosticSettings,
+const filesystem = {};
+const permissions = { diagnostic: { filesystem, network: { enabled: false } } };
+const flags = {
+  model_provider: "openai",
+  approval_policy: "never",
+  allow_login_shell: false,
+  web_search: "live",
+  project_root_markers: [],
+  features: { apps: false, hooks: false, remote_plugin: false, remote_control: false },
+  permissions: { diagnostic: { filesystem } },
 };
-const { config: _config, ...origin } = userLayer;
 export const effective = {
-  config: { ...diagnosticSettings, mcp_servers: {}, plugins: {} },
-  origins: Object.fromEntries(
-    [
-      "approval_policy",
-      "sandbox_mode",
-      "web_search",
-      "allow_login_shell",
-      "features.shell_tool",
-      "features.unified_exec",
-      "features.codex_hooks",
-      "features.remote_plugin",
-      "features.apps",
-    ].map((key) => [key, origin]),
-  ),
-  layers: [
-    userLayer,
-    {
-      name: { type: "system", file: "/etc/codex/config.toml" },
-      version: "empty",
-      config: {},
+  config: {
+    ...flags,
+    default_permissions: "diagnostic",
+    permissions: {
+      diagnostic: { ...permissions.diagnostic, filesystem: { glob_scan_max_depth: null } },
     },
-  ],
+    mcp_servers: {},
+    plugins: {},
+    model_providers: {},
+    hooks: null,
+    notify: null,
+    openai_base_url: null,
+    chatgpt_base_url: "https://chatgpt.com/backend-api/",
+    sandbox_mode: null,
+    sandbox_workspace_write: null,
+    shell_environment_policy: {
+      inherit: null,
+      ignore_default_excludes: null,
+      exclude: null,
+      set: null,
+      include_only: null,
+      filters: null,
+      experimental_use_profile: null,
+    },
+  },
+  origins: {},
+  layers: [],
 };
 
 export const turn = {
@@ -88,9 +97,10 @@ export function policyPeer(
       sandbox,
       approvalPolicy: "never",
       approvalsReviewer: "user",
-      isolatedDynamicTools: true,
+      modelProvider: "openai",
+      activePermissionProfile: { id: "diagnostic", extends: null },
       instructionSources: [],
-      runtimeWorkspaceRoots: [],
+      runtimeWorkspaceRoots: [cwd],
     },
     "turn/start": { turn },
   };
@@ -101,6 +111,18 @@ export function policyPeer(
         cwd,
         codexHome: "/fixture/profile",
         version,
+        policy: {
+          permissions,
+          flags,
+          node: process.execPath,
+          sources: [],
+          config: {},
+          current: () => true,
+          layers: [],
+          settings: { cwd, revision: "fixture" },
+          overrides: [],
+          mcp: { servers: {}, effective: {}, names: new Set(), overrides: [] },
+        },
         start() {
           spawns++;
           return {

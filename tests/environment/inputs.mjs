@@ -186,8 +186,11 @@ export function workspaceMounts(root = process.cwd(), onFile) {
   }
 
   for (const file of rootFiles) visit(file, "file", true);
-  for (const directory of ["src", "scripts", "tests", "plugins"]) {
-    visit(directory, "directory", directory === "plugins");
+  for (const directory of ["src", "scripts", "tests"]) visit(directory, "directory");
+  const rootStat = lstatSync(join(workspace, "workspace"), { throwIfNoEntry: false });
+  if (rootStat) {
+    if (!rootStat.isDirectory()) throw new Error("MOUNT: invalid diagnostic workspace");
+    visit("workspace/plugins", "directory", true, rootStat.dev);
   }
   return mounts;
 }

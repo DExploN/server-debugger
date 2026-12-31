@@ -1,20 +1,18 @@
-import { stringify } from "smol-toml";
-export function diagnosticToml(cwd: string, profile: string) {
-  const filesystem = Object.fromEntries(
-    ["/usr", "/etc/passwd", "/etc/group", "/lib", "/lib64", "/bin", cwd, profile + "/skills"].map(
-      (path) => [path, "read"],
-    ),
-  );
-  for (const path of [
-    cwd + "/.env",
-    cwd + "/.codex/local.toml",
-    "/usr/bin/ssh",
-    "/usr/bin/scp",
-    "/usr/bin/sftp",
-  ])
-    filesystem[path] = "deny";
-  return stringify({
-    default_permissions: "diagnostic",
-    permissions: { diagnostic: { filesystem, network: { enabled: false } } },
-  });
+export function diagnosticToml() {
+  return `default_permissions = "diagnostic"
+
+[permissions.diagnostic.network]
+enabled = false
+
+[permissions.diagnostic.filesystem]
+"/usr" = "read"
+"/etc/passwd" = "read"
+"/etc/group" = "read"
+"/lib" = "read"
+"/lib64" = "read"
+"/bin" = "read"
+"/usr/bin/ssh" = "deny"
+"/usr/bin/scp" = "deny"
+"/usr/bin/sftp" = "deny"
+`;
 }
