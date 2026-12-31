@@ -12,6 +12,7 @@ import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult, projectThreadId } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
 import { WorkspaceRefusal } from "./settings.js";
+import { selfCheck } from "./self-check.js";
 import { systemPrompt } from "./system-prompt.js";
 import { CodexVersionError } from "./version.js";
 
@@ -352,7 +353,9 @@ export async function openAgent(
         policy.layers,
       );
       const effective = record(config.config);
-      const { features, permissions, mcp_servers, shell_environment_policy, ...top } = policy.flags;
+      const { permissions } = policy;
+      same(effective.default_permissions, "diagnostic");
+      const { features, mcp_servers, shell_environment_policy, ...top } = policy.flags;
       for (const [key, value] of Object.entries(top)) same(effective[key], value);
       for (const [key, value] of Object.entries(features))
         same(record(effective.features)[key], value);
@@ -619,6 +622,29 @@ export async function openAgent(
     return Object.freeze({
       threadId,
       ephemeral: true,
+      ...(policy && {
+        async check() {
+          await checkPolicy(openingCurrent);
+          await verifyAccount();
+          try {
+            await selfCheck(cwd, (command) =>
+              rpc(
+                {
+                  method: "command/exec",
+                  params: { cwd, command, permissionProfile: "diagnostic" },
+                },
+                "POLICY_UNVERIFIED",
+                openingCurrent,
+              ),
+            );
+          } catch {
+            throw new CodexError("POLICY_UNVERIFIED", false, undefined, {
+              code: "CHECK_INCOMPLETE",
+            });
+          }
+          if (!openingCurrent() || !policy.current()) throw new CodexError("DENIED");
+        },
+      }),
       closed: port.closed,
       close: port.close,
       onEvent(listener: Parameters<AgentConnection["onEvent"]>[0]) {

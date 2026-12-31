@@ -121,6 +121,8 @@ async function layer(parent: FileHandle, source: Source) {
       !(value instanceof Date)
     ) {
       mcp = value;
+    } else if (!local && !profile && (key === "permissions" || key === "default_permissions")) {
+      continue;
     } else if (profile && key === "projects") {
       // Codex reports effective project trust separately through config/read.
       continue;

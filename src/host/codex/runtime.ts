@@ -1,5 +1,4 @@
 import { projectWorkspace, readProjectSettings } from "./settings.js";
-import type { ProjectCli } from "./project.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
@@ -203,15 +202,16 @@ export function createCodexHost(
   );
 }
 
-export async function prepareProject(
-  packaged: boolean,
-  admission: NonNullable<ProjectCli["admission"]>,
-  env = process.env,
-) {
+export async function prepareProject(packaged: boolean, env = process.env) {
   const workspace = await projectWorkspace(packaged, process.cwd(), env);
-  const installation = await projectInstallation(workspace.cwd, admission, env);
+  const installation = await projectInstallation(workspace.cwd, env);
   const { settings } = await readProjectSettings(workspace, installation.codexHome);
-  return { settings, workspace, context: projectContext(workspace, installation) };
+  return {
+    version: installation.version,
+    settings,
+    workspace,
+    context: projectContext(workspace, installation),
+  };
 }
 
 export function diagnosticHost(context: AgentContext, tools?: DiagnosticCatalog) {

@@ -1,10 +1,11 @@
 import { projectPolicy, type ProjectPolicy } from "./project-policy.js";
+import { watch } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { projectLaunch, type ProjectCli, type ProjectSettings } from "./project.js";
+import { projectLaunch, type ProjectSettings } from "./project.js";
 import { createTransport } from "./transport.js";
 import type { Transport } from "./transport.js";
 import {
@@ -126,18 +127,9 @@ const reserveLocalRuntime: ReserveCodexRuntime = (launch, current = () => true) 
   });
 };
 
-export async function projectInstallation(
-  workspace: string,
-  admission: ProjectCli["admission"],
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  if (!admission) throw new CodexVersionError("Missing Codex admission.");
-  const { binary, version, home, codexHome, withBinary } = await discoverCodex(
-    workspace,
-    env,
-    admission.sha256,
-  );
-  const cli = { binary, version, admission: { ...admission } };
+export async function projectInstallation(workspace: string, env: NodeJS.ProcessEnv = process.env) {
+  const { binary, version, home, codexHome, withBinary } = await discoverCodex(workspace, env);
+  const cli = { binary, version };
   return {
     binary,
     version,
@@ -365,14 +357,24 @@ export function projectContext(
         },
         policy.config,
       );
-      const monitor = setInterval(() => {
-        if (!policy.current()) transport.close();
-      }, 100);
+      const monitors: ReturnType<typeof watch>[] = [];
       function close() {
-        clearInterval(monitor);
+        for (const monitor of monitors) monitor.close();
         transport.close();
         child.kill("SIGKILL");
         return exited;
+      }
+      try {
+        for (const path of [workspace.cwd, join(workspace.cwd, ".codex"), codexHome]) {
+          const monitor = watch(path, () => {
+            if (!policy.current()) transport.close();
+          });
+          monitor.on("error", () => transport.close());
+          monitors.push(monitor);
+        }
+      } catch (error) {
+        await close();
+        throw error;
       }
       transport.closed.then(close, close);
       child.on("error", () => transport.close());

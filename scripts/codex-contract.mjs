@@ -42,6 +42,8 @@ try {
 import type { InitializeParams } from "./bindings/InitializeParams";
 import type { InitializeResponse } from "./bindings/InitializeResponse";
 import type { AgentMessageDeltaNotification } from "./bindings/v2/AgentMessageDeltaNotification";
+import type { CommandExecParams } from "./bindings/v2/CommandExecParams";
+import type { CommandExecResponse } from "./bindings/v2/CommandExecResponse";
 import type { ConfigReadParams } from "./bindings/v2/ConfigReadParams";
 import type { ConfigReadResponse } from "./bindings/v2/ConfigReadResponse";
 import type { ConfigRequirementsReadResponse } from "./bindings/v2/ConfigRequirementsReadResponse";
@@ -106,6 +108,8 @@ const threadStart = {
   }],
 } satisfies ThreadStartParams;
 const skills = {cwds: [cwd]} satisfies SkillsListParams;
+const check = {cwd, permissionProfile:"diagnostic", command:["/usr/local/bin/node","-v"]} satisfies CommandExecParams;
+const checked = {exitCode:0,stdout:"",stderr:""} satisfies CommandExecResponse;
 const projectStart = {
   cwd, permissions: "diagnostic", approvalPolicy: "never", ephemeral: true,
   model: "chat", developerInstructions: "SSH through IDE only",

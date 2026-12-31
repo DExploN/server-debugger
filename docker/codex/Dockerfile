@@ -26,7 +26,7 @@ USER node:node
 FROM probe AS qemu
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends qemu-system-x86 linux-image-amd64 busybox-static cpio \
+    && apt-get install -y --no-install-recommends qemu-system-x86 linux-image-amd64 busybox-static cpio openssh-client \
     && chmod a+r "$(readlink -f /vmlinuz)" \
     && rm -rf /var/lib/apt/lists/*
 USER node:node

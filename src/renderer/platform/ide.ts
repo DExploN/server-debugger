@@ -24,6 +24,8 @@ export function diagnosticMessage(error: unknown) {
       return "Войдите в Codex через ChatGPT и повторите попытку.";
     case "PLAN_REQUIRED":
       return "Для диагностики нужна поддерживаемая подписка ChatGPT. Проверьте тариф и повторите попытку.";
+    case "CHECK_INCOMPLETE":
+      return "Проверка команд не подтвердила все ограничения. Отправка заблокирована.";
     case "POLICY_UNVERIFIED":
       return "Codex не подтвердил запуск диалога с заданными ограничениями. Проверьте доступность песочницы.";
   }
@@ -46,6 +48,10 @@ export const ide: Ide = {
   },
   onTerminalChange(chat, callback) {
     return window.ide.onTerminalChange(chat, callback);
+  },
+  async checkChat(chatId) {
+    if (!window.ide.checkChat) throw new Error("Missing self-check");
+    await window.ide.checkChat(chatId);
   },
   async sendMessage(chatId, text) {
     const id = await window.ide.sendMessage(chatId, text);

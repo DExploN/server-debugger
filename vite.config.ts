@@ -50,8 +50,6 @@ export default defineConfig(({ mode }) => {
     throw new Error("Use pnpm build to build main, preload, renderer and workers.");
   }
 
-  if (mode === "project-test" && !/^[a-f0-9-]{36}$/.test(process.env.SD_VERIFY_RUN ?? ""))
-    throw new Error("Missing project verification run ID");
   const renderer = mode === "renderer";
   const mockup = mode === "mockup";
   const browser = renderer || mockup;
@@ -70,10 +68,8 @@ export default defineConfig(({ mode }) => {
 
   return {
     root,
-    define: {
-      __PROJECT_TEST__: JSON.stringify(mode === "project-test" ? process.env.SD_VERIFY_RUN : false),
-    },
     base: "./",
+    define: { __PROJECT_TEST__: JSON.stringify(mode === "project-test") },
     environments: { client: { keepProcessEnv: !browser } },
     publicDir: false,
     plugins: desktopTest || mockup ? [] : [buildGraph()],

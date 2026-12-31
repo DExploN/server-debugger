@@ -30,6 +30,7 @@ export const sessionChannels = {
   subscribeTerminal: "session:subscribeTerminal:v1",
   unsubscribeTerminal: "session:unsubscribeTerminal:v1",
   terminalChange: "session:terminalChange:v1",
+  checkChat: "session:checkChat:v1",
   sendMessage: "session:sendMessage:v1",
   interrupt: "session:interrupt:v1",
   resume: "session:resume:v1",

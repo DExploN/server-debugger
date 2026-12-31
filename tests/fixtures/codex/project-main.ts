@@ -6,14 +6,10 @@ import { startDesktop } from "../../../src/main/bootstrap";
 import { prepareProject } from "../../../src/host/codex/runtime";
 import { emitTool, policyPeer, signedIn, sandbox, turn } from "./policy-peer";
 
-declare const __PROJECT_TEST__: string;
-
 let catRevision: () => string | undefined;
 
 async function prepare() {
-  const receipt = JSON.parse(readFileSync(join(__dirname, "preliminary.json"), "utf8"));
-  assert.equal(receipt.runId, __PROJECT_TEST__);
-  const project = await prepareProject(app.isPackaged, receipt);
+  const project = await prepareProject(app.isPackaged);
   const prepare = project.context.prepare.bind(project.context);
   project.context.prepare = async (current) => {
     const prepared = await prepare(current);
@@ -41,6 +37,23 @@ async function prepare() {
       }
       transport.request = async (frame, valid) => {
         const { id, method } = frame;
+        if (frame.method === "command/exec") {
+          const token = readFileSync(frame.params.command[3]!, "utf8");
+          const count = join(profile, "checks");
+          writeFileSync(count, "x", { flag: "a" });
+          if (existsSync(join(profile, "hold"))) {
+            writeFileSync(join(profile, "probe-sockets"), frame.params.command[5]!);
+            await transport.closed;
+          }
+          return {
+            id,
+            result: {
+              exitCode: 0,
+              stdout: existsSync(join(profile, "incomplete")) ? "" : token + "\n" + token + "\n",
+              stderr: "",
+            },
+          };
+        }
         if (method === "account/read")
           return {
             id,

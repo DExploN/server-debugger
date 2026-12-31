@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { maxMessageLength } from "../../../contracts/agent";
 import type { ModelView } from "../../../contracts/session";
-import { ide } from "../../platform/ide";
+import { diagnosticMessage, ide } from "../../platform/ide";
 import { Icon } from "../../ui/Icon";
 import { useChat, useChatStore, type ChatProps } from "./store";
 import { ModelCatalog } from "./Models";
@@ -15,6 +15,7 @@ export function Composer({ chatId }: ChatProps) {
   const model = modelChange?.pending ?? chat?.model;
   const pickerId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  const check = chat?.agent?.check;
   const unavailable = chat?.agent?.availability === "unavailable";
   const reconnect =
     !unavailable &&
@@ -24,6 +25,7 @@ export function Composer({ chatId }: ChatProps) {
   const blocked =
     !chat ||
     !ready ||
+    (check !== undefined && check.status !== "ready") ||
     unavailable ||
     !servers.length ||
     importing ||
@@ -89,7 +91,49 @@ export function Composer({ chatId }: ChatProps) {
           Восстановить диагностику
         </button>
       )}
-      {chat && unavailable && <p role="status">Диагностика недоступна. Откройте новый чат.</p>}
+      {check && (
+        <div>
+          <p role={check.status === "failed" ? "alert" : "status"}>
+            {check.status === "ready"
+              ? "Проверка пройдена"
+              : check.status === "pending"
+                ? "Проверка ограничений…"
+                : (diagnosticMessage(check.refusal) ??
+                  "Не удалось подтвердить ограничения команд. Отправка заблокирована.")}
+          </p>
+          <details>
+            <summary>Самодиагностика</summary>
+            Codex {check.version} · {check.workspace} · diagnostic
+            <p>
+              Вход ChatGPT —{" "}
+              {check.status === "ready" || check.refusal?.code === "CHECK_INCOMPLETE"
+                ? "подтверждён"
+                : "не подтверждён"}
+              .
+            </p>
+            <p>
+              Команды и потомки, клиенты SSH, сеть, сокеты агента и ControlMaster, запись —{" "}
+              {check.status === "ready"
+                ? "ограничения подтверждены"
+                : "ограничения не подтверждены"}
+              .
+            </p>
+          </details>
+          <button
+            type="button"
+            disabled={!ready || !!turn || !!draft.pending || check.status === "pending"}
+            onClick={() => {
+              if (ide.checkChat)
+                ide.checkChat(chatId).catch(() => setError("Не удалось запустить проверку."));
+            }}
+          >
+            Повторить проверку
+          </button>
+        </div>
+      )}
+      {chat && !check && unavailable && (
+        <p role="status">Диагностика недоступна. Откройте новый чат.</p>
+      )}
       {chat && !importing && !servers.length && (
         <p role="status">В реестре нет серверов для диагностики.</p>
       )}

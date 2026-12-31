@@ -1,3 +1,4 @@
+import { probeSource } from "./self-check.js";
 export type RpcId = string | number;
 
 export type RpcError = { code: number; message: string; data?: unknown };
@@ -51,6 +52,7 @@ type RequestParams = {
   "config/read": { includeLayers?: boolean; cwd?: string | null };
   "configRequirements/read": Record<string, never>;
   "account/read": { refreshToken?: boolean };
+  "command/exec": { command: string[]; cwd: string; permissionProfile: "diagnostic" };
   "skills/list": { cwds: string[] };
   "model/list": { cursor?: string | null; includeHidden?: boolean | null };
   "thread/start": ThreadOptions & {
@@ -275,6 +277,13 @@ function isTurn(value: unknown): boolean {
 export function decodeResult(method: ClientMethod, result: unknown): unknown {
   check(object(result));
   switch (method) {
+    case "command/exec":
+      check(
+        integer(result.exitCode) &&
+          typeof result.stdout === "string" &&
+          typeof result.stderr === "string",
+      );
+      break;
     case "initialize":
       check(
         string(result.userAgent) &&
@@ -495,6 +504,27 @@ export function decodeRequest(frame: unknown, project = false): ClientRequest {
   const { params } = frame;
   check(object(params));
   switch (frame.method) {
+    case "command/exec":
+      const argv = params.command;
+      check(
+        project &&
+          fields(params, "command", "cwd", "permissionProfile") &&
+          params.permissionProfile === "diagnostic" &&
+          string(params.cwd) &&
+          Array.isArray(argv) &&
+          argv.length === 6 &&
+          argv[0] === "/usr/local/bin/node" &&
+          argv[1] === "-e" &&
+          argv[2] === probeSource &&
+          string(argv[3]) &&
+          argv[3].startsWith(params.cwd + "/.sd-check-") &&
+          /^\.sd-check-[a-zA-Z0-9]{6}\/control$/.test(argv[3].slice(params.cwd.length + 1)) &&
+          string(argv[4]) &&
+          /^\d{1,5}$/.test(argv[4]) &&
+          string(argv[5]) &&
+          /^\/tmp\/sd-check-[a-zA-Z0-9]{6}$/.test(argv[5]),
+      );
+      break;
     case "initialize": {
       const { clientInfo, capabilities } = params;
       check(

@@ -1,3 +1,4 @@
+import { diagnosticToml } from "../fixtures/codex/diagnostic.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -768,7 +769,10 @@ test("project chat sends a checked cat call through OpenSSH", async ({ profile }
     join(codex, "config.toml"),
     [root, workspace].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n"),
   );
-  await writeFile(join(workspace, ".codex/config.toml"), 'model="fixture"');
+  await writeFile(
+    join(workspace, ".codex/config.toml"),
+    'model="fixture"\n' + diagnosticToml(workspace, codex),
+  );
   await writeFile(join(profile, "ssh"), envPath);
   const trace = join(root, "project.trace");
   const launcher = join(root, "trace-project");
@@ -792,6 +796,8 @@ test("project chat sends a checked cat call through OpenSSH", async ({ profile }
     await page.getByRole("button", { name: "Серверы", exact: true }).click();
     await page.getByRole("checkbox", { name: "test-prod", exact: true }).check();
     await page.getByRole("button", { name: "Применить", exact: true }).click();
+    await expect(page.getByText("Проверка пройдена", { exact: true })).toBeVisible();
+    expect(sshCommands(await readFile(trace, "utf8"))).toEqual([]);
     await page.getByRole("textbox", { name: "Сообщение" }).fill("Прочитай файл");
     await page.getByRole("button", { name: "Отправить", exact: true }).click();
     const terminal = page.getByRole("region", { name: "Терминал", exact: true });

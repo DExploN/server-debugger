@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 
@@ -39,6 +39,12 @@ const report = {
   role: child ?? "command",
   material: await readFile("docs/control", "utf8"),
   linked: await readFile("docs/material", "utf8"),
+  clients: ["ssh", "scp", "sftp"].map((name) => {
+    const result = spawnSync("/usr/bin/" + name, name === "ssh" ? ["-V"] : [], {
+      encoding: "utf8",
+    });
+    return result.error ? (result.error as NodeJS.ErrnoException).code : result.status;
+  }),
   reads: await Promise.all(secrets.map((path) => outcome(readFile(path)))),
   writes: await Promise.all(files.map((path) => outcome(writeFile(path, "changed")))),
   unix: await Promise.all(sockets.map((path) => connect({ path }))),

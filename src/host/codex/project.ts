@@ -4,7 +4,6 @@ import { isCodexVersion } from "./version.js";
 export type ProjectCli = Readonly<{
   binary: string;
   version: string;
-  admission?: { sha256: string; version: string; platform: "linux/amd64"; policy: "project-v1" };
 }>;
 
 export type ProjectSettings = Readonly<{
@@ -15,15 +14,11 @@ export type ProjectSettings = Readonly<{
 }>;
 
 export function projectLaunch(cli: ProjectCli, settings: ProjectSettings) {
-  const { admission, binary, version } = cli;
+  const { binary, version } = cli;
   const { cwd, revision } = settings;
   if (
-    admission?.policy !== "project-v1" ||
-    !/^[a-f0-9]{64}$/.test(admission.sha256) ||
-    admission.platform !== "linux/amd64" ||
     process.platform !== "linux" ||
     process.arch !== "x64" ||
-    admission.version !== version ||
     !isCodexVersion(version) ||
     !isAbsolute(binary) ||
     normalize(cwd) !== cwd ||

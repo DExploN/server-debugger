@@ -10,11 +10,11 @@ cp /bin/busybox "$guest/bin/busybox"
 ln -s busybox "$guest/bin/sh"
 mkdir -p "$guest/usr/bin"
 ln -s /bin/busybox "$guest/usr/bin/sh"
-for path in /usr/local/bin/node /usr/bin/bwrap /usr/lib/server-debugger/codex; do
+for path in /usr/bin/ssh /usr/bin/scp /usr/bin/sftp /usr/local/bin/node /usr/bin/bwrap /usr/lib/server-debugger/codex; do
   mkdir -p "$guest$(dirname "$path")"
   cp "$path" "$guest$path"
 done
-ldd /usr/local/bin/node | awk '/=> \/|^[[:space:]]*\/.*ld-linux/ {
+ldd /usr/bin/ssh /usr/bin/scp /usr/bin/sftp /usr/local/bin/node | awk '/=> \/|^[[:space:]]*\/.*ld-linux/ {
   for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i;break}
 }' | while IFS= read -r path; do
   mkdir -p "$guest$(dirname "$path")"
@@ -32,7 +32,7 @@ printf '%s\n' "$CODEX_VERSION" > "$guest/etc/server-debugger-codex-version"
 cp docker/codex/codex-qemu-init.sh "$guest/init"
 chmod 755 "$guest/init"
 (cd "$guest" && find . -print0 | cpio --null --create --format=newc --owner=0:0 --quiet) | gzip -1 > "$work/guest.cpio.gz"
-timeout 120 qemu-system-x86_64 -machine pc,accel=tcg -cpu max -m 1024 -smp 2 \
+timeout 120 qemu-system-x86_64 -machine pc,accel=tcg -cpu max -m 1536 -smp 2 \
   -no-user-config -nodefaults -nic none -display none -serial stdio -no-reboot \
   -kernel /vmlinuz -initrd "$work/guest.cpio.gz" \
   -append 'console=ttyS0 quiet panic=1 rootfstype=ramfs init=/init' 2>&1 | tee "$work/guest.log"

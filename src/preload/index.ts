@@ -103,6 +103,7 @@ type MutationChannel = (typeof sessionChannels)[
   | "replyPrompt"
   | "replyFields"
   | "closeChat"
+  | "checkChat"
   | "interrupt"];
 type BoundChannel =
   | (typeof sessionChannels)[
@@ -273,6 +274,10 @@ const ide: Ide = {
         if (terminalWatch === watch && generation === ownGeneration) notifyTerminal(watch, true);
       });
     return () => stopTerminalWatch(watch);
+  },
+  async checkChat(chatId) {
+    if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat ID");
+    await mutate(sessionChannels.checkChat, { chatId });
   },
   async sendMessage(chatId, text) {
     if (!isSessionIdentifier(chatId) || !isAgentInput(text))

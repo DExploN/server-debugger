@@ -1,18 +1,8 @@
+import { diagnosticToml } from "../fixtures/codex/diagnostic.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import {
-  access,
-  appendFile,
-  chmod,
-  copyFile,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { access, readdir, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
@@ -372,25 +362,20 @@ if (process.env.SD_PROJECT_CASE)
       env: {
         ...env,
         SD_PLUGIN_PROJECT: project,
-        ...(packaged
-          ? { CODEX_HOME: codex, SD_CODEX_LOCAL: cli }
-          : { PATH: "/usr/lib/server-debugger:" + env.PATH }),
+        ...(packaged && { CODEX_HOME: codex }),
+        PATH: "/usr/lib/server-debugger:" + env.PATH,
       },
     };
-    function rejected(reason: RegExp, binary = cli) {
+    function rejected(reason: RegExp) {
       const result = spawnSync(options.executablePath, ["--no-sandbox", ...options.args], {
         cwd: options.cwd,
-        env: { ...options.env, SD_CODEX_LOCAL: binary },
+        env: { ...options.env, SD_CODEX_LOCAL: cli },
         encoding: "utf8",
         timeout: 8000,
         killSignal: "SIGKILL",
       });
       expect(result.status).toBe(1);
       expect(result.stderr).toMatch(reason);
-    }
-    if (process.env.SD_PROJECT_CASE === "missing") {
-      rejected(/ENOENT.*preliminary.json/);
-      return;
     }
     const manifest = JSON.parse(
       await readFile(
@@ -424,12 +409,17 @@ if (process.env.SD_PROJECT_CASE)
     for (const configured of [true, false]) {
       await writeFile(
         join(workspace, ".codex/config.toml"),
-        configured ? 'model="alternate"\nmodel_reasoning_effort="high"' : "",
+        (configured ? 'model="alternate"\nmodel_reasoning_effort="high"\n' : "") +
+          diagnosticToml(workspace, codex),
       );
       const desktop = await _electron.launch({
         ...options,
         chromiumSandbox: false,
-        env: { ...options.env, SD_CODEX_MODEL: configured ? "fixture" : "alternate" },
+        env: {
+          ...options.env,
+          ...(packaged && configured && { SD_CODEX_LOCAL: cli }),
+          SD_CODEX_MODEL: configured ? "fixture" : "alternate",
+        },
       });
       try {
         const page = await desktop.firstWindow({ timeout: 8000 });
@@ -447,6 +437,9 @@ if (process.env.SD_PROJECT_CASE)
         await page.locator("button.new-chat").click({ timeout: 5000 });
         const input = page.getByRole("textbox", { name: "Сообщение" });
         await expect(input).toBeVisible();
+        const retry = page.getByRole("button", { name: "Повторить проверку" });
+        const passed = page.getByText("Проверка пройдена", { exact: true });
+        await expect(passed).toBeVisible();
         const expected = configured
           ? { id: "alternate", effort: "high" }
           : { id: "fixture", effort: "medium" };
@@ -508,6 +501,7 @@ if (process.env.SD_PROJECT_CASE)
             .poll(() => inspect(original.revision))
             .toMatchObject({ name: "Hostname", current: false });
           await input.fill("workspace changed");
+          await retry.click();
           await input.press("Enter");
           await expect(
             page.getByRole("alert").filter({ hasText: "Рабочая папка «" + workspace + "»" }),
@@ -522,6 +516,7 @@ if (process.env.SD_PROJECT_CASE)
         }
         for (const [marker, reason] of [
           ["trust", workspace],
+          ["incomplete", "Отправка заблокирована"],
           ["native", "доступность песочницы"],
           ["signed-out", "Войдите в Codex через ChatGPT"],
           ["free", "поддерживаемая подписка ChatGPT"],
@@ -531,8 +526,10 @@ if (process.env.SD_PROJECT_CASE)
           const flag = join(profile, marker);
           if (marker === "trust") await writeFile(join(codex, "config.toml"), "");
           else await writeFile(flag, "");
-          await input.press("Enter");
+          await retry.click();
           await expect(page.getByRole("alert").filter({ hasText: reason })).toBeVisible();
+          await input.press("Enter");
+          await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeDisabled();
           await expect(page.locator("body")).not.toContainText("user@example.test");
           await expect(input).toHaveValue(draft);
           if (marker === "trust") await writeFile(join(codex, "config.toml"), trust);
@@ -547,27 +544,77 @@ if (process.env.SD_PROJECT_CASE)
             code: "ENOENT",
           });
         }
+        await retry.click();
+        await expect(passed).toBeVisible();
+        await expect(input).toHaveValue("test draft free");
+        const checks = () => readFile(join(profile, "checks"), "utf8");
+        const chatId = await page.evaluate(async () => (await window.ide.snapshot()).chats[0]!.id);
+        const initial = await checks();
+        await writeFile(join(workspace, ".codex/local.toml"), 'model_reasoning_effort="medium"');
+        await expect.poll(checks).toBe(initial + "x");
+        await expect(passed).toBeVisible();
+        await page.evaluate(
+          async ({ chatId, expected }) => {
+            await window.ide.setModel(
+              chatId,
+              expected.id === "fixture" ? "alternate" : "fixture",
+              expected.id === "fixture" ? "high" : "medium",
+            );
+            await window.ide.setModel(chatId, expected.id, expected.effort);
+          },
+          { chatId, expected },
+        );
+        const before = await checks();
+        expect(before).toBe(initial + "x");
+        await retry.click();
+        await expect.poll(checks).toBe(before + "x");
+        await expect(passed).toBeVisible();
+        await expect(access(join(profile, "selection"))).rejects.toMatchObject({ code: "ENOENT" });
         await input.press("Enter");
         await expect(input).toHaveValue("");
+        expect(await checks()).toBe(before + "x");
+        expect((await readdir(workspace)).filter((name) => name.startsWith(".sd-check-"))).toEqual(
+          [],
+        );
         expect(JSON.parse(await readFile(join(profile, "selection"), "utf8"))).toEqual([
           expected.id,
           expected.effort,
         ]);
         await rm(join(profile, "selection"));
+        await writeFile(join(profile, "hold"), "");
+        const another = await page.evaluate(() => window.ide.openChat("Отмена проверки"));
+        await expect.poll(checks).toBe(before + "xx");
+        await expect
+          .poll(async () =>
+            page.evaluate(
+              async (id) =>
+                (await window.ide.snapshot()).chats.find((c) => c.id === id)?.agent?.check?.status,
+              another,
+            ),
+          )
+          .toBe("pending");
+        await page.evaluate(
+          async (id) =>
+            window.ide.setServers(id, ["probe"], (await window.ide.snapshot()).revision),
+          another,
+        );
+        await expect(
+          page.evaluate((id) => window.ide.sendMessage(id, "blocked"), another),
+        ).rejects.toThrow();
+        await expect(access(join(profile, "selection"))).rejects.toMatchObject({ code: "ENOENT" });
+        const sockets = await readFile(join(profile, "probe-sockets"), "utf8");
+        await page.evaluate((id) => window.ide.closeChat(id), another);
+        await expect
+          .poll(async () =>
+            (await readdir(workspace)).filter((name) => name.startsWith(".sd-check-")),
+          )
+          .toEqual([]);
+        await expect(access(sockets)).rejects.toMatchObject({ code: "ENOENT" });
+        await rm(join(profile, "hold"));
+        await rm(join(workspace, ".codex/local.toml"));
       } finally {
         await desktop.close();
       }
-    }
-    if (packaged) {
-      const changed = join(base, "replacement");
-      await copyFile(cli, changed);
-      await chmod(changed, 0o700);
-      await appendFile(changed, Buffer.of(0));
-      const version = (file: string) =>
-        spawnSync(file, ["--version"], { encoding: "utf8", env }).stdout.trim();
-      expect(version(cli)).toMatch(/^codex-cli /);
-      expect(version(changed)).toBe(version(cli));
-      rejected(/Unverified Codex binary/, changed);
     }
     await rename(workspace, join(project, "saved"));
     rejected(/Missing or invalid Codex workspace/);

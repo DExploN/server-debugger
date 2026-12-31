@@ -383,6 +383,7 @@ export function registerIpc({
             return denied;
           actions.updateModels(models);
           const id = actions.openChat(title);
+          if (isSessionIdentifier(id) && agent?.checkChat) agent.checkChat(id).catch(() => {});
           return isSessionIdentifier(id) ? { ok: true, value: id } : denied;
         } finally {
           if (openingChat === controller) openingChat = undefined;
@@ -543,6 +544,15 @@ export function registerIpc({
       if (terminalSubscription?.id === id) unsubscribeTerminal();
       return accepted;
     }, "id"),
+    [sessionChannels.checkChat]: serviceAction(
+      agent,
+      async (service, { chatId }, current) => {
+        if (!current() || !service.checkChat || !isSessionIdentifier(chatId)) return denied;
+        await service.checkChat(chatId);
+        return accepted;
+      },
+      "chatId",
+    ),
     [sessionChannels.sendMessage]: serviceAction(
       agent,
       async (service, { chatId, text }, current) => {

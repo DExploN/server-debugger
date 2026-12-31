@@ -32,7 +32,7 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
       const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
       if (!stat) return null;
       if (stat.isDirectory() && [cwd, project, codexHome].includes(path))
-        return [stat.ino, stat.dev, path === codexHome ? null : stat.ctimeNs].join(":");
+        return [stat.ino, stat.dev, path === project ? stat.ctimeNs : null].join(":");
       if (
         !stat.isFile() ||
         stat.nlink !== 1n ||
@@ -52,45 +52,30 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
   const trust = projects && typeof projects === "object" ? Reflect.get(projects, cwd) : undefined;
   if (!trust || typeof trust !== "object" || Reflect.get(trust, "trust_level") !== "trusted")
     throw new WorkspaceRefusal("TRUST_REQUIRED", cwd);
-  const filesystem: Record<string, string> = Object.fromEntries(
-    [
-      "/usr",
-      "/etc/passwd",
-      "/etc/group",
-      "/lib",
-      "/lib64",
-      "/bin",
-      cwd,
-      join(codexHome, "skills"),
-    ].map((path) => [path, "read"]),
-  );
-  for (const name of [".env", ".codex/local.toml"]) filesystem[join(cwd, name)] = "deny";
+  const permissions = diagnosticPermissions(cwd, codexHome);
+  if (
+    shared.values.default_permissions !== "diagnostic" ||
+    !isDeepStrictEqual(structuredClone(shared.values.permissions), permissions)
+  )
+    throw new Error("Invalid project permissions");
   const features = { apps: false, hooks: false, remote_plugin: false, remote_control: false };
   const top = {
     model_provider: "openai",
     approval_policy: "never",
     allow_login_shell: false,
     web_search: "live",
-    default_permissions: "diagnostic",
   };
   const flags = {
     ...top,
     ...(active && { mcp_servers: mcp.servers, shell_environment_policy: { include_only } }),
     project_root_markers: [],
     features,
-    permissions: { diagnostic: { filesystem, network: { enabled: false } } },
   };
   const overrides = [
     ...mcp.overrides,
     ...(active ? ["shell_environment_policy.include_only=" + JSON.stringify(include_only)] : []),
     ...Object.entries(top).map(([key, value]) => key + "=" + JSON.stringify(value)),
     ...Object.keys(features).map((key) => "features." + key + "=false"),
-    "permissions.diagnostic.filesystem={" +
-      Object.entries(filesystem)
-        .map(([key, value]) => JSON.stringify(key) + "=" + JSON.stringify(value))
-        .join(",") +
-      "}",
-    "permissions.diagnostic.network.enabled=false",
   ];
   function current() {
     try {
@@ -101,6 +86,7 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
   }
   return {
     settings,
+    permissions,
     overrides,
     current,
     flags,
@@ -120,4 +106,22 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
       { name: { type: "system", file: "/etc/codex/config.toml" }, config: {} },
     ],
   };
+}
+
+function diagnosticPermissions(cwd: string, codexHome: string) {
+  const filesystem: Record<string, string> = Object.fromEntries(
+    [
+      "/usr",
+      "/etc/passwd",
+      "/etc/group",
+      "/lib",
+      "/lib64",
+      "/bin",
+      cwd,
+      join(codexHome, "skills"),
+    ].map((path) => [path, "read"]),
+  );
+  for (const name of [".env", ".codex/local.toml"]) filesystem[join(cwd, name)] = "deny";
+  for (const client of ["ssh", "scp", "sftp"]) filesystem["/usr/bin/" + client] = "deny";
+  return { diagnostic: { filesystem, network: { enabled: false } } };
 }

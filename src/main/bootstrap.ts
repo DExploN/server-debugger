@@ -14,6 +14,7 @@ import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
 import { isHostnameTemplate } from "../domain/action";
 import { openAudit } from "../host/audit/jsonl";
+import { CodexError } from "../host/codex/isolation";
 import { createCodexHost, diagnosticHost, type prepareProject } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
 import { buildPlugin, type SourceSet } from "../host/plugins/build";
@@ -265,7 +266,16 @@ export async function startDesktop(
       chats.some((chat) => chat.id === chatId && chat.serverIds.length > 0)
     );
   };
-  const agent = createAgentSessions(session, codex.openDiagnosticThread, canSend);
+  const agent = createAgentSessions(
+    session,
+    codex.openDiagnosticThread,
+    canSend,
+    diagnostics && {
+      version: diagnostics.version,
+      workspace: diagnostics.workspace.cwd,
+      refusal: (error) => (error instanceof CodexError ? error.refusal : undefined),
+    },
+  );
   let closed: Promise<void> | undefined;
   try {
     closed = attachSession(win, session, {
@@ -304,7 +314,7 @@ export async function startDesktop(
 app.once("window-all-closed", () => {
   // startDesktop waits for session cleanup before quitting.
 });
-declare const __PROJECT_TEST__: string | false;
+declare const __PROJECT_TEST__: boolean;
 if (!__PROJECT_TEST__)
   startDesktop().catch((error: unknown) => {
     console.error(error);

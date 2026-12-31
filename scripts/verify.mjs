@@ -761,7 +761,6 @@ async function runHost(destination) {
 async function runArtifact(target, payload) {
   const settings = localSettings();
   settings.requireRunnerUser();
-  const { version } = await codexSettings(settings);
   const runId = randomUUID();
   const root = mkdtempSync(join(localDirectory(), "project-artifact-"));
   const output = join(root, "out");
@@ -793,17 +792,12 @@ async function runArtifact(target, payload) {
     mkdirSync(output, { mode: 0o700 });
     mkdirSync(results, { mode: 0o700 });
     const extra = project
-      ? "pnpm exec vite build --configLoader native --mode project-test && node scripts/build-outputs.mjs && node scripts/verify.mjs --preliminary " +
-        version +
-        " && "
+      ? "pnpm exec vite build --configLoader native --mode project-test && node scripts/build-outputs.mjs && "
       : "";
     if (await run(output, "pnpm build && " + extra + "pnpm package:dir")) return 1;
     const pkg = join(output, "package");
     checkPackage(pkg, runId, checkBuild(output, runId).digest);
     if (project) {
-      const receipt = readFileSync(join(output, "dist/main/preliminary.json"));
-      if (await run(results, "SD_PROJECT_CASE=missing " + test, "CHECK_ARTIFACT=" + pkg)) return 1;
-      writeFileSync(join(pkg, "resources/app/dist/main/preliminary.json"), receipt, { flag: "wx" });
       const { readWorkspaceInput } = await import("../tests/environment/inputs.mjs");
       writeFileSync(
         join(pkg, "hostname.json"),
@@ -824,27 +818,8 @@ async function runArtifact(target, payload) {
     process.off("SIGINT", stop);
     rmSync(root, { recursive: true, force: true });
     assert(!existsSync(root));
-    console.log("Removed test package and preliminary evidence", runId);
+    console.log("Removed test package", runId);
   }
-}
-
-async function preliminary(version) {
-  const { binaryDigest, readCodexVersion } = await import("../src/host/codex/version.ts");
-  const binary = "/usr/lib/server-debugger/codex";
-  assert(existsSync("/.dockerenv") && process.platform === "linux" && process.arch === "x64");
-  assert.equal(await readCodexVersion(binary), version);
-  const receipt = {
-    runId: process.env.SD_VERIFY_RUN,
-    version,
-    sha256: await binaryDigest(binary),
-    platform: "linux/amd64",
-    policy: "project-v1",
-  };
-  console.log("Preliminary only", receipt);
-  writeFileSync(join(process.env.SD_OUT, "dist/main/preliminary.json"), JSON.stringify(receipt), {
-    flag: "wx",
-    mode: 0o600,
-  });
 }
 
 function runTargetHost(target) {
@@ -865,8 +840,7 @@ function runTargetHost(target) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
-    if (args[0] === "--preliminary") await preliminary(args[1]);
-    else if (args[0] === "--container") process.exitCode = runContainer(args[1]);
+    if (args[0] === "--container") process.exitCode = runContainer(args[1]);
     else if (args[0] === "--target") {
       const target = JSON.parse(Buffer.from(args[1], "base64").toString("utf8"));
       process.exitCode = runContainer(target.suite, target);

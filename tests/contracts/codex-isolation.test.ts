@@ -1,6 +1,7 @@
+import { diagnosticToml } from "../fixtures/codex/diagnostic.js";
 import { fixtureProject } from "../fixtures/codex/project.js";
 import { turn, sandbox, signedIn } from "../fixtures/codex/policy-peer.js";
-import { binaryDigest, readCodexVersion } from "../../src/host/codex/version.js";
+import { readCodexVersion } from "../../src/host/codex/version.js";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { constants, existsSync, readFileSync, statSync } from "node:fs";
@@ -849,7 +850,7 @@ async function projectFixture() {
   await mkdir(home);
   await mkdir(profile);
   await writeFile(config, trust);
-  await writeFile(shared, 'model="gpt-5.4"');
+  await writeFile(shared, 'model="gpt-5.4"\n' + diagnosticToml(cwd, profile));
   await writeFile(
     join(cwd, ".codex/local.toml"),
     'model="gpt-5.4"\nmodel_reasoning_effort="high"\n# secret-marker',
@@ -902,6 +903,14 @@ test("pinned app server reads both TOML layers before RPC despite session overri
 test("project catalog rejects untrusted or executable sources before startup and retries after trust", async () => {
   const { fixture, host, cwd, config, trust, profile, model } = await projectFixture();
   const list = () => host.listModels(new AbortController().signal);
+  const shared = join(cwd, ".codex/config.toml");
+  const valid = await readFile(shared, "utf8");
+  for (const invalid of ["", valid.replace("enabled = false", "enabled = true")]) {
+    await writeFile(shared, invalid);
+    await expect(list()).rejects.toThrow();
+    expect(fixture.starts).toBe(0);
+  }
+  await writeFile(shared, valid);
   await writeFile(config, "");
   await expect(list()).rejects.toThrow(cwd);
   for (const field of [
@@ -964,10 +973,12 @@ test("project refuses a restored settings directory before the next RPC", async 
 });
 
 test("project chat rechecks policy and keeps model selection across turns", async () => {
-  const { fixture, cwd, config, model } = await projectFixture();
+  const { fixture, cwd, config, model, profile } = await projectFixture();
   await writeFile(
     join(cwd, ".codex/config.toml"),
-    '[mcp_servers.same]\ncommand="/bin/false"\nrequired=false\nargs=["old"]',
+    diagnosticToml(cwd, profile) +
+      "\n" +
+      '[mcp_servers.same]\ncommand="/bin/false"\nrequired=false\nargs=["old"]',
   );
   await writeFile(
     join(cwd, ".codex/local.toml"),
@@ -1043,16 +1054,12 @@ test("project chat rechecks policy and keeps model selection across turns", asyn
 
 test("project catalog discards a pending reply after trust is withdrawn", async () => {
   const { root, home, profile, config } = await projectFixture();
-  const { settings, context } = await prepareProject(
-    true,
-    {
-      sha256: await binaryDigest(binary),
-      version: await readCodexVersion(binary),
-      platform: "linux/amd64",
-      policy: "project-v1",
-    },
-    { HOME: home, CODEX_HOME: profile, SD_PLUGIN_PROJECT: root, SD_CODEX_LOCAL: binary },
-  );
+  const { settings, context } = await prepareProject(true, {
+    HOME: home,
+    CODEX_HOME: profile,
+    SD_PLUGIN_PROJECT: root,
+    SD_CODEX_LOCAL: binary,
+  });
   expect(settings).toMatchObject({ model: "gpt-5.4", model_reasoning_effort: "high" });
   const prepared = await context.prepare();
   if (!prepared) throw new Error("missing launch");

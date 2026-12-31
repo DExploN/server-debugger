@@ -59,6 +59,7 @@ try {
       "package.json",
       "pnpm-lock.yaml",
       "tests/fixtures/codex/qemu.ts",
+      "tests/fixtures/codex/diagnostic.ts",
       "tests/fixtures/codex/project-command.ts",
       "tests/fixtures/codex/project.ts",
       "tests/fixtures/codex/provider.ts",

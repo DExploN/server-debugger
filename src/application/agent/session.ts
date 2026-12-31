@@ -1,4 +1,11 @@
-import type { AgentMessage, AgentSessionView, AgentTurn, TurnId } from "../../contracts/agent.js";
+import type {
+  DiagnosticCheck,
+  DiagnosticRefusal,
+  AgentMessage,
+  AgentSessionView,
+  AgentTurn,
+  TurnId,
+} from "../../contracts/agent.js";
 import type { SelectedModel } from "../../contracts/session.js";
 import type { ResultDisclosure } from "../../contracts/results.js";
 import type { ChatId, Scope, Session } from "../session.js";
@@ -10,6 +17,7 @@ export type AgentEvent = { threadId: string } & (
 );
 
 export interface AgentConnection {
+  check?(): Promise<void>;
   readonly threadId: string;
   readonly ephemeral: boolean;
   readonly closed: Promise<void>;
@@ -47,6 +55,7 @@ const maxBufferedText = 1_048_576;
 type Link = { port: AgentConnection; lose(notify?: boolean): void };
 
 type Chat = {
+  check?: DiagnosticCheck;
   thread?: { id: string; ephemeral: boolean } | undefined;
   link?: Link | undefined;
   busy: boolean;
@@ -133,6 +142,11 @@ export function createAgentSessions(
   desktop: Session,
   open: Open,
   canSend: (chatId: ChatId) => boolean = () => true,
+  project?: {
+    version: string;
+    workspace: string;
+    refusal(error: unknown): DiagnosticRefusal | undefined;
+  },
 ) {
   const chats = new Map<ChatId, Chat>();
   desktop.onChange(() => {
@@ -148,6 +162,7 @@ export function createAgentSessions(
     return {
       chatId,
       availability: chat.availability,
+      ...(chat.check && { check: chat.check }),
       partial:
         chat.partial ||
         [...chat.turns.values()].some(
@@ -243,6 +258,12 @@ export function createAgentSessions(
       }
       chat.buffered = undefined;
       chat.availability = connection.ephemeral ? "unavailable" : "disconnected";
+      if (project && chat.check?.status === "ready" && !scope.signal.revoked) {
+        chat.check = { ...chat.check, status: "failed" };
+        for (const turn of chat.turns.values())
+          if (turn.status === "inProgress") turn.status = "interrupted";
+        if (!chat.busy) checkChat(scope.chatId).catch(() => {});
+      }
       if (notify) desktop.invalidate();
     }
     const unsubscribe = scope.signal.subscribe(lose);
@@ -253,6 +274,43 @@ export function createAgentSessions(
     };
     void connection.closed.then(settled, settled);
     return link;
+  }
+
+  async function checkChat(chatId: string) {
+    if (!project) throw new Error("Project diagnostics unavailable");
+    const scope = desktop.contextScope(chatId);
+    const chat = get(scope);
+    if (
+      scope.signal.revoked ||
+      chat.busy ||
+      [...chat.turns.values()].some((turn) => turn.status === "inProgress")
+    )
+      throw new Error("Chat busy");
+    const context = { version: project.version, workspace: project.workspace };
+    chat.busy = true;
+    chat.check = { ...context, status: "pending" };
+    desktop.invalidate();
+    const current = () => !scope.signal.revoked && chats.get(chatId) === chat;
+    try {
+      const link =
+        chat.link ??
+        (await connect(chat, scope, current, undefined, desktop.selectedModel(chatId)?.id));
+      if (!link.port.check) throw new Error("Missing self-check");
+      const checking = link.port.check();
+      const release = desktop.own(scope, () => checking.catch(() => {}));
+      await checking.finally(release);
+      if (!current() || chat.link !== link) throw new Error("Stale self-check");
+      chat.check = { ...context, status: "ready" };
+    } catch (error) {
+      const refusal = project.refusal(error);
+      chat.check = { ...context, status: "failed", ...(refusal && { refusal }) };
+      const link = chat.link;
+      link?.lose(false);
+      await link?.port.close();
+    } finally {
+      chat.busy = false;
+      if (current()) desktop.invalidate();
+    }
   }
 
   async function send(scope: Scope, text: string, authorized: () => boolean) {
@@ -270,6 +328,7 @@ export function createAgentSessions(
     const chat = get(context);
     if (
       chat.busy ||
+      (project && (chat.check?.status !== "ready" || !chat.link)) ||
       (chat.thread && chat.availability !== "connected") ||
       [...chat.turns.values()].some(({ status }) => status === "inProgress")
     )
@@ -300,6 +359,7 @@ export function createAgentSessions(
 
   return {
     snapshot,
+    ...(project && { checkChat }),
     async listChats() {
       return desktop.snapshot().chats.map(({ id, title }) => ({ id, title }));
     },

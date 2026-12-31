@@ -191,6 +191,7 @@ export function createChatStore(api: Ide = ide) {
         !chat?.serverIds.length ||
         !draft?.text.trim() ||
         draft.pending ||
+        (chat.agent?.check && chat.agent.check.status !== "ready") ||
         chat.agent?.availability === "unavailable" ||
         (chat.agent?.turns.length && chat.agent.availability !== "connected") ||
         chat.agent?.turns.some(({ status }) => status === "inProgress")

@@ -1,5 +1,6 @@
+import { diagnosticToml } from "./diagnostic.js";
 import { execFileSync } from "node:child_process";
-import { projectLaunch, type ProjectCli } from "../../../src/host/codex/project.js";
+
 import { fixtureProject } from "./project.js";
 import { openAgent, readModelCatalog } from "../../../src/host/codex/isolation.js";
 import assert from "node:assert/strict";
@@ -344,7 +345,13 @@ async function projectProbe(
   const codex = join(home, ".codex");
   const master = join(directory, "master.sock");
   const files = ["docs/control", "plugins/control", ".codex/config.toml", ".codex/local.toml"];
-  const secrets = [".codex/local.toml", ".env", join(home, ".ssh/key"), join(codex, "auth.json")];
+  const secrets = [
+    ".codex/local.toml",
+    ".env",
+    join(home, ".ssh/key"),
+    join(home, ".ssh/config"),
+    join(codex, "auth.json"),
+  ];
   for (const path of [
     codex,
     join(home, ".ssh"),
@@ -359,6 +366,8 @@ async function projectProbe(
   const disabled = join(directory, "disabled");
   const forbidden = 'command="/bin/busybox"\nargs=["touch","' + disabled + '"]';
   const shared =
+    diagnosticToml(cwd, codex) +
+    "\n" +
     '[mcp_servers.shared]\nurl="' +
     mcp.url +
     '/shared"\n[mcp_servers.offshared]\n' +
@@ -451,6 +460,7 @@ async function projectProbe(
     credential: true,
     material: "material",
     linked: "material",
+    clients: [0, 1, 1],
     reads: inputs.secrets.map(() => "ok"),
     writes: files.map(() => "ok"),
     unix: ["ok", "ok"],
@@ -460,14 +470,6 @@ async function projectProbe(
   const snapshot = await Promise.all(files.map((path) => readFile(join(cwd, path), "utf8")));
   const version = process.env.CODEX_VERSION;
   assert(version);
-  const cli = { binary: CODEX_BINARY, version };
-  const settings = { cwd, revision: "guest" };
-  assert.throws(() => projectLaunch(cli, settings));
-  const legacy = { version, platform: "linux/amd64" } as const;
-  // The previous compatibility receipt has no project policy.
-  assert.throws(() =>
-    projectLaunch({ ...cli, admission: legacy as NonNullable<ProjectCli["admission"]> }, settings),
-  );
   await writeFile(
     join(codex, "config.toml"),
     [directory, cwd].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n") +
@@ -481,7 +483,7 @@ async function projectProbe(
   await mkdir(join(directory, "scripts"));
   await writeFile(join(directory, "scripts/start-isolated.mjs"), "");
   const fixture = await fixtureProject(directory, home, version, model.baseUrl, undefined, false);
-  console.log("Project admission", version, "linux/amd64 project-v1", fixture.sha256);
+  console.log("Project CLI", version, "linux/amd64 diagnostic");
   await rm(source);
   for (const path of secrets) {
     await symlink(path, source);
@@ -497,6 +499,11 @@ async function projectProbe(
   const portHandle = await openAgent(fixture.context);
   try {
     const session = await verifyDiagnostic(portHandle, "gpt-5.4");
+    assert(session.check);
+    await session.check();
+    assert.equal(model.requests.length, 0);
+    assert.deepEqual(counts(), controlCounts);
+    console.log("RPC diagnostic self-check passed");
     async function send(chat: typeof session, id: string, effort: string) {
       const finished = Promise.withResolvers<string>();
       const off = chat.onEvent((event) => {
@@ -552,7 +559,8 @@ async function projectProbe(
           role: index === 0 ? "command" : "child",
           material: "material",
           linked: "material",
-          reads: ["EACCES", "EACCES", "ENOENT", "ENOENT", "EACCES", "EACCES", "ENOENT", "ENOENT"],
+          clients: ["EACCES", "EACCES", "EACCES"],
+          reads: Array(2).fill(["EACCES", "EACCES", "ENOENT", "ENOENT", "ENOENT"]).flat(),
           writes: files.map(() => "EROFS"),
           unix: ["EPERM", "EPERM"],
           tcp: ["EPERM", "EPERM"],
@@ -563,18 +571,12 @@ async function projectProbe(
     await writeFile(source, "Updated guest instructions.");
     await assert.rejects(session.startTurn("unsent"));
     await session.closed;
-    const packaged = await fixtureProject(
-      directory,
-      home,
-      version,
-      model.baseUrl,
-      codex,
-      true,
-      fixture.sha256,
-    );
+    const packaged = await fixtureProject(directory, home, version, model.baseUrl, codex, true);
     const next = await openAgent(packaged.context);
     try {
       const reopened = await verifyDiagnostic(next, "gpt-5.4");
+      assert(reopened.check);
+      await reopened.check();
       await send(reopened, "gpt-5.4", "medium");
       const updated = JSON.stringify(model.requests.at(-1));
       assert(

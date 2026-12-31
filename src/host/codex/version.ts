@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
+import { constants } from "node:fs";
 import { lstat, open, readdir, readlink, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { promisify } from "node:util";
@@ -158,13 +157,7 @@ async function findNative(env: NodeJS.ProcessEnv, home: string, workspace: strin
   throw new CodexVersionError("No trusted Codex installation found. Check SD_CODEX_LOCAL or PATH.");
 }
 
-export async function binaryDigest(path: string) {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-export async function discoverCodex(workspace: string, env: NodeJS.ProcessEnv, sha256: string) {
+export async function discoverCodex(workspace: string, env: NodeJS.ProcessEnv) {
   const home = env.HOME;
   const codexHome = env.CODEX_HOME ?? (home && join(home, ".codex"));
   if (
@@ -207,8 +200,6 @@ export async function discoverCodex(workspace: string, env: NodeJS.ProcessEnv, s
     }
   }
 
-  if ((await withBinary(binaryDigest)) !== sha256)
-    throw new CodexVersionError("Unverified Codex binary.");
   const version = await withBinary((path) => readCodexVersion(path)).catch(() => {
     throw new CodexVersionError("Cannot verify the installed native Codex version.");
   });
