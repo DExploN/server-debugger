@@ -104,6 +104,14 @@ const threadStart = {
     inputSchema: { type: "object" }, deferLoading: false,
   }],
 } satisfies ThreadStartParams;
+const projectStart = {
+  cwd, permissions: "diagnostic", approvalPolicy: "never", ephemeral: true,
+  config: { model_reasoning_effort: "medium" }, dynamicTools: threadStart.dynamicTools,
+} satisfies ThreadStartParams;
+const projectResult = {
+  activePermissionProfile: { id: "diagnostic", extends: null },
+  instructionSources: ["/fixture/AGENTS.md"], runtimeWorkspaceRoots: [cwd],
+} satisfies Pick<ThreadStartResponse, "activePermissionProfile" | "instructionSources" | "runtimeWorkspaceRoots">;
 const threadResume = {
   threadId, cwd, approvalPolicy: "never", sandbox: "read-only",
 } satisfies ThreadResumeParams;

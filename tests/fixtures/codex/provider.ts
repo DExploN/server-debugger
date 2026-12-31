@@ -9,7 +9,17 @@ export async function fakeProvider(
 ) {
   const requests: unknown[] = [];
   let connections = 0;
+  const httpSockets = new WeakSet();
+  let httpConnections = 0;
   const server = createServer((request, response) => {
+    if (!httpSockets.has(request.socket)) {
+      httpSockets.add(request.socket);
+      httpConnections++;
+    }
+    if (request.method === "GET" && request.url?.startsWith("/v1/models?")) {
+      response.writeHead(200, { "content-type": "application/json" }).end('{"models":[]}');
+      return;
+    }
     if (request.method !== "POST" || request.url !== "/v1/responses") {
       response.writeHead(404).end();
       return;
@@ -79,6 +89,10 @@ export async function fakeProvider(
   return {
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     requests,
+    firstConnection: once(server, "connection").then(() => undefined),
+    get nonHttpConnections() {
+      return connections - httpConnections;
+    },
     get connections() {
       return connections;
     },
@@ -89,4 +103,19 @@ export async function fakeProvider(
       await closed;
     },
   };
+}
+
+export function commandProvider(command: string) {
+  let called = false;
+  return fakeProvider((request) => {
+    if (called) return { role: "assistant", content: [{ type: "output_text", text: "done" }] };
+    const { tools } = request as { tools: { name?: string }[] };
+    const names = tools.map((tool) => tool.name);
+    if (!names.includes("exec_command")) return 400;
+    called = true;
+    return {
+      name: "exec_command",
+      arguments: JSON.stringify({ cmd: command, login: false, yield_time_ms: 30000 }),
+    };
+  });
 }

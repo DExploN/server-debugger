@@ -628,3 +628,68 @@ export function decodeToolResult(result: unknown): unknown {
   );
   return result;
 }
+
+// This variant is not available on the isolated adapter's ClientRequest port.
+export type ProjectThread = {
+  cwd: string;
+  permissions: "diagnostic";
+  approvalPolicy: "never";
+  ephemeral: true;
+  config: { model_reasoning_effort?: string };
+  dynamicTools: readonly DynamicToolSpec[];
+};
+
+export function decodeProjectThread(params: unknown): ProjectThread {
+  check(
+    object(params) &&
+      fields(
+        params,
+        "cwd",
+        "permissions",
+        "approvalPolicy",
+        "ephemeral",
+        "config",
+        "dynamicTools",
+      ) &&
+      string(params.cwd) &&
+      params.cwd.startsWith("/") &&
+      params.permissions === "diagnostic" &&
+      params.approvalPolicy === "never" &&
+      params.ephemeral === true &&
+      object(params.config) &&
+      fields(params.config, "model_reasoning_effort") &&
+      optional(params.config, "model_reasoning_effort", string) &&
+      Array.isArray(params.dynamicTools) &&
+      params.dynamicTools.every(isDynamicTool),
+  );
+  return params as ProjectThread;
+}
+
+export function projectThreadId(result: unknown, cwd: string, sources: readonly string[]) {
+  decodeResult("thread/start", result);
+  check(
+    object(result) &&
+      object(result.thread) &&
+      string(result.thread.id) &&
+      result.thread.id.length > 0 &&
+      result.thread.ephemeral === true &&
+      result.thread.cwd === cwd &&
+      object(result.sandbox) &&
+      result.sandbox.type === "readOnly" &&
+      result.sandbox.networkAccess === false &&
+      result.cwd === cwd &&
+      result.approvalPolicy === "never" &&
+      result.approvalsReviewer === "user" &&
+      result.isolatedDynamicTools !== true &&
+      object(result.activePermissionProfile) &&
+      result.activePermissionProfile.id === "diagnostic" &&
+      result.activePermissionProfile.extends === null &&
+      Array.isArray(result.runtimeWorkspaceRoots) &&
+      result.runtimeWorkspaceRoots.length === 1 &&
+      result.runtimeWorkspaceRoots[0] === cwd &&
+      Array.isArray(result.instructionSources) &&
+      result.instructionSources.length === sources.length &&
+      result.instructionSources.every((source, i) => source === sources[i]),
+  );
+  return result.thread.id;
+}

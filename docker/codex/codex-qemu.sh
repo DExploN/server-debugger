@@ -21,7 +21,7 @@ ldd /usr/local/bin/node | awk '/=> \/|^[[:space:]]*\/.*ld-linux/ {
   cp -L "$path" "$guest$path"
 done
 pnpm exec tsc --target ES2024 --module ES2022 --moduleResolution Bundler --lib ES2024 --types node --strict \
-  --rootDir . --outDir "$guest/workspace" tests/fixtures/codex/qemu.ts
+  --rootDir . --outDir "$guest/workspace" tests/fixtures/codex/qemu.ts tests/fixtures/codex/project-command.ts
 printf '{"type":"module"}\n' > "$guest/workspace/package.json"
 node -e 'import(process.argv[1])' "$guest/workspace/src/host/codex/runtime.js"
 printf 'root:x:0:0:root:/:/bin/sh\nnode:x:1000:1000:Node:/home/node:/bin/sh\n' > "$guest/etc/passwd"

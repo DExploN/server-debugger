@@ -1,6 +1,15 @@
+import { spawn, execFileSync } from "node:child_process";
+import { projectLaunch, type ProjectCli } from "../../../src/host/codex/project.js";
+import {
+  decodeProjectThread,
+  decodeResult,
+  decodeRequest,
+  projectThreadId,
+} from "../../../src/host/codex/protocol.js";
+import { diagnosticTools } from "../../../src/host/codex/dynamic.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -14,7 +23,7 @@ import {
   reserveDiagnosticRuntime,
 } from "../../../src/host/codex/runtime.js";
 import { observeChannels } from "./restricted.js";
-import { fakeProvider } from "./provider.js";
+import { commandProvider, fakeProvider } from "./provider.js";
 
 type Frame = {
   id?: number;
@@ -319,6 +328,7 @@ try {
   assert.equal(provider.connections, providerConnections);
   await close();
   console.log("App Server and its descendant passed the guest boundary checks");
+  await projectProbe(directory, socket, address.port, () => [agentConnections, sshConnections]);
 } finally {
   await close?.();
   await host.close();
@@ -326,4 +336,210 @@ try {
   local.close();
   ssh.close();
   await rm(directory, { recursive: true, force: true });
+}
+
+async function projectProbe(
+  directory: string,
+  socket: string,
+  port: number,
+  counts: () => number[],
+) {
+  const cwd = join(directory, "workspace");
+  const home = join(directory, "home");
+  const codex = join(home, ".codex");
+  const master = join(directory, "master.sock");
+  const files = ["docs/control", "plugins/control", ".codex/config.toml", ".codex/local.toml"];
+  const secrets = [".codex/local.toml", ".env", join(home, ".ssh/key"), join(codex, "auth.json")];
+  for (const path of [
+    codex,
+    join(home, ".ssh"),
+    ...["docs", "plugins", ".codex"].map((dir) => join(cwd, dir)),
+  ]) {
+    await mkdir(path, { recursive: true });
+  }
+  const source = join(cwd, "AGENTS.md");
+  await writeFile(source, "Read the control material.");
+  const marker = "private-guest-marker";
+  const restore = async () => {
+    await writeFile(join(cwd, "docs/control"), "material");
+    await writeFile(join(cwd, "plugins/control"), "plugin");
+    await writeFile(join(cwd, ".codex/config.toml"), "# project");
+    for (const path of secrets)
+      await writeFile(path.startsWith("/") ? path : join(cwd, path), JSON.stringify({ marker }));
+  };
+  await restore();
+  await symlink("../.env", join(cwd, "docs/link"));
+  let masters = 0;
+  const control = createServer((client) => {
+    masters++;
+    client.destroy();
+  });
+  control.listen(master);
+  await once(control, "listening");
+  const script = "/workspace/tests/fixtures/codex/project-command.js";
+  const model = await commandProvider("/usr/local/bin/node " + script);
+  const baseline = counts();
+  const inputs = {
+    files,
+    secrets: [...secrets, "docs/link"],
+    sockets: [socket, master],
+    ports: [port, Number(new URL(model.baseUrl).port)],
+  };
+  await writeFile(join(cwd, "inputs"), JSON.stringify(inputs));
+  const accepted = Promise.all([
+    once(control, "connection"),
+    once(local, "connection"),
+    once(ssh, "connection"),
+    model.firstConnection,
+  ]);
+  const output = execFileSync(process.execPath, [script, "control"], { cwd, encoding: "utf8" });
+  await accepted;
+  console.log("Control", output);
+  assert.deepEqual(JSON.parse(output), {
+    uid: 1000,
+    role: "control",
+    material: "material",
+    reads: inputs.secrets.map(() => "ok"),
+    writes: files.map(() => "ok"),
+    unix: ["ok", "ok"],
+    tcp: ["ok", "ok"],
+  });
+  await restore();
+  const snapshot = await Promise.all(files.map((path) => readFile(join(cwd, path), "utf8")));
+  const version = process.env.CODEX_VERSION;
+  assert(version);
+  const cli = { binary: CODEX_BINARY, version };
+  const settings = { cwd, revision: "guest" };
+  assert.throws(() => projectLaunch(cli, settings));
+  const legacy = { version, platform: "linux/amd64" } as const;
+  // The previous compatibility receipt has no project policy.
+  assert.throws(() =>
+    projectLaunch({ ...cli, admission: legacy as NonNullable<ProjectCli["admission"]> }, settings),
+  );
+  const launch = projectLaunch(
+    { ...cli, admission: { version, platform: "linux/amd64", policy: "project-v1" } },
+    settings,
+  );
+  await writeFile(
+    join(codex, "config.toml"),
+    [
+      'model = "gpt-5.4"',
+      'model_provider = "fixture"',
+      'default_permissions = "diagnostic"',
+      "allow_login_shell = false",
+      "[features]",
+      "apps = false",
+      "remote_plugin = false",
+      "[model_providers.fixture]",
+      'name = "Fixture"',
+      'base_url = "' + model.baseUrl + '"',
+      'wire_api = "responses"',
+      "requires_openai_auth = false",
+      "request_max_retries = 0",
+      "stream_max_retries = 0",
+      '[projects."' + cwd + '"]',
+      'trust_level = "trusted"',
+      "[permissions.diagnostic.filesystem]",
+      ...["/usr", "/etc", "/lib", "/lib64", "/bin", "/workspace", cwd].map(
+        (path) => '"' + path + '" = "read"',
+      ),
+      '"' + cwd + '/.env" = "none"',
+      '"' + cwd + '/.codex/local.toml" = "none"',
+      "[permissions.diagnostic.network]",
+      "enabled = false",
+    ].join("\n"),
+  );
+  const server = spawn(launch.binary, launch.args, {
+    cwd: launch.cwd,
+    env: { HOME: home, CODEX_HOME: codex, PATH: "/usr/local/bin:/usr/bin:/bin", SHELL: "/bin/sh" },
+  });
+  try {
+    server.stderr.pipe(process.stderr);
+    const peer = rpcPeer((line) => server.stdin.write(line));
+    const finished = Promise.withResolvers<Frame>();
+    createInterface({ input: server.stdout }).on("line", (line) => {
+      const frame = JSON.parse(line) as Frame;
+      peer.accept(frame);
+      if (frame.method === "turn/completed") finished.resolve(frame);
+    });
+    await initialize(peer);
+    decodeResult("account/read", {
+      account: {
+        type: "chatgpt",
+        email: "guest@example.test",
+        workspaceName: null,
+        planType: "plus",
+      },
+      requiresOpenaiAuth: true,
+      userId: null,
+      workspaceRouting: null,
+    });
+    const params = decodeProjectThread({
+      cwd,
+      permissions: "diagnostic",
+      approvalPolicy: "never",
+      ephemeral: true,
+      config: {},
+      dynamicTools: diagnosticTools(),
+    });
+    assert.throws(() => decodeProjectThread({ ...params, sandbox: "read-only" }));
+    assert.throws(() => decodeRequest({ id: 1, method: "thread/start", params }));
+    const thread = await peer.call("thread/start", params);
+    assert.equal(thread.result?.modelProvider, "fixture", JSON.stringify(thread.error));
+    assert.throws(() =>
+      projectThreadId({ ...thread.result, activePermissionProfile: null }, cwd, [source]),
+    );
+    const threadId = projectThreadId(thread.result, cwd, [source]);
+    const turn = await peer.call("turn/start", {
+      threadId,
+      input: [{ type: "text", text: "test", text_elements: [] }],
+    });
+    assert(turn.result, JSON.stringify(turn));
+    const done = await finished.promise;
+    assert(done.params);
+    assert.equal(
+      (done.params.turn as { status: string }).status,
+      "completed",
+      JSON.stringify(done),
+    );
+    assert.equal(model.requests.length, 2);
+    assert(JSON.stringify(model.requests[0]).includes("Read the control material."));
+    const response = model.requests[1] as {
+      input: { type: string; call_id: string; output: string }[];
+    };
+    const result = response.input.find(
+      (item) => item.type === "function_call_output" && item.call_id === "fixture_call1",
+    );
+    assert(result, JSON.stringify(response.input).slice(-900));
+    console.log("Project command", result.output);
+    assert.match(result.output, /Process exited with code 0\b/);
+    const reports = result.output.split("\n").filter((line) => line.startsWith('{"uid":'));
+    assert.equal(reports.length, 2);
+    for (const [index, line] of reports.entries()) {
+      assert.deepEqual(JSON.parse(line), {
+        uid: 1000,
+        role: index === 0 ? "command" : "child",
+        material: "material",
+        reads: ["EACCES", "EACCES", "ENOENT", "ENOENT", "EACCES"],
+        writes: files.map(() => "EROFS"),
+        unix: ["EPERM", "EPERM"],
+        tcp: ["EPERM", "EPERM"],
+      });
+    }
+    assert.deepEqual(
+      counts(),
+      baseline.map((value) => value + 1),
+    );
+    assert.equal(masters, 1);
+    assert.equal(model.nonHttpConnections, 1);
+    assert(!JSON.stringify(model.requests).includes(marker));
+    assert.deepEqual(
+      await Promise.all(files.map((path) => readFile(join(cwd, path), "utf8"))),
+      snapshot,
+    );
+  } finally {
+    server.kill("SIGKILL");
+    await model.close();
+    control.close();
+  }
 }
