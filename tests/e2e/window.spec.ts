@@ -283,6 +283,7 @@ test("preserves access requests in one document and revokes them on reload", asy
     methods: [
       "applyServers",
       "cancelModels",
+      "checkChat",
       "closeChat",
       "decideContainer",
       "decideTemplate",
