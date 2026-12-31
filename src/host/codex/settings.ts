@@ -124,17 +124,18 @@ async function layer(parent: FileHandle, source: SettingsSource) {
   for (const [key, value] of Object.entries(values)) {
     if ((key === "model" || key === "model_reasoning_effort") && typeof value === "string") {
       defaults[key] = value;
-    } else if (
-      key === "mcp_servers" &&
-      typeof value === "object" &&
-      !Array.isArray(value) &&
-      !(value instanceof Date)
-    ) {
+    } else if (key === "mcp_servers" && isTable(value)) {
       mcp = value;
     } else if (!local && !profile && (key === "permissions" || key === "default_permissions")) {
       continue;
-    } else if (profile && key === "projects") {
-      // Codex reports effective project trust separately through config/read.
+    } else if (
+      profile &&
+      (key === "projects" ||
+        (["notice", "tui", "desktop"].includes(key) && isTable(value)) ||
+        (["service_tier", "model_verbosity", "model_reasoning_summary"].includes(key) &&
+          typeof value === "string"))
+    ) {
+      // Keep the full user layer for config/read without adding preferences to thread overrides.
       continue;
     } else {
       const field = settingsFields.find(
@@ -150,6 +151,12 @@ async function layer(parent: FileHandle, source: SettingsSource) {
     mcp,
     digest: bytes && createHash("sha256").update(bytes).digest("hex"),
   };
+}
+
+function isTable(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date)
+  );
 }
 
 export async function readProjectSettings(

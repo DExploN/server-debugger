@@ -140,6 +140,18 @@ test("projects visible model IDs and ordered efforts across pages and closes an 
   await port.closed;
 });
 
+const profilePreferences = `service_tier="fast"
+model_verbosity="low"
+model_reasoning_summary="auto"
+[notice]
+hide_rate_limit_model_nudge=true
+[tui]
+notifications=false
+status_line=["model-name"]
+[desktop]
+theme="dark"
+`;
+
 async function projectFixture() {
   const root = await scratch();
   const cwd = join(root, "workspace");
@@ -153,7 +165,7 @@ async function projectFixture() {
   await mkdir(join(cwd, ".codex"), { recursive: true });
   await mkdir(home);
   await mkdir(profile);
-  await writeFile(config, trust);
+  await writeFile(config, profilePreferences + trust);
   await writeFile(shared, 'model="gpt-5.4"\n' + diagnosticToml());
   await writeFile(
     join(cwd, ".codex/local.toml"),
@@ -239,6 +251,12 @@ test("project catalog rejects untrusted or executable sources before startup and
   await writeFile(shared, valid);
   await writeFile(config, "");
   await expect(list()).rejects.toThrow(cwd);
+  for (const section of ["plugins", "marketplaces", "features"]) {
+    await writeFile(config, `[${section}.fixture]\nenabled=true\n${trust}`);
+    await expect(list()).rejects.toMatchObject({
+      refusal: { code: "INVALID_SETTINGS", source: "$CODEX_HOME/config.toml", field: section },
+    });
+  }
   for (const field of [
     'chatgpt_base_url="secret-marker"',
     '[mcp_servers.foreign]\ncommand="touch"\nargs=42',
@@ -247,6 +265,8 @@ test("project catalog rejects untrusted or executable sources before startup and
     '[mcp_servers.foreign]\nurl="http://secret-marker@localhost"',
     '[mcp_servers.foreign]\ncommand="touch"\nurl="http://localhost"',
     'notify=["touch"]',
+    'tui="invalid"',
+    "service_tier=false",
     "[hooks]",
   ]) {
     await writeFile(config, field + "\n" + trust);
@@ -279,6 +299,8 @@ test("project catalog rejects untrusted or executable sources before startup and
   }
   expect(fixture.starts).toBe(0);
   expect(model.connections).toBe(0);
+  const preferences = profilePreferences + trust;
+  await writeFile(config, preferences);
   await list();
   expect(fixture.calls.map((f) => f.method)).toEqual([
     "initialize",
@@ -287,7 +309,7 @@ test("project catalog rejects untrusted or executable sources before startup and
     "account/read",
     "model/list",
   ]);
-  expect(await readFile(config, "utf8")).toBe(trust);
+  expect(await readFile(config, "utf8")).toBe(preferences);
 });
 
 test("project refuses a restored settings directory before the next RPC", async () => {

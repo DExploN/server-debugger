@@ -19,6 +19,9 @@ export const settingsFields = [
   "model_provider",
   "openai_base_url",
   "projects",
+  "plugins",
+  "marketplaces",
+  "features",
 ] as const;
 export type SettingsIssue = {
   code: "INVALID_SETTINGS";
