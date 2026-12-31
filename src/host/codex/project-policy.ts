@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { projectMcp } from "./project-mcp.js";
-import { readProjectSettings, WorkspaceRefusal } from "./settings.js";
+import { readProjectSettings, SettingsRefusal, WorkspaceRefusal } from "./settings.js";
 
 export type ProjectPolicy = Awaited<ReturnType<typeof projectPolicy>>;
 
@@ -33,7 +33,15 @@ export async function projectPolicy(
   paths.push(...sources, join(codexHome, "AGENTS.override.md"), join(cwd, "AGENTS.override.md"));
   function stamp() {
     return paths.map((path) => {
-      const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      let stat;
+      try {
+        stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      } catch (error) {
+        if (path === cwd) throw new WorkspaceRefusal("WORKSPACE_UNAVAILABLE", cwd);
+        throw error;
+      }
+      if (path === cwd && !stat?.isDirectory())
+        throw new WorkspaceRefusal("WORKSPACE_UNAVAILABLE", cwd);
       if (!stat) return null;
       if (stat.isDirectory() && [cwd, project, codexHome].includes(path))
         return [stat.ino, stat.dev, path === project ? stat.ctimeNs : null].join(":");
@@ -57,11 +65,10 @@ export async function projectPolicy(
   if (!trust || typeof trust !== "object" || Reflect.get(trust, "trust_level") !== "trusted")
     throw new WorkspaceRefusal("TRUST_REQUIRED", cwd);
   const permissions = diagnosticPermissions();
-  if (
-    shared.values.default_permissions !== "diagnostic" ||
-    !isDeepStrictEqual(structuredClone(shared.values.permissions), permissions)
-  )
-    throw new Error("Invalid project permissions");
+  if (shared.values.default_permissions !== "diagnostic")
+    throw new SettingsRefusal(shared.source, "default_permissions");
+  if (!isDeepStrictEqual(structuredClone(shared.values.permissions), permissions))
+    throw new SettingsRefusal(shared.source, "permissions");
   if (
     !node.endsWith("/node") ||
     realpathSync(node) !== node ||

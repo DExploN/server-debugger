@@ -427,6 +427,18 @@ if (process.env.SD_PROJECT_CASE)
         const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
         if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
         if (configured) {
+          const local = join(workspace, ".codex/local.toml");
+          await writeFile(local, 'private_field="secret-marker"');
+          await page.locator("button.new-chat").click();
+          await expect(
+            page
+              .getByRole("alert")
+              .filter({ hasText: "workspace/.codex/local.toml — неподдерживаемое поле" })
+              .first(),
+          ).toBeVisible();
+          await expect(page.locator("body")).not.toContainText(/private_field|secret-marker/);
+          expect((await page.evaluate(() => window.ide.snapshot())).chats).toEqual([]);
+          await rm(local);
           await writeFile(join(codex, "config.toml"), "");
           await page.locator("button.new-chat").click({ timeout: 5000 });
           await expect(
@@ -492,6 +504,27 @@ if (process.env.SD_PROJECT_CASE)
           await expect.poll(inspect).toMatchObject({ name: "Original" });
           const original = await inspect();
           const saved = join(project, "original");
+          await rename(workspace, saved);
+          await writeFile(workspace, "ordinary file");
+          await retry.click();
+          await expect(
+            page.getByRole("alert").filter({ hasText: "Рабочая папка «" + workspace + "»" }),
+          ).toBeVisible();
+          await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeDisabled();
+          await rm(workspace);
+          await rename(saved, workspace);
+          const local = join(workspace, ".codex/local.toml");
+          await writeFile(local, '[mcp_servers.private_name]\nargs="secret-marker"');
+          await retry.click();
+          await expect(
+            page
+              .getByRole("alert")
+              .filter({ hasText: "workspace/.codex/local.toml — проверьте mcp_servers" }),
+          ).toBeVisible();
+          await expect(page.locator("body")).not.toContainText(/private_name|secret-marker/);
+          await rm(local);
+          await retry.click();
+          await expect(passed).toBeVisible();
           await rename(workspace, saved);
           await mkdir(bundle, { recursive: true });
           await mkdir(join(workspace, ".codex"));

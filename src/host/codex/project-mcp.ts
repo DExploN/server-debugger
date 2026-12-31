@@ -1,6 +1,5 @@
-function invalid(): never {
-  throw new Error("Invalid project MCP configuration");
-}
+import type { SettingsSource } from "../../contracts/agent.js";
+import { SettingsRefusal } from "./settings.js";
 
 function text(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && !value.includes("\0");
@@ -50,9 +49,11 @@ function valid(key: string, value: unknown) {
   }
 }
 
-export function projectMcp(layers: readonly { mcp: Record<string, unknown> }[]) {
+export function projectMcp(
+  layers: readonly { source: SettingsSource; mcp: Record<string, unknown> }[],
+) {
   const servers: Record<string, Record<string, unknown>> = {};
-  for (const { mcp } of layers) {
+  for (const { mcp, source } of layers) {
     for (const [id, entry] of Object.entries(mcp)) {
       if (
         !/^[a-zA-Z0-9_-]+$/.test(id) ||
@@ -62,10 +63,10 @@ export function projectMcp(layers: readonly { mcp: Record<string, unknown> }[]) 
         Array.isArray(entry) ||
         entry instanceof Date
       )
-        invalid();
+        throw new SettingsRefusal(source, "mcp_servers");
       const server = (servers[id] ??= {});
       for (const [key, value] of Object.entries(entry)) {
-        if (!valid(key, value)) invalid();
+        if (!valid(key, value)) throw new SettingsRefusal(source, "mcp_servers");
         server[key] = value;
       }
     }
@@ -81,8 +82,10 @@ export function projectMcp(layers: readonly { mcp: Record<string, unknown> }[]) 
       (stdio
         ? "bearer_token_env_var" in server
         : "args" in server || "cwd" in server || "env_vars" in server)
-    )
-      invalid();
+    ) {
+      const layer = layers.findLast(({ mcp }) => Object.hasOwn(mcp, id))!;
+      throw new SettingsRefusal(layer.source, "mcp_servers");
+    }
     if (server.enabled !== false) {
       if (reference(server.bearer_token_env_var)) names.add(server.bearer_token_env_var);
       if (Array.isArray(server.env_vars))

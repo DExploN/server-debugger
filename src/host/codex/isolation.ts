@@ -9,7 +9,7 @@ import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
 import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult, projectThreadId } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
-import { WorkspaceRefusal } from "./settings.js";
+import { SettingsRefusal, WorkspaceRefusal } from "./settings.js";
 import { selfCheck } from "./self-check.js";
 import { systemPrompt } from "./system-prompt.js";
 import { CodexVersionError } from "./version.js";
@@ -115,6 +115,8 @@ export async function openAgent(
   try {
     prepared = await context.prepare(openingCurrent);
   } catch (error) {
+    if (error instanceof SettingsRefusal)
+      throw new CodexError("ISOLATION_UNVERIFIED", false, undefined, error.refusal);
     if (error instanceof WorkspaceRefusal)
       throw new CodexError("ISOLATION_UNVERIFIED", false, error.message, {
         code: error.code,

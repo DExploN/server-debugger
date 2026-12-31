@@ -227,7 +227,13 @@ test("project catalog rejects untrusted or executable sources before startup and
   const valid = await readFile(shared, "utf8");
   for (const invalid of ["", valid.replace("enabled = false", "enabled = true")]) {
     await writeFile(shared, invalid);
-    await expect(list()).rejects.toThrow();
+    await expect(list()).rejects.toMatchObject({
+      refusal: {
+        code: "INVALID_SETTINGS",
+        source: "workspace/.codex/config.toml",
+        field: invalid ? "permissions" : "default_permissions",
+      },
+    });
     expect(fixture.starts).toBe(0);
   }
   await writeFile(shared, valid);
@@ -247,6 +253,13 @@ test("project catalog rejects untrusted or executable sources before startup and
     const failure = list();
     await expect(failure).rejects.toThrow(/isolation/);
     await expect(failure).rejects.not.toThrow(/secret-marker/);
+    await expect(failure).rejects.toMatchObject({
+      refusal: {
+        code: "INVALID_SETTINGS",
+        source: "$CODEX_HOME/config.toml",
+        field: field.startsWith("[mcp_servers.") ? "mcp_servers" : "unknown",
+      },
+    });
   }
   await writeFile(config, trust);
   for (const name of ["rules", "hooks.json", "plugins"]) {

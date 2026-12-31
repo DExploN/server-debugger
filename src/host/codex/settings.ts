@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { open, readlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { parse } from "smol-toml";
+import { settingsFields, type SettingsIssue, type SettingsSource } from "../../contracts/agent.js";
 import type { ProjectSettings } from "./project.js";
 
 export class WorkspaceRefusal extends Error {
@@ -62,10 +63,19 @@ export async function projectWorkspace(
   }
 }
 
-type Source =
-  | "$CODEX_HOME/config.toml"
-  | "workspace/.codex/config.toml"
-  | "workspace/.codex/local.toml";
+export class SettingsRefusal extends Error {
+  readonly refusal: SettingsIssue;
+  constructor(source: SettingsSource, field: SettingsIssue["field"]) {
+    super(
+      field === "file"
+        ? `Cannot read ${source}.`
+        : field === "TOML"
+          ? `Invalid TOML in ${source}.`
+          : `Unsupported field ${field} in ${source}.`,
+    );
+    this.refusal = { code: "INVALID_SETTINGS", source, field };
+  }
+}
 
 function absent(error: unknown) {
   if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
@@ -91,22 +101,22 @@ async function readLayer(path: string, optional: boolean) {
   return data.subarray(0, offset);
 }
 
-function parseLayer(bytes: Uint8Array | undefined, source: Source) {
+function parseLayer(bytes: Uint8Array | undefined, source: SettingsSource) {
   try {
     return parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes), {
       unsafeKeyBehaviour: "throw",
     });
   } catch {
-    throw new Error(`Invalid TOML in ${source}.`);
+    throw new SettingsRefusal(source, "TOML");
   }
 }
 
-async function layer(parent: FileHandle, source: Source) {
+async function layer(parent: FileHandle, source: SettingsSource) {
   const local = source === "workspace/.codex/local.toml";
   const profile = source === "$CODEX_HOME/config.toml";
   const path = child(parent, local ? "local.toml" : "config.toml");
   const bytes = await readLayer(path, local || profile).catch(() => {
-    throw new Error(`Cannot read ${source}.`);
+    throw new SettingsRefusal(source, "file");
   });
   const values = parseLayer(bytes, source);
   const defaults: { model?: string; model_reasoning_effort?: string } = {};
@@ -127,8 +137,10 @@ async function layer(parent: FileHandle, source: Source) {
       // Codex reports effective project trust separately through config/read.
       continue;
     } else {
-      const field = /^[a-z_]{1,64}$/.test(key) ? key : "unknown";
-      throw new Error(`Unsupported field ${field} in ${source}.`);
+      const field = settingsFields.find(
+        (name) => name === key && name !== "TOML" && name !== "file",
+      );
+      throw new SettingsRefusal(source, field ?? "unknown");
     }
   }
   return {

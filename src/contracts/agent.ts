@@ -1,6 +1,33 @@
 import { hasFields, isArrayOf } from "./shape.js";
 
+const settingsSources = [
+  "$CODEX_HOME/config.toml",
+  "workspace/.codex/config.toml",
+  "workspace/.codex/local.toml",
+] as const;
+export type SettingsSource = (typeof settingsSources)[number];
+export const settingsFields = [
+  "TOML",
+  "file",
+  "unknown",
+  "model",
+  "model_reasoning_effort",
+  "mcp_servers",
+  "permissions",
+  "default_permissions",
+  "sandbox_mode",
+  "model_provider",
+  "openai_base_url",
+  "projects",
+] as const;
+export type SettingsIssue = {
+  code: "INVALID_SETTINGS";
+  source: SettingsSource;
+  field: (typeof settingsFields)[number];
+};
+
 export type DiagnosticRefusal =
+  | SettingsIssue
   | { code: "TRUST_REQUIRED" | "WORKSPACE_UNAVAILABLE"; workspace: string }
   | { code: "SIGN_IN" | "PLAN_REQUIRED" | "POLICY_UNVERIFIED" | "CHECK_INCOMPLETE" };
 
@@ -15,6 +42,12 @@ function isWorkspace(value: unknown): value is string {
 }
 
 export function isDiagnosticRefusal(value: unknown): value is DiagnosticRefusal {
+  if (hasFields(value, "code", "source", "field"))
+    return (
+      value.code === "INVALID_SETTINGS" &&
+      settingsSources.some((source) => source === value.source) &&
+      settingsFields.some((field) => field === value.field)
+    );
   if (hasFields(value, "code", "workspace"))
     return (
       (value.code === "TRUST_REQUIRED" || value.code === "WORKSPACE_UNAVAILABLE") &&

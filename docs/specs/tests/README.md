@@ -84,7 +84,7 @@
 
 ## Проверка переносимой сборки
 
-Для [проектного режима C06](scenarios/sessions.md#codex-boundary) после `make prepare-integration` с точной версией CLI запустите `pnpm verify local artifact tests/e2e/artifact.spec.ts --case "checks project diagnostics from source and package"`. Проект Playwright `desktop` этот файл исключает. Обычный пакет проверяется отдельно выбором `--case "starts and closes the current portable application from an isolated directory"`.
+Для [проектного режима C06](scenarios/sessions.md#codex-boundary) после `make prepare-integration` с точной версией CLI запустите `pnpm verify local artifact tests/e2e/artifact.spec.ts --case "checks project diagnostics from source and package"`. Проект Playwright `desktop` этот файл исключает. Оба случая можно указать в одном вызове с двумя `--case`. Контроллер сначала собирает и проверяет штатный пакет без входа, затем отдельно запускает проектный случай из исходников и тестового пакета. Для проверки только штатного пакета укажите `--case "starts and closes the current portable application from an isolated directory"`.
 
 [Контроллер](../../../scripts/verify.mjs) создаёт приватный каталог в `.local/`, проверяет идентификатор прогона и отпечаток сборки. Для проектного случая он собирает [тестовый main](../../../tests/fixtures/codex/project-main.ts). Запускаются исходники и пакет без записей о допуске CLI. Пакет монтируется только для чтения. В контейнере нет внешней сети. Тест не использует `.local/start`. Контроллер удаляет дерево в `finally` и проверяет отсутствие каталога.
 

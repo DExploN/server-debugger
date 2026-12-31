@@ -12,6 +12,17 @@ declare global {
 export function diagnosticMessage(error: unknown) {
   if (!isDiagnosticRefusal(error)) return;
   switch (error.code) {
+    case "INVALID_SETTINGS": {
+      const reason =
+        error.field === "file"
+          ? "не удалось прочитать файл"
+          : error.field === "TOML"
+            ? "ошибка разбора TOML"
+            : error.field === "unknown"
+              ? "неподдерживаемое поле"
+              : "проверьте " + error.field;
+      return `Ошибка в ${error.source} — ${reason}. Исправьте настройки и повторите попытку.`;
+    }
     case "WORKSPACE_UNAVAILABLE":
       return (
         "Рабочая папка «" +

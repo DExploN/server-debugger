@@ -763,6 +763,8 @@ async function runHost(destination) {
   }
 }
 
+const projectCase = "checks project diagnostics from source and package";
+
 async function runArtifact(target, payload) {
   const settings = localSettings();
   settings.requireRunnerUser();
@@ -770,7 +772,7 @@ async function runArtifact(target, payload) {
   const root = mkdtempSync(join(localDirectory(), "project-artifact-"));
   const output = join(root, "out");
   const results = join(root, "results");
-  const project = target.names.includes("checks project diagnostics from source and package");
+  const project = target.names.includes(projectCase);
   const interrupt = new AbortController();
   const stop = () => interrupt.abort();
   process.on("SIGTERM", stop);
@@ -827,7 +829,18 @@ async function runArtifact(target, payload) {
   }
 }
 
-function runTargetHost(target) {
+async function runTargetHost(target) {
+  if (
+    target.suite === "artifact" &&
+    target.names.length > 1 &&
+    target.names.includes(projectCase)
+  ) {
+    const names = target.names.filter((name) => name !== projectCase);
+    return (
+      (await runTargetHost({ ...target, names })) ||
+      runTargetHost({ ...target, names: [projectCase] })
+    );
+  }
   const { suite, files } = target;
   const image = checkImages[suite] ?? "";
   // Keep file names and case titles out of the Make and shell command syntax.
