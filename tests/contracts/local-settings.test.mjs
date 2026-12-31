@@ -79,10 +79,14 @@ await test("the generated desktop launcher forwards dotenv and explicit model se
   writeFileSync(launcher, execFileSync(process.execPath, [script, "launcher", build]), {
     mode: 0o700,
   });
-  const env = { PATH: process.env.PATH };
+  const marker = join(root, "ran");
+  writeFileSync(join(root, "codex"), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o700 });
+  const env = { PATH: root + ":" + process.env.PATH };
   const main = (overrides) =>
     JSON.parse(execFileSync(launcher, { encoding: "utf8", env: { ...env, ...overrides } }));
   assert.equal(main().SD_CODEX_MODEL, "");
+  assert.equal(main().SD_CODEX_LOCAL, undefined);
+  assert.equal(existsSync(marker), false);
   writeFileSync(
     file,
     "CODEX_VERSION=0.178.0\nSD_CODEX_LOCAL=/opt/Codex Tools/codex\nSD_PLUGIN_PROJECT=/literal/$(exit 2)\nSD_CODEX_MODEL=gpt-6.2-sol\n",
@@ -90,6 +94,8 @@ await test("the generated desktop launcher forwards dotenv and explicit model se
   const settings = main();
   assert.equal(settings.CODEX_VERSION, "0.178.0");
   assert.equal(settings.SD_CODEX_LOCAL, "/opt/Codex Tools/codex");
+  assert.equal(main({ SD_CODEX_LOCAL: "/explicit" }).SD_CODEX_LOCAL, "/explicit");
+  assert.equal(main({ SD_CODEX_LOCAL: "" }).SD_CODEX_LOCAL, "");
   assert.equal(settings.SD_PLUGIN_PROJECT, "/literal/$(exit 2)");
   assert.equal(settings.SD_CODEX_MODEL, "gpt-6.2-sol");
   assert.equal(main({ SD_CODEX_MODEL: "gpt-6.3-astra" }).SD_CODEX_MODEL, "gpt-6.3-astra");

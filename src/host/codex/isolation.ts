@@ -236,7 +236,7 @@ export async function openAgent(
     throw new CodexError("ISOLATION_UNVERIFIED", error instanceof CodexPreparationCleanupError);
   }
   if (!prepared) throw new CodexError("ISOLATION_UNVERIFIED");
-  const { cwd, codexHome, local, version } = prepared;
+  const { cwd, codexHome, local, project, version } = prepared;
   let connection: ReturnType<PreparedCodex["start"]>;
   try {
     if (!openingCurrent()) throw new CodexError("DENIED");
@@ -381,6 +381,7 @@ export async function openAgent(
     },
     async listModels() {
       await checkPolicy(openingCurrent);
+      if (project) await verifyAccount();
       const models = new Map<string, ModelView>();
       const seen = new Set<string>();
       let cursor: string | undefined;
@@ -439,20 +440,33 @@ export async function openAgent(
   });
   return port;
 
-  async function verify(model?: string): Promise<VerifiedSession> {
-    await checkPolicy(openingCurrent);
+  async function verifyAccount() {
     const status = await rpc(
       { method: "account/read", params: { refreshToken: false } },
       "AUTH_UNVERIFIED",
       openingCurrent,
     );
-    if (status.account === null) throw new CodexError("AUTH_REQUIRED");
+    if (status.account === null)
+      throw new CodexError(
+        "AUTH_REQUIRED",
+        false,
+        project ? "Sign in to Codex with ChatGPT." : undefined,
+      );
     const account = record(status.account);
     const plans = ["plus", "pro", "business", "enterprise", "edu", "team"];
-    if (local) plans.push("promax", "prolite", "edu_plus", "edu_pro");
+    if (local || project) plans.push("promax", "prolite", "edu_plus", "edu_pro");
     if (account.type !== "chatgpt" || !plans.includes(String(account.planType))) {
-      throw new CodexError("AUTH_REQUIRED");
+      throw new CodexError(
+        "AUTH_REQUIRED",
+        false,
+        project ? "A supported ChatGPT subscription is required." : undefined,
+      );
     }
+  }
+
+  async function verify(model?: string): Promise<VerifiedSession> {
+    await checkPolicy(openingCurrent);
+    await verifyAccount();
     const aliases = diagnostic?.tools.selectedAliases?.(diagnostic.scope);
     const result = await rpc(
       {

@@ -1,10 +1,17 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { projectLaunch, type ProjectCli, type ProjectSettings } from "./project.js";
 import { createTransport } from "./transport.js";
 import type { Transport } from "./transport.js";
-import { CodexVersionError, readCodexVersion, selectCodexVersion } from "./version.js";
+import {
+  CodexVersionError,
+  discoverCodex,
+  readCodexVersion,
+  selectCodexVersion,
+} from "./version.js";
 
 export const diagnosticSettings = {
   approval_policy: "never",
@@ -52,6 +59,7 @@ export type PreparedCodex = {
   codexHome: string;
   version: string;
   local?: true;
+  project?: true;
   start(): { transport: Transport; close(): Promise<void> };
   close(): Promise<void>;
 };
@@ -115,6 +123,37 @@ const reserveLocalRuntime: ReserveCodexRuntime = (launch, current = () => true) 
     },
   });
 };
+
+export async function projectInstallation(
+  workspace: string,
+  admission: ProjectCli["admission"],
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const { binary, version, home, codexHome, withBinary } = await discoverCodex(workspace, env);
+  const cli = { binary, version, ...(admission && { admission: { ...admission } }) };
+  return {
+    binary,
+    version,
+    codexHome,
+    start(settings: ProjectSettings, current: () => boolean) {
+      const { cwd, args } = projectLaunch(cli, settings);
+      if (cwd !== workspace) throw new CodexVersionError("Codex workspace changed.");
+      return withBinary(async (file) => {
+        if (!current()) throw new Error("Codex launch lease unavailable");
+        const child = spawn(file, args, {
+          argv0: binary,
+          cwd,
+          env: { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/bin:/bin" },
+          stdio: "pipe",
+        });
+        await once(child, "spawn").catch(() => {
+          throw new CodexVersionError("Cannot start the installed Codex executable.");
+        });
+        return child;
+      });
+    },
+  };
+}
 
 export function codexContext(options: {
   directory: string;
