@@ -1,5 +1,5 @@
 import type { SettingsSource } from "../../contracts/agent.js";
-import { SettingsRefusal } from "./settings.js";
+import { isTable, SettingsRefusal } from "./settings.js";
 
 function text(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && !value.includes("\0");
@@ -53,19 +53,26 @@ export function projectMcp(
   layers: readonly { source: SettingsSource; mcp: Record<string, unknown> }[],
 ) {
   const servers: Record<string, Record<string, unknown>> = {};
+  // Only config/read verification needs env. Codex loads it from the profile itself.
+  const profileEnv = new Map<string, Record<string, unknown>>();
   for (const { mcp, source } of layers) {
     for (const [id, entry] of Object.entries(mcp)) {
-      if (
-        !/^[a-zA-Z0-9_-]+$/.test(id) ||
-        id in Object.prototype ||
-        !entry ||
-        typeof entry !== "object" ||
-        Array.isArray(entry) ||
-        entry instanceof Date
-      )
+      if (!/^[a-zA-Z0-9_-]+$/.test(id) || id in Object.prototype || !isTable(entry))
         throw new SettingsRefusal(source, "mcp_servers");
       const server = (servers[id] ??= {});
       for (const [key, value] of Object.entries(entry)) {
+        if (key === "env") {
+          if (
+            source !== "$CODEX_HOME/config.toml" ||
+            !isTable(value) ||
+            !Object.entries(value).every(
+              ([name, item]) => reference(name) && typeof item === "string" && !item.includes("\0"),
+            )
+          )
+            throw new SettingsRefusal(source, "mcp_servers");
+          profileEnv.set(id, { ...value });
+          continue;
+        }
         if (!valid(key, value)) throw new SettingsRefusal(source, "mcp_servers");
         server[key] = value;
       }
@@ -81,7 +88,7 @@ export function projectMcp(
       stdio === http ||
       (stdio
         ? "bearer_token_env_var" in server
-        : "args" in server || "cwd" in server || "env_vars" in server)
+        : "args" in server || "cwd" in server || "env_vars" in server || profileEnv.has(id))
     ) {
       const layer = layers.findLast(({ mcp }) => Object.hasOwn(mcp, id))!;
       throw new SettingsRefusal(layer.source, "mcp_servers");
@@ -97,6 +104,7 @@ export function projectMcp(
       enabled: true,
       tool_timeout_sec: null,
       ...(stdio && { args: [] }),
+      ...(profileEnv.has(id) && { env: profileEnv.get(id) }),
       ...fields,
       ...(required === true && { required }),
     };

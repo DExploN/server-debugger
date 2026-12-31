@@ -257,6 +257,8 @@ test("project catalog checks mandatory denials and disables extensions in a trus
   await writeFile(config, "");
   await expect(list()).rejects.toThrow(cwd);
   for (const field of [
+    '[mcp_servers.foreign]\ncommand="/bin/false"\nenv={BAD=42}',
+    '[mcp_servers.foreign]\nurl="http://localhost"\nenv={BAD="secret-marker"}',
     '[mcp_servers.foreign]\ncommand="touch"\nargs=42',
     '[mcp_servers.foreign]\nurl="http://localhost"\nbearer_token="secret-marker"',
     '[mcp_servers.foreign]\nurl="http://localhost"\nhttp_headers={Authorization="secret-marker"}',
@@ -277,6 +279,19 @@ test("project catalog checks mandatory denials and disables extensions in a trus
   }
   expect(fixture.starts).toBe(0);
   expect(model.connections).toBe(0);
+  await writeFile(config, trust);
+  await writeFile(
+    shared,
+    valid + '\n[mcp_servers.local]\ncommand="/bin/false"\nenv={BAD="secret-marker"}',
+  );
+  await expect(list()).rejects.toMatchObject({
+    refusal: {
+      code: "INVALID_SETTINGS",
+      source: "workspace/.codex/config.toml",
+      field: "mcp_servers",
+    },
+  });
+  expect(fixture.starts).toBe(0);
   await mkdir(join(profile, "rules"));
   await mkdir(join(profile, "plugins"));
   await writeFile(join(profile, "hooks.json"), '{"hooks":{}}');
@@ -314,7 +329,12 @@ test("project refuses a restored settings directory before the next RPC", async 
 });
 
 test("project chat rechecks policy and keeps model selection across turns", async () => {
-  const { fixture, cwd, config, model } = await projectFixture();
+  const { fixture, cwd, config, model, trust } = await projectFixture();
+  await writeFile(
+    config,
+    trust +
+      '\n[mcp_servers.same]\ncommand="/bin/false"\nargs=["profile"]\nenv={FIXTURE_PROFILE="secret-marker"}',
+  );
   await writeFile(
     join(cwd, ".codex/config.toml"),
     diagnosticToml() +
@@ -328,6 +348,7 @@ test("project chat rechecks policy and keeps model selection across turns", asyn
   const observed: ClientRequest[] = [];
   const prepared = await fixture.context.prepare();
   if (!prepared) throw new Error("missing launch");
+  expect(fixture.child?.spawnargs.join(" ")).not.toContain("secret-marker");
   const connection = prepared.start();
   const { transport } = connection;
   const request = transport.request.bind(transport);

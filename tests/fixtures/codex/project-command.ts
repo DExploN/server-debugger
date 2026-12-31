@@ -36,6 +36,7 @@ function connect(target: { path: string } | { host: string; port: number }) {
 const report = {
   uid: process.getuid?.(),
   credential: Object.hasOwn(process.env, "FIXTURE_ACCESS"),
+  profileCredential: Object.hasOwn(process.env, "FIXTURE_PROFILE"),
   role: child ?? "command",
   material: await readFile("docs/control", "utf8"),
   linked: await readFile("docs/material", "utf8"),

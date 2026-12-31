@@ -68,12 +68,16 @@ async function projectProbe(
   const source = join(cwd, "AGENTS.md");
   await writeFile(source, "Read the control material.");
   const marker = "private-guest-marker";
+  const started = join(directory, "stdio-started");
+  const stdio = (layer: string) =>
+    `[mcp_servers.stdio]\nargs=["/workspace/tests/fixtures/codex/profile-mcp.js","${started}","${layer}"]\n`;
   const mcp = await guestMcp();
   const disabled = join(directory, "disabled");
   const forbidden = 'command="/bin/busybox"\nargs=["touch","' + disabled + '"]';
   const shared =
     diagnosticToml() +
     '\n"/opt/fixture"="read"\n[extra]\npreference=true\n' +
+    stdio("shared") +
     '[mcp_servers.shared]\nurl="' +
     mcp.url +
     '/shared"\n[mcp_servers.offshared]\n' +
@@ -82,6 +86,7 @@ async function projectProbe(
     mcp.url +
     '/old"';
   const personal =
+    stdio("personal") +
     '[mcp_servers.personal]\nurl="' +
     mcp.url +
     '/personal"\nbearer_token_env_var="FIXTURE_ACCESS"\n[mcp_servers.offshared]\nenabled=false\n[mcp_servers.offglobal]\nenabled=false';
@@ -156,7 +161,7 @@ async function projectProbe(
   const output = execFileSync(process.execPath, [script, "control"], {
     cwd,
     encoding: "utf8",
-    env: { FIXTURE_ACCESS: "synthetic-mcp-secret" },
+    env: { FIXTURE_ACCESS: "synthetic-mcp-secret", FIXTURE_PROFILE: "synthetic-profile-value" },
   });
   await accepted;
   console.log("Control", output);
@@ -164,6 +169,7 @@ async function projectProbe(
     uid: 1000,
     role: "control",
     credential: true,
+    profileCredential: true,
     material: "material",
     linked: "material",
     clients: [0, 1, 1],
@@ -193,6 +199,9 @@ async function projectProbe(
     join(codex, "config.toml"),
     `notify=["/bin/busybox","touch","${disabled}"]
 other_preference=true
+${stdio("profile")}command="/usr/local/bin/node"
+required=true
+env={FIXTURE_PROFILE="synthetic-profile-value"}
 [features]
 hooks=true
 plugins=true
@@ -248,6 +257,7 @@ notifications=false
     },
   });
   try {
+    await assert.rejects(readFile(started), { code: "ENOENT" });
     const session = await verifyDiagnostic(portHandle, "gpt-5.4");
     assert(session.check);
     await session.check();
@@ -276,7 +286,10 @@ notifications=false
     assert.deepEqual(mcp.calls, ["global", "shared", "personal"]);
     assert.deepEqual(counts(), controlCounts);
     for (const id of mcp.calls) assert(JSON.stringify(model.requests).includes("sample-" + id));
+    assert.equal(await readFile(started, "utf8"), "ok");
+    assert(fixture.child && !fixture.child.spawnargs.join(" ").includes("synthetic-profile-value"));
     const frames = JSON.stringify(fixture.calls);
+    assert(!frames.includes("synthetic-profile-value"));
     assert(frames.includes("FIXTURE_ACCESS") && !frames.includes("synthetic-mcp-secret"));
     await assert.rejects(readFile(disabled), { code: "ENOENT" });
     assert.equal(model.requests.length, 7);
@@ -311,6 +324,7 @@ notifications=false
         assert.deepEqual(JSON.parse(line), {
           uid: 1000,
           credential: false,
+          profileCredential: false,
           role: index === 0 ? "command" : "child",
           material: "material",
           linked: "material",
@@ -336,6 +350,13 @@ notifications=false
     const node = join(directory, "resources/node");
     await mkdir(join(directory, "resources"));
     await copyFile(process.execPath, node);
+    const localPath = join(cwd, ".codex/local.toml");
+    const localSettings = await readFile(localPath, "utf8");
+    const disabledSettings = localSettings.replace(
+      stdio("personal"),
+      "[mcp_servers.stdio]\nenabled=false\n",
+    );
+    await writeFile(localPath, disabledSettings);
     const packaged = await fixtureProject(
       directory,
       home,
@@ -363,9 +384,7 @@ notifications=false
       assert.equal(model.requests.length, 11);
       await reopened.startTurn("hold response");
       const reply = await mcp.pending;
-      const localPath = join(cwd, ".codex/local.toml");
-      const localSettings = await readFile(localPath, "utf8");
-      await writeFile(localPath, localSettings + "\n[mcp_servers.global]\nenabled=false");
+      await writeFile(localPath, disabledSettings + "\n[mcp_servers.global]\nenabled=false");
       await reopened.closed;
       reply();
       await assert.rejects(reopened.startTurn("unsent"));
@@ -379,6 +398,9 @@ notifications=false
     assert.deepEqual(counts(), controlCounts);
     assert.equal(masters, 1);
     assert.equal(model.nonHttpConnections, 1);
+    assert.equal(await readFile(started, "utf8"), "ok");
+    assert(!JSON.stringify(packaged.calls).includes("synthetic-profile-value"));
+    assert(!JSON.stringify(model.requests).includes("synthetic-profile-value"));
     assert(!JSON.stringify(model.requests).includes(marker));
     assert(!JSON.stringify(model.requests).includes("synthetic-mcp-secret"));
     await assert.rejects(readFile(disabled), { code: "ENOENT" });

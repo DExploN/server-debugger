@@ -21,7 +21,7 @@ ldd /usr/bin/ssh /usr/bin/scp /usr/bin/sftp /usr/local/bin/node | awk '/=> \/|^[
   cp -L "$path" "$guest$path"
 done
 pnpm exec tsc --target ES2024 --module ES2022 --moduleResolution Bundler --lib ES2024 --types node --strict \
-  --rootDir . --outDir "$guest/workspace" src/host/codex/runtime.ts tests/fixtures/codex/qemu.ts tests/fixtures/codex/project-command.ts
+  --rootDir . --outDir "$guest/workspace" src/host/codex/runtime.ts tests/fixtures/codex/qemu.ts tests/fixtures/codex/project-command.ts tests/fixtures/codex/profile-mcp.ts
 mkdir -p "$guest/workspace/node_modules"
 cp -RL node_modules/smol-toml "$guest/workspace/node_modules/"
 printf '{"type":"module"}\n' > "$guest/workspace/package.json"
