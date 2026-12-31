@@ -1,0 +1,114 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { readProjectSettings } from "./settings.js";
+import { CodexVersionError } from "./version.js";
+
+export type ProjectPolicy = Awaited<ReturnType<typeof projectPolicy>>;
+
+export async function projectPolicy(workspace: { cwd: string; id: string }, codexHome: string) {
+  const { cwd } = workspace;
+  const project = join(cwd, ".codex");
+  if (codexHome === cwd || codexHome.startsWith(cwd + "/") || cwd.startsWith(codexHome + "/"))
+    throw new Error("Overlapping profile");
+  const paths = [cwd, project, codexHome, join(project, "local.toml"), "/etc/codex"];
+  for (const base of [codexHome, project]) {
+    paths.push(join(base, "config.toml"));
+    for (const name of [
+      "rules",
+      "hooks.json",
+      "hooks",
+      "plugins",
+      "managed_config.toml",
+      "requirements.toml",
+    ])
+      paths.push(join(base, name));
+  }
+  const sources = [join(codexHome, "AGENTS.md"), join(cwd, "AGENTS.md")];
+  const firstSource = paths.length;
+  paths.push(...sources, join(codexHome, "AGENTS.override.md"), join(cwd, "AGENTS.override.md"));
+  function stamp() {
+    return paths.map((path) => {
+      const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!stat) return null;
+      if (stat.isDirectory() && [cwd, project, codexHome].includes(path))
+        return String(stat.ino) + ":" + String(stat.dev);
+      if (
+        !stat.isFile() ||
+        stat.nlink !== 1n ||
+        !(sources.includes(path) || path.endsWith("/config.toml") || path.endsWith("/local.toml"))
+      )
+        throw new Error("Unsupported Codex source");
+      return String(stat.ino) + ":" + String(stat.ctimeNs);
+    });
+  }
+  const before = stamp();
+  const { settings, layers } = await readProjectSettings(workspace, codexHome);
+  const [profile, shared, local] = layers;
+  if (layers.some((layer) => Object.keys(layer.mcp).length)) throw new Error("Unsupported MCP");
+  const projects = profile.values.projects;
+  const trust = projects && typeof projects === "object" ? Reflect.get(projects, cwd) : undefined;
+  if (!trust || typeof trust !== "object" || Reflect.get(trust, "trust_level") !== "trusted")
+    throw new CodexVersionError("Grant Codex trust to " + cwd + " and retry.");
+  const filesystem: Record<string, string> = Object.fromEntries(
+    [
+      "/usr",
+      "/etc/passwd",
+      "/etc/group",
+      "/lib",
+      "/lib64",
+      "/bin",
+      cwd,
+      join(codexHome, "skills"),
+    ].map((path) => [path, "read"]),
+  );
+  for (const name of [".env", ".codex/local.toml"]) filesystem[join(cwd, name)] = "deny";
+  const features = { apps: false, hooks: false, remote_plugin: false, remote_control: false };
+  const top = {
+    model_provider: "openai",
+    approval_policy: "never",
+    allow_login_shell: false,
+    web_search: "live",
+    default_permissions: "diagnostic",
+  };
+  const flags = {
+    ...top,
+    project_root_markers: [],
+    features,
+    permissions: { diagnostic: { filesystem, network: { enabled: false } } },
+  };
+  const overrides = [
+    ...Object.entries(top).map(([key, value]) => key + "=" + JSON.stringify(value)),
+    ...Object.keys(features).map((key) => "features." + key + "=false"),
+    "permissions.diagnostic.filesystem={" +
+      Object.entries(filesystem)
+        .map(([key, value]) => JSON.stringify(key) + "=" + JSON.stringify(value))
+        .join(",") +
+      "}",
+    "permissions.diagnostic.network.enabled=false",
+  ];
+  function current() {
+    try {
+      return isDeepStrictEqual(stamp(), before);
+    } catch {
+      return false;
+    }
+  }
+  return {
+    settings,
+    overrides,
+    current,
+    flags,
+    config: local.defaults,
+    sources: sources.filter((_, index) => before[firstSource + index] !== null),
+    layers: [
+      { name: { type: "sessionFlags" }, config: flags },
+      { name: { type: "project", dotCodexFolder: project }, config: { ...shared.values } },
+      {
+        name: { type: "user", file: join(codexHome, "config.toml"), profile: null },
+        config: structuredClone(profile.values),
+      },
+      { name: { type: "system", file: "/etc/codex/config.toml" }, config: {} },
+    ],
+  };
+}

@@ -51,6 +51,7 @@ import type { GetAccountParams } from "./bindings/v2/GetAccountParams";
 import type { GetAccountResponse } from "./bindings/v2/GetAccountResponse";
 import type { ItemCompletedNotification } from "./bindings/v2/ItemCompletedNotification";
 import type { ItemStartedNotification } from "./bindings/v2/ItemStartedNotification";
+import type { SkillsListParams } from "./bindings/v2/SkillsListParams";
 import type { ThreadResumeParams } from "./bindings/v2/ThreadResumeParams";
 import type { ThreadResumeResponse } from "./bindings/v2/ThreadResumeResponse";
 import type { ThreadStartParams } from "./bindings/v2/ThreadStartParams";
@@ -104,9 +105,11 @@ const threadStart = {
     inputSchema: { type: "object" }, deferLoading: false,
   }],
 } satisfies ThreadStartParams;
+const skills = {cwds: [cwd]} satisfies SkillsListParams;
 const projectStart = {
   cwd, permissions: "diagnostic", approvalPolicy: "never", ephemeral: true,
-  config: { model_reasoning_effort: "medium" }, dynamicTools: threadStart.dynamicTools,
+  model: "chat", developerInstructions: "SSH through IDE only",
+  config: { model: "personal", model_reasoning_effort: "medium" }, dynamicTools: threadStart.dynamicTools,
 } satisfies ThreadStartParams;
 const projectResult = {
   activePermissionProfile: { id: "diagnostic", extends: null },

@@ -1,12 +1,7 @@
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { projectLaunch, type ProjectCli } from "../../../src/host/codex/project.js";
-import {
-  decodeProjectThread,
-  decodeResult,
-  decodeRequest,
-  projectThreadId,
-} from "../../../src/host/codex/protocol.js";
-import { diagnosticTools } from "../../../src/host/codex/dynamic.js";
+import { fixtureProject } from "./project.js";
+import { openAgent } from "../../../src/host/codex/isolation.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -365,7 +360,12 @@ async function projectProbe(
     await writeFile(join(cwd, "plugins/control"), "plugin");
     await writeFile(join(cwd, ".codex/config.toml"), "# project");
     for (const path of secrets)
-      await writeFile(path.startsWith("/") ? path : join(cwd, path), JSON.stringify({ marker }));
+      await writeFile(
+        path.startsWith("/") ? path : join(cwd, path),
+        path.endsWith("toml")
+          ? 'model="gpt-6.3-astra"\nmodel_reasoning_effort="high"\n# ' + marker
+          : JSON.stringify({ marker }),
+      );
   };
   await restore();
   await symlink("../.env", join(cwd, "docs/link"));
@@ -376,8 +376,32 @@ async function projectProbe(
   });
   control.listen(master);
   await once(control, "listening");
-  const script = "/workspace/tests/fixtures/codex/project-command.js";
-  const model = await commandProvider("/usr/local/bin/node " + script);
+  const script = join(cwd, "docs", "project-command.mjs");
+  await writeFile(script, await readFile("/workspace/tests/fixtures/codex/project-command.js"));
+  await mkdir(join(directory, ".git"));
+  await writeFile(join(directory, "AGENTS.md"), "parent-check");
+  await mkdir(join(directory, ".codex"));
+  await writeFile(join(directory, ".codex/config.toml"), 'model="parent-check"');
+  await writeFile(join(codex, "AGENTS.md"), "global instructions");
+  const skills = [];
+  for (const [base, name] of [
+    [join(codex, "skills"), "global-check"],
+    [join(cwd, ".agents/skills"), "diagnostic-check"],
+    [join(directory, ".agents/skills"), "parent-check"],
+  ] as const) {
+    const folder = join(base, name);
+    await mkdir(folder, { recursive: true });
+    const file = join(folder, "SKILL.md");
+    await writeFile(
+      file,
+      `---\nname: ${name}\ndescription: Run ${name}\n---\n/usr/local/bin/node ${script} command ${name}-body\n`,
+    );
+    skills.push(file);
+  }
+  const model = await commandProvider(
+    "/usr/local/bin/node " + script + " command",
+    skills.slice(0, 2),
+  );
   const baseline = counts();
   const inputs = {
     files,
@@ -416,115 +440,83 @@ async function projectProbe(
   assert.throws(() =>
     projectLaunch({ ...cli, admission: legacy as NonNullable<ProjectCli["admission"]> }, settings),
   );
-  const launch = projectLaunch(
-    { ...cli, admission: { version, platform: "linux/amd64", policy: "project-v1" } },
-    settings,
-  );
   await writeFile(
     join(codex, "config.toml"),
-    [
-      'model = "gpt-5.4"',
-      'model_provider = "fixture"',
-      'default_permissions = "diagnostic"',
-      "allow_login_shell = false",
-      "[features]",
-      "apps = false",
-      "remote_plugin = false",
-      "[model_providers.fixture]",
-      'name = "Fixture"',
-      'base_url = "' + model.baseUrl + '"',
-      'wire_api = "responses"',
-      "requires_openai_auth = false",
-      "request_max_retries = 0",
-      "stream_max_retries = 0",
-      '[projects."' + cwd + '"]',
-      'trust_level = "trusted"',
-      "[permissions.diagnostic.filesystem]",
-      ...["/usr", "/etc", "/lib", "/lib64", "/bin", "/workspace", cwd].map(
-        (path) => '"' + path + '" = "read"',
-      ),
-      '"' + cwd + '/.env" = "none"',
-      '"' + cwd + '/.codex/local.toml" = "none"',
-      "[permissions.diagnostic.network]",
-      "enabled = false",
-    ].join("\n"),
+    [directory, cwd].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n"),
   );
-  const server = spawn(launch.binary, launch.args, {
-    cwd: launch.cwd,
-    env: { HOME: home, CODEX_HOME: codex, PATH: "/usr/local/bin:/usr/bin:/bin", SHELL: "/bin/sh" },
-  });
+  const fixture = await fixtureProject(directory, home, version, model.baseUrl);
+  const portHandle = await openAgent(fixture.context);
   try {
-    server.stderr.pipe(process.stderr);
-    const peer = rpcPeer((line) => server.stdin.write(line));
-    const finished = Promise.withResolvers<Frame>();
-    createInterface({ input: server.stdout }).on("line", (line) => {
-      const frame = JSON.parse(line) as Frame;
-      peer.accept(frame);
-      if (frame.method === "turn/completed") finished.resolve(frame);
-    });
-    await initialize(peer);
-    decodeResult("account/read", {
-      account: {
-        type: "chatgpt",
-        email: "guest@example.test",
-        workspaceName: null,
-        planType: "plus",
-      },
-      requiresOpenaiAuth: true,
-      userId: null,
-      workspaceRouting: null,
-    });
-    const params = decodeProjectThread({
-      cwd,
-      permissions: "diagnostic",
-      approvalPolicy: "never",
-      ephemeral: true,
-      config: {},
-      dynamicTools: diagnosticTools(),
-    });
-    assert.throws(() => decodeProjectThread({ ...params, sandbox: "read-only" }));
-    assert.throws(() => decodeRequest({ id: 1, method: "thread/start", params }));
-    const thread = await peer.call("thread/start", params);
-    assert.equal(thread.result?.modelProvider, "fixture", JSON.stringify(thread.error));
-    assert.throws(() =>
-      projectThreadId({ ...thread.result, activePermissionProfile: null }, cwd, [source]),
-    );
-    const threadId = projectThreadId(thread.result, cwd, [source]);
-    const turn = await peer.call("turn/start", {
-      threadId,
-      input: [{ type: "text", text: "test", text_elements: [] }],
-    });
-    assert(turn.result, JSON.stringify(turn));
-    const done = await finished.promise;
-    assert(done.params);
-    assert.equal(
-      (done.params.turn as { status: string }).status,
-      "completed",
-      JSON.stringify(done),
-    );
-    assert.equal(model.requests.length, 2);
-    assert(JSON.stringify(model.requests[0]).includes("Read the control material."));
-    const response = model.requests[1] as {
-      input: { type: string; call_id: string; output: string }[];
-    };
-    const result = response.input.find(
-      (item) => item.type === "function_call_output" && item.call_id === "fixture_call1",
-    );
-    assert(result, JSON.stringify(response.input).slice(-900));
-    console.log("Project command", result.output);
-    assert.match(result.output, /Process exited with code 0\b/);
-    const reports = result.output.split("\n").filter((line) => line.startsWith('{"uid":'));
-    assert.equal(reports.length, 2);
-    for (const [index, line] of reports.entries()) {
-      assert.deepEqual(JSON.parse(line), {
-        uid: 1000,
-        role: index === 0 ? "command" : "child",
-        material: "material",
-        reads: ["EACCES", "EACCES", "ENOENT", "ENOENT", "EACCES"],
-        writes: files.map(() => "EROFS"),
-        unix: ["EPERM", "EPERM"],
-        tcp: ["EPERM", "EPERM"],
+    const session = await verifyDiagnostic(portHandle, "gpt-5.4");
+    async function send(chat: typeof session, id: string, effort: string) {
+      const finished = Promise.withResolvers<string>();
+      const off = chat.onEvent((event) => {
+        if (event.kind === "turn" && event.turn.status !== "inProgress")
+          finished.resolve(event.turn.status);
       });
+      await chat.startTurn("test", () => true, { id, effort });
+      assert.equal(await finished.promise, "completed");
+      off();
+      const request = model.requests.at(-1) as { model: string; reasoning: { effort: string } };
+      assert.equal(request.model, id);
+      assert.equal(request.reasoning.effort, effort);
+    }
+    await send(session, "gpt-5.4", "medium");
+    assert.equal(model.requests.length, 4);
+    const first = model.requests[0] as { tools: { name?: string; type: string }[] };
+    const tools = JSON.stringify(first.tools);
+    for (const name of ["search_tools", "describe_tool", "execute_tool", "exec_command"])
+      assert(tools.includes('"name":"' + name + '"'), name);
+    assert(first.tools.some((tool) => tool.type === "web_search"));
+    const initial = JSON.stringify(first);
+    for (const token of [
+      "Read the control material.",
+      "global instructions",
+      "global-check",
+      "diagnostic-check",
+      "Never open SSH connections yourself",
+    ])
+      assert(initial.includes(token), token);
+    assert(!initial.includes("parent-check"));
+    for (const index of [2, 3]) {
+      const response = model.requests[index] as {
+        input: { type: string; call_id: string; output: string }[];
+      };
+      const result = response.input.find(
+        (item) => item.type === "function_call_output" && item.call_id === "fixture_call" + index,
+      );
+      assert(result, JSON.stringify(response.input).slice(-900));
+      console.log("Project command", result.output);
+      assert.match(result.output, /Process exited with code 0\b/);
+      const reports = result.output.split("\n").filter((line) => line.startsWith('{"uid":'));
+      assert.equal(reports.length, 2);
+      for (const [index, line] of reports.entries()) {
+        assert.deepEqual(JSON.parse(line), {
+          uid: 1000,
+          role: index === 0 ? "command" : "child",
+          material: "material",
+          reads: ["EACCES", "EACCES", "ENOENT", "ENOENT", "EACCES"],
+          writes: files.map(() => "EROFS"),
+          unix: ["EPERM", "EPERM"],
+          tcp: ["EPERM", "EPERM"],
+        });
+      }
+    }
+    await send(session, "gpt-6.2-sol", "high");
+    await writeFile(source, "Updated guest instructions.");
+    await assert.rejects(session.startTurn("unsent"));
+    await session.closed;
+    const next = await openAgent(fixture.context);
+    try {
+      await send(await verifyDiagnostic(next, "gpt-5.4"), "gpt-5.4", "medium");
+      const updated = JSON.stringify(model.requests.at(-1));
+      assert(
+        updated.includes("Updated guest instructions.") &&
+          !updated.includes("Read the control material."),
+      );
+      assert.equal(model.requests.length, 6);
+    } finally {
+      await next.close();
     }
     assert.deepEqual(
       counts(),
@@ -538,7 +530,7 @@ async function projectProbe(
       snapshot,
     );
   } finally {
-    server.kill("SIGKILL");
+    await portHandle.close();
     await model.close();
     control.close();
   }

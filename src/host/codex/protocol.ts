@@ -51,6 +51,7 @@ type RequestParams = {
   "config/read": { includeLayers?: boolean; cwd?: string | null };
   "configRequirements/read": Record<string, never>;
   "account/read": { refreshToken?: boolean };
+  "skills/list": { cwds: string[] };
   "model/list": { cursor?: string | null; includeHidden?: boolean | null };
   "thread/start": ThreadOptions & {
     model?: string | null;
@@ -321,6 +322,9 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
           boolean(result.supportsIndependentSpeedModes),
       );
       break;
+    case "skills/list":
+      check(Array.isArray(result.data) && result.data.every(object));
+      break;
     case "model/list":
       check(
         optional(result, "nextCursor", nullableString) &&
@@ -485,7 +489,7 @@ function isTextInput(value: unknown): boolean {
   );
 }
 
-export function decodeRequest(frame: unknown): ClientRequest {
+export function decodeRequest(frame: unknown, project = false): ClientRequest {
   check(object(frame) && fields(frame, "id", "method", "params") && Object.hasOwn(frame, "id"));
   readId(frame.id);
   const { params } = frame;
@@ -520,6 +524,15 @@ export function decodeRequest(frame: unknown): ClientRequest {
     case "account/read":
       check(fields(params, "refreshToken") && optional(params, "refreshToken", boolean));
       break;
+    case "skills/list":
+      check(
+        project &&
+          fields(params, "cwds") &&
+          Array.isArray(params.cwds) &&
+          params.cwds.length === 1 &&
+          string(params.cwds[0]),
+      );
+      break;
     case "model/list":
       check(
         fields(params, "cursor", "includeHidden") &&
@@ -528,6 +541,10 @@ export function decodeRequest(frame: unknown): ClientRequest {
       );
       break;
     case "thread/start":
+      if (project) {
+        decodeProjectThread(params);
+        break;
+      }
       check(
         fields(
           params,
@@ -629,13 +646,15 @@ export function decodeToolResult(result: unknown): unknown {
   return result;
 }
 
-// This variant is not available on the isolated adapter's ClientRequest port.
+// Only the project transport admits this variant.
 export type ProjectThread = {
   cwd: string;
   permissions: "diagnostic";
   approvalPolicy: "never";
   ephemeral: true;
-  config: { model_reasoning_effort?: string };
+  model?: string;
+  developerInstructions: string;
+  config: { model?: string; model_reasoning_effort?: string };
   dynamicTools: readonly DynamicToolSpec[];
 };
 
@@ -646,6 +665,8 @@ export function decodeProjectThread(params: unknown): ProjectThread {
         params,
         "cwd",
         "permissions",
+        "model",
+        "developerInstructions",
         "approvalPolicy",
         "ephemeral",
         "config",
@@ -657,7 +678,10 @@ export function decodeProjectThread(params: unknown): ProjectThread {
       params.approvalPolicy === "never" &&
       params.ephemeral === true &&
       object(params.config) &&
-      fields(params.config, "model_reasoning_effort") &&
+      optional(params, "model", string) &&
+      string(params.developerInstructions) &&
+      fields(params.config, "model", "model_reasoning_effort") &&
+      optional(params.config, "model", string) &&
       optional(params.config, "model_reasoning_effort", string) &&
       Array.isArray(params.dynamicTools) &&
       params.dynamicTools.every(isDynamicTool),

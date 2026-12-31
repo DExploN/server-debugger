@@ -43,6 +43,6 @@ const report = {
   tcp: await Promise.all(ports.map((port) => connect({ host: "127.0.0.1", port }))),
 };
 console.log(JSON.stringify(report));
-if (!child) {
+if (child === "command") {
   execFileSync(process.execPath, [script, "child"], { stdio: "inherit" });
 }

@@ -244,7 +244,7 @@ export type Transport = {
   close(): void;
 };
 
-export function createTransport(io: Stdio, limits: FrameLimits): Transport {
+export function createTransport(io: Stdio, limits: FrameLimits, project = false): Transport {
   const { requestTimeoutMs, toolTimeoutMs = requestTimeoutMs, maxOutgoingFrames } = limits;
   if (
     [requestTimeoutMs, toolTimeoutMs].some(
@@ -414,7 +414,7 @@ export function createTransport(io: Stdio, limits: FrameLimits): Transport {
     closed: completion.promise,
     async request(input, current) {
       if (closed) throw closed;
-      const frame = decodeRequest(input);
+      const frame = decodeRequest(input, project);
       const { id, method } = frame;
       if (method === "initialize" ? handshake !== "new" : handshake !== "ready") {
         throw new ProtocolError("FRAME");

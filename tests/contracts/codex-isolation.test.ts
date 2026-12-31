@@ -1,3 +1,6 @@
+import { fixtureProject } from "../fixtures/codex/project.js";
+import { turn, sandbox, signedIn } from "../fixtures/codex/policy-peer.js";
+import { readCodexVersion } from "../../src/host/codex/version.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants, existsSync, readFileSync, statSync } from "node:fs";
@@ -24,6 +27,8 @@ import {
   BWRAP_BINARY,
   CODEX_BINARY,
   createCodexHost,
+  diagnosticHost,
+  prepareProject,
   reserveDiagnosticRuntime,
 } from "../../src/host/codex/runtime.js";
 import { fakeProvider } from "../fixtures/codex/provider.js";
@@ -827,4 +832,167 @@ test("uses the production factory and checks the real preflight argv", async () 
   await expect(verifyDiagnostic(await host.openAgent())).rejects.toMatchObject({
     code: "AUTH_REQUIRED",
   });
+});
+
+async function projectFixture() {
+  const root = await scratch();
+  const cwd = join(root, "workspace");
+  const home = join(root, "home");
+  const profile = join(root, "profile");
+  const config = join(profile, "config.toml");
+  const shared = join(cwd, ".codex/config.toml");
+  const trust = [root, cwd]
+    .map((path) => '[projects."' + path + '"]\ntrust_level="trusted"')
+    .join("\n");
+  await mkdir(join(cwd, ".codex"), { recursive: true });
+  await mkdir(home);
+  await mkdir(profile);
+  await writeFile(config, trust);
+  await writeFile(shared, 'model="gpt-5.4"');
+  await writeFile(
+    join(cwd, ".codex/local.toml"),
+    'model="gpt-5.4"\nmodel_reasoning_effort="high"\n# secret-marker',
+  );
+  const model = await fakeProvider();
+  onTestFinished(() => model.close());
+  const fixture = await fixtureProject(
+    root,
+    home,
+    await readCodexVersion(binary),
+    model.baseUrl,
+    profile,
+  );
+  const host = diagnosticHost(fixture.context);
+  onTestFinished(() => host.close());
+  return { fixture, host, cwd, config, root, home, trust, profile, model };
+}
+
+test("project catalog rejects untrusted or executable sources before startup and retries after trust", async () => {
+  const { fixture, host, cwd, config, trust, profile, model } = await projectFixture();
+  const list = () => host.listModels(new AbortController().signal);
+  await writeFile(config, "");
+  await expect(list()).rejects.toThrow(cwd);
+  for (const field of [
+    'chatgpt_base_url="secret-marker"',
+    '[mcp_servers.foreign]\ncommand="touch"',
+    'notify=["touch"]',
+    "[hooks]",
+  ]) {
+    await writeFile(config, field + "\n" + trust);
+    await expect(list()).rejects.toThrow(/isolation/);
+  }
+  await writeFile(config, trust);
+  for (const name of ["rules", "hooks.json", "plugins"]) {
+    await mkdir(join(profile, name));
+    await expect(host.openAgent()).rejects.toThrow(/isolation/);
+    await rm(join(profile, name), { recursive: true });
+  }
+  expect(fixture.starts).toBe(0);
+  expect(model.connections).toBe(0);
+  await list();
+  expect(fixture.calls.map((f) => f.method)).toEqual([
+    "initialize",
+    "config/read",
+    "configRequirements/read",
+    "account/read",
+    "model/list",
+  ]);
+  expect(await readFile(config, "utf8")).toBe(trust);
+});
+
+test("project chat rechecks policy and keeps model selection across turns", async () => {
+  const { fixture, cwd, config, model } = await projectFixture();
+  const observed: ClientRequest[] = [];
+  const prepared = await fixture.context.prepare();
+  if (!prepared) throw new Error("missing launch");
+  const connection = prepared.start();
+  const { transport } = connection;
+  const request = transport.request.bind(transport);
+  transport.request = async (frame, current) => {
+    observed.push(frame);
+    if (frame.method === "thread/start")
+      return {
+        id: frame.id,
+        result: {
+          cwd,
+          thread: { id: "thread", cwd, ephemeral: true },
+          approvalPolicy: "never",
+          approvalsReviewer: "user",
+          sandbox,
+          model: "gpt-6.2-sol",
+          modelProvider: "openai",
+          activePermissionProfile: { id: "diagnostic", extends: null },
+          runtimeWorkspaceRoots: [cwd],
+          instructionSources: [],
+        },
+      };
+    if (frame.method === "turn/start")
+      return { id: frame.id, result: { turn: { ...turn, status: "completed" } } };
+    return request(frame, current);
+  };
+  const port = await openAgent({
+    async prepare() {
+      return { ...prepared, start: () => connection };
+    },
+  });
+  onTestFinished(() => port.close());
+  const session = await verifyDiagnostic(port, "gpt-6.2-sol");
+  for (const id of ["gpt-6.2-sol", "gpt-6.3-astra"])
+    await session.startTurn("hello", () => true, { id, effort: "medium" });
+  expect(observed.find((f) => f.method === "thread/start")?.params).toMatchObject({
+    cwd,
+    model: "gpt-6.2-sol",
+    config: { model: "gpt-5.4", model_reasoning_effort: "high" },
+    permissions: "diagnostic",
+  });
+  expect(
+    observed.filter((f) => f.method === "turn/start").map((f) => [f.params.model, f.params.effort]),
+  ).toEqual([
+    ["gpt-6.2-sol", "medium"],
+    ["gpt-6.3-astra", "medium"],
+  ]);
+  expect(observed.filter((f) => f.method === "config/read")).toHaveLength(3);
+  expect(JSON.stringify(observed)).not.toContain("secret-marker");
+  const control = await fakeProvider();
+  onTestFinished(() => control.close());
+  await writeFile(config, 'chatgpt_base_url="' + control.baseUrl + '"');
+  await expect(session.startTurn("unsent")).rejects.toThrow();
+  await port.closed;
+  expect(JSON.stringify(observed)).not.toContain("unsent");
+  expect(control.connections).toBe(0);
+  expect(model.requests).toEqual([]);
+});
+
+test("project catalog discards a pending reply after trust is withdrawn", async () => {
+  const { root, home, profile, config } = await projectFixture();
+  const { settings, context } = await prepareProject(
+    true,
+    { version: await readCodexVersion(binary), platform: "linux/amd64", policy: "project-v1" },
+    { HOME: home, CODEX_HOME: profile, SD_PLUGIN_PROJECT: root, SD_CODEX_LOCAL: binary },
+  );
+  expect(settings).toMatchObject({ model: "gpt-5.4", model_reasoning_effort: "high" });
+  const prepared = await context.prepare();
+  if (!prepared) throw new Error("missing launch");
+  const connection = prepared.start();
+  const { transport } = connection;
+  const request = transport.request.bind(transport);
+  let revoked = false;
+  transport.request = async (frame, current) => {
+    if (frame.method === "account/read") return { id: frame.id, result: signedIn };
+    if (frame.method === "model/list") {
+      await writeFile(config, "");
+      revoked = true;
+      return { id: frame.id, result: { data: [] } };
+    }
+    return request(frame, current);
+  };
+  const port = await openAgent({
+    async prepare() {
+      return { ...prepared, start: () => connection };
+    },
+  });
+  await expect(readModelCatalog(port)).rejects.toMatchObject({ code: "POLICY_UNVERIFIED" });
+  expect(revoked).toBe(true);
+  await port.closed;
+  await expect(openAgent(context)).rejects.toThrow(settings.cwd);
 });

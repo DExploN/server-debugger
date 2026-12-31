@@ -118,6 +118,7 @@ async function layer(parent: FileHandle, source: Source) {
   }
   return {
     source,
+    values,
     defaults,
     mcp,
     digest: bytes && createHash("sha256").update(bytes).digest("hex"),

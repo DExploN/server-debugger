@@ -1,5 +1,5 @@
-export function systemPrompt(commands: readonly string[]) {
-  return `Use only the diagnostic tools provided by Server Debugger.
+export function systemPrompt(commands: readonly string[], project = false) {
+  return `${project ? "Use only the diagnostic tools provided by Server Debugger for SSH. Never open SSH connections yourself. Local commands are for reading materials offline." : "Use only the diagnostic tools provided by Server Debugger."}
 
 Use search_tools to find a diagnostic tool and describe_tool to get its current revision and input schema. After STALE, describe the affected tools again before submitting a fresh call.
 For checked SSH utilities, pass {"toolId":"ls","revision":"CURRENT","args":{"target":"production","args":["-lat","/var/log"]}} to execute_tool. Replace CURRENT with the revision from describe_tool. The outer target is a selected SSH alias and applies to every nested call.

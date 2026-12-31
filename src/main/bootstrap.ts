@@ -14,7 +14,7 @@ import { createSession, type Scope } from "../application/session";
 import { parseManifest } from "../contracts/plugin";
 import { isHostnameTemplate } from "../domain/action";
 import { openAudit } from "../host/audit/jsonl";
-import { createCodexHost } from "../host/codex/runtime";
+import { createCodexHost, diagnosticHost, type prepareProject } from "../host/codex/runtime";
 import { createPluginRuntime } from "../host/plugins/runtime";
 import { buildPlugin, type SourceSet } from "../host/plugins/build";
 import { createSshCommands } from "../host/ssh/hostname";
@@ -51,7 +51,7 @@ import shippedFindmnt from "../../plugins/findmnt/plugin.json";
 import shippedStat from "../../plugins/stat/plugin.json";
 import shippedGetfacl from "../../plugins/getfacl/plugin.json";
 
-async function startDesktop() {
+async function startDesktop(diagnostics?: Awaited<ReturnType<typeof prepareProject>>) {
   prepareDesktop();
   if (!app.requestSingleInstanceLock()) {
     app.quit();
@@ -72,7 +72,7 @@ async function startDesktop() {
   const session = createSession(
     { status: "loading", revision: 0, targets: [] },
     sessionId,
-    process.env.SD_CODEX_MODEL,
+    diagnostics?.settings ?? process.env.SD_CODEX_MODEL,
     sudo && {
       ...sudo,
       resolve: (target, snapshot) => sshTargets.resolveEndpoint(target, snapshot),
@@ -233,14 +233,16 @@ async function startDesktop() {
     plugins ? plugins.runPlugin : undefined,
   );
   const localCodex = process.env.SD_CODEX_LOCAL;
-  const codex = createCodexHost(
-    app.getPath("userData"),
-    undefined,
-    tools,
-    localCodex
-      ? { binary: localCodex, home, codexHome: process.env.CODEX_HOME ?? join(home, ".codex") }
-      : undefined,
-  );
+  const codex = diagnostics
+    ? diagnosticHost(diagnostics.context, tools)
+    : createCodexHost(
+        app.getPath("userData"),
+        undefined,
+        tools,
+        localCodex
+          ? { binary: localCodex, home, codexHome: process.env.CODEX_HOME ?? join(home, ".codex") }
+          : undefined,
+      );
   const win = openWindow();
   win.once("closed", () => aliases.close());
   const canSend = (chatId: string) => {

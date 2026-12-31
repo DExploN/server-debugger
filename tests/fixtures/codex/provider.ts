@@ -105,17 +105,29 @@ export async function fakeProvider(
   };
 }
 
-export function commandProvider(command: string) {
-  let called = false;
+export function commandProvider(command: string, skills: string[]) {
+  let step = 0;
   return fakeProvider((request) => {
-    if (called) return { role: "assistant", content: [{ type: "output_text", text: "done" }] };
-    const { tools } = request as { tools: { name?: string }[] };
-    const names = tools.map((tool) => tool.name);
-    if (!names.includes("exec_command")) return 400;
-    called = true;
+    if (step > skills.length)
+      return { role: "assistant", content: [{ type: "output_text", text: "done" }] };
+    const { tools, input } = request as {
+      tools: { name?: string }[];
+      input: { output?: string }[];
+    };
+    if (!tools.some((tool) => tool.name === "exec_command")) return 400;
+    const lines = input
+      .flatMap((item) => item.output?.split("\n") ?? [])
+      .filter((line) => line.startsWith(command + " "));
+    const cmd = step === 0 ? "/bin/busybox cat " + skills.join(" ") : lines[step - 1];
+    if (
+      !cmd ||
+      (step && cmd !== command + " " + (step === 1 ? "global" : "diagnostic") + "-check-body")
+    )
+      return 400;
+    step++;
     return {
       name: "exec_command",
-      arguments: JSON.stringify({ cmd: command, login: false, yield_time_ms: 30000 }),
+      arguments: JSON.stringify({ cmd, login: false, yield_time_ms: 30000 }),
     };
   });
 }

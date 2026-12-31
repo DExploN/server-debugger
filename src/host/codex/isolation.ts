@@ -9,7 +9,7 @@ import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
 import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
 import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, PreparedCodex } from "./process.js";
-import { decodeResult } from "./protocol.js";
+import { decodeResult, projectThreadId } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
 import { systemPrompt } from "./system-prompt.js";
 import { CodexVersionError } from "./version.js";
@@ -236,7 +236,7 @@ export async function openAgent(
     throw new CodexError("ISOLATION_UNVERIFIED", error instanceof CodexPreparationCleanupError);
   }
   if (!prepared) throw new CodexError("ISOLATION_UNVERIFIED");
-  const { cwd, codexHome, local, project, version } = prepared;
+  const { cwd, codexHome, local, project, policy, version } = prepared;
   let connection: ReturnType<PreparedCodex["start"]>;
   try {
     if (!openingCurrent()) throw new CodexError("DENIED");
@@ -302,7 +302,11 @@ export async function openAgent(
     if (closed || current?.() === false) throw new CodexError("DENIED");
     try {
       const frame = { ...request, id: nextId++ } as ClientRequest;
-      const response: RpcReply = await transport.request(frame, current);
+      const response: RpcReply = await transport.request(
+        frame,
+        policy ? () => policy.current() && current?.() !== false : current,
+      );
+      if (policy && !policy.current()) throw new CodexError("DENIED");
       if (response.id !== frame.id) throw new CodexError(errorCode);
       if ("error" in response) {
         if (request.method === "turn/start") throw new TurnRefused();
@@ -321,7 +325,39 @@ export async function openAgent(
       "POLICY_UNVERIFIED",
       current,
     );
-    if (local) checkLocalConfiguration(config);
+    if (policy) {
+      if (!Array.isArray(config.layers) || config.layers.length !== policy.layers.length)
+        throw new CodexError(
+          "POLICY_UNVERIFIED",
+          false,
+          "Check Codex trust and project settings for " + cwd,
+        );
+      same(
+        config.layers.map((layer) => {
+          const { name, config, disabledReason } = record(layer);
+          return { name, config, ...(disabledReason != null && { disabledReason }) };
+        }),
+        policy.layers,
+      );
+      const effective = record(config.config);
+      const { features, permissions, ...top } = policy.flags;
+      for (const [key, value] of Object.entries(top)) same(effective[key], value);
+      for (const [key, value] of Object.entries(features))
+        same(record(effective.features)[key], value);
+      same(effective.chatgpt_base_url, configDefaults.chatgpt_base_url);
+      same(effective.openai_base_url, null);
+      same(effective.model_providers, {});
+      same(effective.mcp_servers, {});
+      same(effective.plugins, {});
+      same(effective.hooks, null);
+      same(effective.notify, null);
+      same(effective.sandbox_mode, null);
+      same(effective.sandbox_workspace_write, null);
+      same(effective.shell_environment_policy, configDefaults.shell_environment_policy);
+      const profile = record(record(effective.permissions).diagnostic);
+      same(profile.filesystem, { glob_scan_max_depth: null, ...permissions.diagnostic.filesystem });
+      same(record(profile.network).enabled, false);
+    } else if (local) checkLocalConfiguration(config);
     else checkConfiguration(config, codexHome);
     const limits = await rpc(
       { method: "configRequirements/read", params: {} },
@@ -468,6 +504,9 @@ export async function openAgent(
     await checkPolicy(openingCurrent);
     await verifyAccount();
     const aliases = diagnostic?.tools.selectedAliases?.(diagnostic.scope);
+    const instructions =
+      systemPrompt(diagnostic?.tools.commandInstructions?.(diagnostic.scope) ?? [], !!policy) +
+      (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : "");
     const result = await rpc(
       {
         method: "thread/start",
@@ -475,15 +514,21 @@ export async function openAgent(
           cwd,
           ...(model !== undefined && { model }),
           approvalPolicy: "never",
-          ...(local && { approvalsReviewer: "user" }),
-          sandbox: "read-only",
           ephemeral: true,
-          isolatedDynamicTools: true,
-          baseInstructions:
-            systemPrompt(diagnostic?.tools.commandInstructions?.(diagnostic.scope) ?? []) +
-            (aliases ? `\nSelected SSH aliases: ${JSON.stringify(aliases)}.` : ""),
-          developerInstructions: "",
-          environments: [],
+          ...(policy
+            ? {
+                permissions: "diagnostic" as const,
+                config: policy.config,
+                developerInstructions: instructions,
+              }
+            : {
+                ...(local && { approvalsReviewer: "user" as const }),
+                sandbox: "read-only" as const,
+                isolatedDynamicTools: true,
+                baseInstructions: instructions,
+                developerInstructions: "",
+                environments: [] as const,
+              }),
           dynamicTools: diagnosticTools(),
         },
       },
@@ -493,14 +538,18 @@ export async function openAgent(
 
     if (!openingCurrent()) throw new CodexError("DENIED");
     if (model !== undefined) same(result.model, model);
-    same(result.cwd, cwd);
-    same(result.approvalPolicy, "never");
-    same(result.approvalsReviewer, "user");
-    same(result.sandbox, { type: "readOnly", networkAccess: false });
-    same(result.isolatedDynamicTools, true);
-    same(result.instructionSources, []);
-    same(result.runtimeWorkspaceRoots, []);
-    if (local) same(result.modelProvider, "openai");
+    if (policy) {
+      projectThreadId(result, cwd, policy.sources);
+    } else {
+      same(result.cwd, cwd);
+      same(result.approvalPolicy, "never");
+      same(result.approvalsReviewer, "user");
+      same(result.sandbox, { type: "readOnly", networkAccess: false });
+      same(result.isolatedDynamicTools, true);
+      same(result.instructionSources, []);
+      same(result.runtimeWorkspaceRoots, []);
+    }
+    if (local || policy) same(result.modelProvider, "openai");
     const thread = record(result.thread);
     same(thread.cwd, cwd);
     same(thread.ephemeral, true);
@@ -559,7 +608,7 @@ export async function openAgent(
         return transport.onFrame((_epoch, frame) => {
           if (!("method" in frame) || "id" in frame) return;
           const event = projectEvent(frame);
-          if (event?.threadId === threadId) listener(event);
+          if (event?.threadId === threadId && (!policy || policy.current())) listener(event);
         });
       },
       async interrupt(requestedThread: string, turnId: string, authorized: () => boolean) {
@@ -591,7 +640,7 @@ export async function openAgent(
             confirmation: Promise.withResolvers(),
             completed: false,
             earlyCompletions: new Set(),
-            current: () => !binding?.scope.signal.revoked,
+            current: () => !binding?.scope.signal.revoked && (!policy || policy.current()),
           };
           const reply = await rpc(
             {
@@ -599,10 +648,12 @@ export async function openAgent(
               params: {
                 threadId,
                 ...(selection && { model: selection.id, effort: selection.effort }),
-                environments: [],
+                ...(!policy && {
+                  environments: [] as const,
+                  sandboxPolicy: { type: "readOnly" as const, networkAccess: false as const },
+                }),
                 approvalPolicy: "never",
                 ...(local && { approvalsReviewer: "user" }),
-                sandboxPolicy: { type: "readOnly", networkAccess: false },
                 input: [
                   { type: "text", text, text_elements: [] },
                   ...(aliases === undefined

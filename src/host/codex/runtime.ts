@@ -1,9 +1,11 @@
+import { projectWorkspace, readProjectSettings } from "./settings.js";
+import type { ProjectCli } from "./project.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { Writable } from "node:stream";
-import { codexContext } from "./process.js";
+import { codexContext, projectInstallation, projectContext, type AgentContext } from "./process.js";
 import type { LocalCodex, ReserveCodexRuntime } from "./process.js";
 import { CodexError, openAgent, readModelCatalog, verifyDiagnostic } from "./isolation.js";
 import { CodexVersionError } from "./version.js";
@@ -187,6 +189,32 @@ export function createCodexHost(
     reserve,
     ...(local && { local }),
   });
+  return diagnosticHost(
+    {
+      async prepare(authorized) {
+        await mkdir(directory, { mode: 0o700 }).catch((error: unknown) => {
+          if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST")
+            throw error;
+        });
+        return context.prepare(authorized);
+      },
+    },
+    tools,
+  );
+}
+
+export async function prepareProject(
+  packaged: boolean,
+  admission: NonNullable<ProjectCli["admission"]>,
+  env = process.env,
+) {
+  const workspace = await projectWorkspace(packaged, process.cwd(), env);
+  const installation = await projectInstallation(workspace.cwd, admission, env);
+  const { settings } = await readProjectSettings(workspace, installation.codexHome);
+  return { settings, context: projectContext(workspace, installation) };
+}
+
+export function diagnosticHost(context: AgentContext, tools?: DiagnosticCatalog) {
   const host = trackCodexPorts((scope, current, signal) => {
     const diagnostic: DiagnosticContext | undefined =
       tools && scope ? { profileId: "local-diagnostic", scope, tools } : undefined;
@@ -194,15 +222,7 @@ export function createCodexHost(
       return Promise.reject(new CodexError("DENIED"));
     }
     return openAgent(
-      {
-        async prepare(authorized) {
-          await mkdir(directory, { mode: 0o700 }).catch((error: unknown) => {
-            if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST")
-              throw error;
-          });
-          return context.prepare(authorized);
-        },
-      },
+      context,
       diagnostic,
       () => !signal?.aborted && !scope?.signal.revoked && current?.() !== false,
       signal,

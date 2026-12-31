@@ -60,6 +60,7 @@ try {
       "pnpm-lock.yaml",
       "tests/fixtures/codex/qemu.ts",
       "tests/fixtures/codex/project-command.ts",
+      "tests/fixtures/codex/project.ts",
       "tests/fixtures/codex/provider.ts",
       "tests/fixtures/codex/restricted.ts",
       "docker/codex/codex-qemu.sh",

@@ -1,3 +1,4 @@
+import { projectPolicy, type ProjectPolicy } from "./project-policy.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -60,6 +61,7 @@ export type PreparedCodex = {
   version: string;
   local?: true;
   project?: true;
+  policy?: ProjectPolicy;
   start(): { transport: Transport; close(): Promise<void> };
   close(): Promise<void>;
 };
@@ -135,15 +137,16 @@ export async function projectInstallation(
     binary,
     version,
     codexHome,
-    start(settings: ProjectSettings, current: () => boolean) {
+    start(settings: ProjectSettings, current: () => boolean, overrides: readonly string[] = []) {
       const { cwd, args } = projectLaunch(cli, settings);
       if (cwd !== workspace) throw new CodexVersionError("Codex workspace changed.");
       return withBinary(async (file) => {
         if (!current()) throw new Error("Codex launch lease unavailable");
+        args.splice(2, 0, ...overrides.flatMap((value) => ["-c", value]));
         const child = spawn(file, args, {
           argv0: binary,
           cwd,
-          env: { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/bin:/bin" },
+          env: { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/bin:/bin", SHELL: "/bin/sh" },
           stdio: "pipe",
         });
         await once(child, "spawn").catch(() => {
@@ -306,6 +309,58 @@ export function codexContext(options: {
       }
       if (!prepared) await releasePreparation();
       return prepared;
+    },
+  };
+}
+
+export function projectContext(
+  workspace: { cwd: string; id: string },
+  installation: Awaited<ReturnType<typeof projectInstallation>>,
+): AgentContext {
+  const { version, codexHome } = installation;
+  return {
+    async prepare(current = () => true) {
+      const policy = await projectPolicy(workspace, codexHome);
+      const child = await installation.start(
+        policy.settings,
+        () => current() && policy.current(),
+        policy.overrides,
+      );
+      const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+      const transport = createTransport(
+        child,
+        {
+          maxFrameBytes: 1024 * 1024,
+          maxIncomingFrames: 8,
+          maxOutgoingFrames: 8,
+          requestTimeoutMs: 10000,
+          toolTimeoutMs: 180000,
+        },
+        true,
+      );
+      const monitor = setInterval(() => {
+        if (!policy.current()) transport.close();
+      }, 100);
+      function close() {
+        clearInterval(monitor);
+        transport.close();
+        child.kill("SIGKILL");
+        return exited;
+      }
+      transport.closed.then(close, close);
+      child.on("error", () => transport.close());
+      return {
+        cwd: workspace.cwd,
+        codexHome,
+        version,
+        project: true,
+        policy,
+        start() {
+          if (!current() || !policy.current()) throw new Error("Codex launch lease unavailable");
+          return { transport, close };
+        },
+        close,
+      };
     },
   };
 }
