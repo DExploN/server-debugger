@@ -788,7 +788,7 @@ async function runArtifact(target, payload) {
           "CHECK_DESKTOP=1",
           "CHECK_OUTPUT=" + directory,
           "RUNNER_IMAGE=" + runner,
-          "CHECK_COMMAND=export SD_OUT=/home/node/out SD_VERIFY_RUN=" + runId + "; " + script,
+          "CHECK_COMMAND=export SD_VERIFY_RUN=" + runId + "; " + script,
           ...options,
         ],
         { env: process.env, signal: interrupt.signal },

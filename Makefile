@@ -191,6 +191,7 @@ check:
 		$(if $(CHECK_VERIFY_ID),--label "server-debugger.verify=$(CHECK_VERIFY_ID)") \
 		--mount "type=bind,source=$$cli_home/workspace,target=/workspace,readonly,bind-recursive=disabled" \
 		--tmpfs /workspace/node_modules:$(tmpfs_options) \
+		--env SD_OUT=/home/node/out \
 		$(if $(CHECK_OUTPUT),--mount "type=bind$(comma)source=$(CHECK_OUTPUT)$(comma)target=/home/node/out$(comma)bind-recursive=disabled",--tmpfs /home/node/out:$(tmpfs_options)) \
 		$(if $(CHECK_ARTIFACT),--mount "type=bind$(comma)source=$(CHECK_ARTIFACT)$(comma)target=/opt/server-debugger$(comma)readonly$(comma)bind-recursive=disabled") \
 		"$$image_id" sh -ec 'pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/home/node/tmp && exec $(if $(filter 1,$(CHECK_DESKTOP)),xvfb-run -a env SD_E2E_CONTAINER=1 )sh -ec "$$CHECK_COMMAND"'
