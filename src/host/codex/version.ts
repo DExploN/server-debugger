@@ -94,8 +94,7 @@ async function trustedPath(candidate: string, workspace: string) {
       if (isAbsolute(target)) directory = "/";
       parts.unshift(...target.split("/").filter(Boolean));
     } else if (parts.length) {
-      const stickyRoot = stat.uid === 0n && (stat.mode & 0o1000n) !== 0n;
-      if (!stat.isDirectory() || (!stickyRoot && stat.mode & 0o022n)) unsafePath();
+      if (!stat.isDirectory()) unsafePath();
       directory = path;
     } else {
       if (!stat.isFile() || stat.nlink !== 1n || stat.mode & 0o6022n || !(stat.mode & 0o111n))

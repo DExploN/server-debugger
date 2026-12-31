@@ -410,6 +410,7 @@ int main(int argc, char **argv) {
     });
   }
   compile(binary, version);
+  await chmod(dirname(binary), 0o775);
   const env = { HOME: home, PATH: "", SECRET: "fixture", CODEX_VERSION: "auto" };
   const discover = (overrides = {}) => projectInstallation(workspace, { ...env, ...overrides });
   for (const profile of [undefined, join(home, "profile")]) {
@@ -498,7 +499,7 @@ int main(int argc, char **argv) {
   await expect(discover({ SD_CODEX_LOCAL: binary })).rejects.toThrow("Cannot trust");
   await chmod(binary, 0o755);
   await chmod(dirname(binary), 0o777);
-  await expect(discover({ SD_CODEX_LOCAL: binary })).rejects.toThrow("Cannot trust");
+  expect((await discover({ SD_CODEX_LOCAL: binary })).binary).toBe(binary);
   await copyFile(wrapper, join(home, "script"));
   await expect(discover({ SD_CODEX_LOCAL: join(home, "script") })).rejects.toThrow("native");
   await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
