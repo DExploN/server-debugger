@@ -43,12 +43,15 @@ export default defineConfig(({ mode }) => {
     mode !== "preload" &&
     mode !== "renderer" &&
     mode !== "mockup" &&
+    mode !== "project-test" &&
     mode !== "desktop-test" &&
     mode !== "workers"
   ) {
     throw new Error("Use pnpm build to build main, preload, renderer and workers.");
   }
 
+  if (mode === "project-test" && !/^[a-f0-9-]{36}$/.test(process.env.SD_VERIFY_RUN ?? ""))
+    throw new Error("Missing project verification run ID");
   const renderer = mode === "renderer";
   const mockup = mode === "mockup";
   const browser = renderer || mockup;
@@ -57,6 +60,7 @@ export default defineConfig(({ mode }) => {
   const root = renderer ? resolve(project, "src/renderer") : project;
   const input = {
     main: "src/main/bootstrap.ts",
+    "project-test": "tests/fixtures/codex/project-main.ts",
     preload: "src/preload/index.ts",
     renderer: "index.html",
     mockup: "mockups/demo.ts",
@@ -66,6 +70,9 @@ export default defineConfig(({ mode }) => {
 
   return {
     root,
+    define: {
+      __PROJECT_TEST__: JSON.stringify(mode === "project-test" ? process.env.SD_VERIFY_RUN : false),
+    },
     base: "./",
     environments: { client: { keepProcessEnv: !browser } },
     publicDir: false,
@@ -74,7 +81,12 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: mockup
         ? resolve(project, process.env.SD_OUT ?? ".local", "mockup")
-        : resolve(project, process.env.SD_OUT ?? ".", "dist", desktopTest ? "main" : mode),
+        : resolve(
+            project,
+            process.env.SD_OUT ?? ".",
+            "dist",
+            desktopTest || mode === "project-test" ? "main" : mode,
+          ),
       emptyOutDir: !desktopTest,
       // The worker contains the pinned WASM bytes and never ships in the renderer graph.
       ...(worker && { modulePreload: false, chunkSizeWarningLimit: 800 }),
@@ -85,7 +97,11 @@ export default defineConfig(({ mode }) => {
         external(id) {
           if (id === "electron" && !browser && !worker) return true;
           if (!isBuiltin(id) && id !== "electron" && !id.startsWith("electron/")) return false;
-          if ((mode === "main" || mode === "workers" || desktopTest) && isBuiltin(id)) return true;
+          if (
+            (mode === "main" || mode === "project-test" || mode === "workers" || desktopTest) &&
+            isBuiltin(id)
+          )
+            return true;
           throw new Error(`Invalid ${mode} dependency: ${id}`);
         },
         output: renderer

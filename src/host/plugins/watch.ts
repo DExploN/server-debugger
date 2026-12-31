@@ -1,7 +1,7 @@
 import type { createCatalog } from "../../application/plugins/catalog";
 import { ManifestError, shortExecutableRequired } from "../../contracts/plugin";
 import { buildPlugin, preparePlugin, type RunPlugin } from "./build";
-import { listPluginBundles, readPluginSnapshot } from "./read";
+import { listPluginBundles, readPluginSnapshot, type PluginRoot } from "./read";
 
 export { pluginLimits } from "./build";
 
@@ -42,7 +42,7 @@ export function watchPlugins({
   intervalMs = 500,
   now = Date.now,
 }: {
-  projectRoot: string;
+  projectRoot: PluginRoot;
   catalog: ReturnType<typeof createCatalog>;
   report(this: void, id: string, reason: string): void;
   runPlugin?: RunPlugin;
@@ -135,6 +135,10 @@ export function watchPlugins({
         builds.push(work);
       }
     } catch (error) {
+      if (!stopped && typeof projectRoot !== "string") {
+        for (const id of observed.keys()) catalog.remove(id);
+        observed.clear();
+      }
       if (!stopped) reportOnce("", reason(error));
     } finally {
       reading = false;

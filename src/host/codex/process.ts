@@ -131,8 +131,13 @@ export async function projectInstallation(
   admission: ProjectCli["admission"],
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const { binary, version, home, codexHome, withBinary } = await discoverCodex(workspace, env);
-  const cli = { binary, version, ...(admission && { admission: { ...admission } }) };
+  if (!admission) throw new CodexVersionError("Missing Codex admission.");
+  const { binary, version, home, codexHome, withBinary } = await discoverCodex(
+    workspace,
+    env,
+    admission.sha256,
+  );
+  const cli = { binary, version, admission: { ...admission } };
   return {
     binary,
     version,

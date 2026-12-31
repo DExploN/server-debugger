@@ -19,6 +19,7 @@ import { checkBuild } from "./build-outputs.mjs";
 import {
   announceCodexCompatibility,
   codexSettings,
+  integrationImages,
   localDirectory,
   localSettings,
   recordCodexCompatibility,
@@ -374,7 +375,7 @@ function runContainer(step, target) {
         throw new Error("Playwright filter differs from the selected cases");
     }
     const file = join(output, `${step}-playwright.json`);
-    if (target && run("build").exitCode !== 0) return 1;
+    if (step === "desktop" && target && run("build").exitCode !== 0) return 1;
     const result = command(
       "pnpm",
       ["exec", "node", "scripts/test-e2e.mjs", ...baseArgs, ...filter, "--reporter=json"],
@@ -385,6 +386,8 @@ function runContainer(step, target) {
     );
     const results = JSON.parse(readFileSync(file, "utf8"));
     const cases = playwrightCases(results.suites);
+    if (step === "artifact" && target && result.exitCode)
+      console.error(JSON.stringify(results.suites).slice(-4500));
     report = { exitCode: result.exitCode, expected, cases };
   } else if (["contracts", "docs", "topology"].includes(step)) {
     const allFiles = nodeContracts();
@@ -755,11 +758,101 @@ async function runHost(destination) {
   }
 }
 
+async function runArtifact(target, payload) {
+  const settings = localSettings();
+  settings.requireRunnerUser();
+  const { version } = await codexSettings(settings);
+  const runId = randomUUID();
+  const root = mkdtempSync(join(localDirectory(), "project-artifact-"));
+  const output = join(root, "out");
+  const results = join(root, "results");
+  const project = target.names.includes("checks project diagnostics from source and package");
+  const interrupt = new AbortController();
+  const stop = () => interrupt.abort();
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  const runner = integrationImages(settings.tag)[0];
+  const run = async (directory, script, ...options) =>
+    (
+      await hostCommand(
+        "make",
+        [
+          "check",
+          "CHECK_IMAGE=desktop",
+          "CHECK_DESKTOP=1",
+          "CHECK_OUTPUT=" + directory,
+          ...(project ? ["RUNNER_IMAGE=" + runner] : []),
+          "CHECK_COMMAND=export SD_OUT=/home/node/out SD_VERIFY_RUN=" + runId + "; " + script,
+          ...options,
+        ],
+        { env: process.env, signal: interrupt.signal },
+      )
+    ).exitCode;
+  const test = "node scripts/verify.mjs --target " + payload;
+  try {
+    mkdirSync(output, { mode: 0o700 });
+    mkdirSync(results, { mode: 0o700 });
+    const extra = project
+      ? "pnpm exec vite build --configLoader native --mode project-test && node scripts/build-outputs.mjs && node scripts/verify.mjs --preliminary " +
+        version +
+        " && "
+      : "";
+    if (await run(output, "pnpm build && " + extra + "pnpm package:dir")) return 1;
+    const pkg = join(output, "package");
+    checkPackage(pkg, runId, checkBuild(output, runId).digest);
+    if (project) {
+      const receipt = readFileSync(join(output, "dist/main/preliminary.json"));
+      if (await run(results, "SD_PROJECT_CASE=missing " + test, "CHECK_ARTIFACT=" + pkg)) return 1;
+      writeFileSync(join(pkg, "resources/app/dist/main/preliminary.json"), receipt, { flag: "wx" });
+      const { readWorkspaceInput } = await import("../tests/environment/inputs.mjs");
+      writeFileSync(
+        join(pkg, "hostname.json"),
+        readWorkspaceInput("plugins/hostname/plugin.json"),
+        {
+          flag: "wx",
+        },
+      );
+      if (await run(output, "SD_PROJECT_CASE=source " + test)) return 1;
+    }
+    return await run(
+      results,
+      (project ? "SD_PROJECT_CASE=package " : "") + test,
+      "CHECK_ARTIFACT=" + pkg,
+    );
+  } finally {
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+    rmSync(root, { recursive: true, force: true });
+    assert(!existsSync(root));
+    console.log("Removed test package and preliminary evidence", runId);
+  }
+}
+
+async function preliminary(version) {
+  const { binaryDigest, readCodexVersion } = await import("../src/host/codex/version.ts");
+  const binary = "/usr/lib/server-debugger/codex";
+  assert(existsSync("/.dockerenv") && process.platform === "linux" && process.arch === "x64");
+  assert.equal(await readCodexVersion(binary), version);
+  const receipt = {
+    runId: process.env.SD_VERIFY_RUN,
+    version,
+    sha256: await binaryDigest(binary),
+    platform: "linux/amd64",
+    policy: "project-v1",
+  };
+  console.log("Preliminary only", receipt);
+  writeFileSync(join(process.env.SD_OUT, "dist/main/preliminary.json"), JSON.stringify(receipt), {
+    flag: "wx",
+    mode: 0o600,
+  });
+}
+
 function runTargetHost(target) {
   const { suite, files } = target;
   const image = checkImages[suite] ?? "";
   // Keep file names and case titles out of the Make and shell command syntax.
   const payload = Buffer.from(JSON.stringify(target)).toString("base64");
+  if (suite === "artifact") return runArtifact(target, payload);
   return command("make", [
     "check",
     `CHECK_IMAGE=${image}`,
@@ -772,7 +865,8 @@ function runTargetHost(target) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
-    if (args[0] === "--container") process.exitCode = runContainer(args[1]);
+    if (args[0] === "--preliminary") await preliminary(args[1]);
+    else if (args[0] === "--container") process.exitCode = runContainer(args[1]);
     else if (args[0] === "--target") {
       const target = JSON.parse(Buffer.from(args[1], "base64").toString("utf8"));
       process.exitCode = runContainer(target.suite, target);

@@ -12,15 +12,28 @@ function child(directory: FileHandle, name: string) {
   return `/proc/self/fd/${directory.fd}/${name}`;
 }
 
-function openRoot(projectRoot: string) {
+export type PluginRoot = string | { cwd: string; id: string };
+
+async function openRoot(root: PluginRoot) {
+  const projectRoot = typeof root === "string" ? root : root.cwd;
   if (process.platform !== "linux" || !isAbsolute(projectRoot)) {
     throw new Error("Plugin reading requires an absolute Linux project root");
   }
-  return open(projectRoot, directoryFlags);
+  const directory = await open(projectRoot, directoryFlags);
+  try {
+    if (typeof root !== "string") {
+      const { dev, ino } = await directory.stat({ bigint: true });
+      if (root.id !== dev + ":" + ino) throw new Error("Plugin workspace changed.");
+    }
+    return directory;
+  } catch (error) {
+    await directory.close();
+    throw error;
+  }
 }
 
 async function openBundle<T>(
-  projectRoot: string,
+  projectRoot: PluginRoot,
   bundle: string,
   read: (directory: FileHandle) => Promise<T>,
 ) {
@@ -31,7 +44,7 @@ async function openBundle<T>(
   return await read(directory);
 }
 
-export async function listPluginBundles(projectRoot: string): Promise<string[]> {
+export async function listPluginBundles(projectRoot: PluginRoot): Promise<string[]> {
   await using root = await openRoot(projectRoot);
   const pluginsPath = child(root, "plugins");
   // Only absence of the catalog entry itself is an empty catalog.
@@ -81,7 +94,7 @@ export async function readPluginManifest(projectRoot: string, bundle: string): P
   );
 }
 
-export async function readPluginSnapshot(projectRoot: string, id: string) {
+export async function readPluginSnapshot(projectRoot: PluginRoot, id: string) {
   return openBundle(projectRoot, id, (directory) => readBundleSnapshot(directory, id));
 }
 

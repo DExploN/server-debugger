@@ -211,7 +211,7 @@ export async function prepareProject(
   const workspace = await projectWorkspace(packaged, process.cwd(), env);
   const installation = await projectInstallation(workspace.cwd, admission, env);
   const { settings } = await readProjectSettings(workspace, installation.codexHome);
-  return { settings, context: projectContext(workspace, installation) };
+  return { settings, workspace, context: projectContext(workspace, installation) };
 }
 
 export function diagnosticHost(context: AgentContext, tools?: DiagnosticCatalog) {

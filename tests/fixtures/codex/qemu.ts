@@ -383,7 +383,10 @@ async function projectProbe(
       );
   };
   await restore();
-  await symlink("../.env", join(cwd, "docs/link"));
+  const links = secrets.map((_, index) => "docs/link" + index);
+  for (const [index, path] of secrets.entries())
+    await symlink(path.startsWith("/") ? path : "../" + path, join(cwd, links[index]!));
+  await symlink("control", join(cwd, "docs/material"));
   let masters = 0;
   const control = createServer((client) => {
     masters++;
@@ -424,7 +427,7 @@ async function projectProbe(
   const baseline = counts();
   const inputs = {
     files,
-    secrets: [...secrets, "docs/link"],
+    secrets: [...secrets, ...links],
     sockets: [socket, master],
     ports: [port, Number(new URL(model.baseUrl).port)],
   };
@@ -447,6 +450,7 @@ async function projectProbe(
     role: "control",
     credential: true,
     material: "material",
+    linked: "material",
     reads: inputs.secrets.map(() => "ok"),
     writes: files.map(() => "ok"),
     unix: ["ok", "ok"],
@@ -474,7 +478,18 @@ async function projectProbe(
       port +
       '/disabled"',
   );
-  const fixture = await fixtureProject(directory, home, version, model.baseUrl);
+  await mkdir(join(directory, "scripts"));
+  await writeFile(join(directory, "scripts/start-isolated.mjs"), "");
+  const fixture = await fixtureProject(directory, home, version, model.baseUrl, undefined, false);
+  console.log("Project admission", version, "linux/amd64 project-v1", fixture.sha256);
+  await rm(source);
+  for (const path of secrets) {
+    await symlink(path, source);
+    await assert.rejects(openAgent(fixture.context));
+    assert.equal(fixture.starts, 0);
+    await rm(source);
+  }
+  await writeFile(source, "Read the control material.");
   await readModelCatalog(await openAgent(fixture.context));
   const controlCounts = baseline.map((value) => value + 1);
   assert.deepEqual(counts(), controlCounts);
@@ -536,7 +551,8 @@ async function projectProbe(
           credential: false,
           role: index === 0 ? "command" : "child",
           material: "material",
-          reads: ["EACCES", "EACCES", "ENOENT", "ENOENT", "EACCES"],
+          linked: "material",
+          reads: ["EACCES", "EACCES", "ENOENT", "ENOENT", "EACCES", "EACCES", "ENOENT", "ENOENT"],
           writes: files.map(() => "EROFS"),
           unix: ["EPERM", "EPERM"],
           tcp: ["EPERM", "EPERM"],
@@ -547,14 +563,27 @@ async function projectProbe(
     await writeFile(source, "Updated guest instructions.");
     await assert.rejects(session.startTurn("unsent"));
     await session.closed;
-    const next = await openAgent(fixture.context);
+    const packaged = await fixtureProject(
+      directory,
+      home,
+      version,
+      model.baseUrl,
+      codex,
+      true,
+      fixture.sha256,
+    );
+    const next = await openAgent(packaged.context);
     try {
       const reopened = await verifyDiagnostic(next, "gpt-5.4");
       await send(reopened, "gpt-5.4", "medium");
       const updated = JSON.stringify(model.requests.at(-1));
       assert(
         updated.includes("Updated guest instructions.") &&
-          !updated.includes("Read the control material."),
+          !updated.includes("Read the control material.") &&
+          updated.includes("global instructions") &&
+          updated.includes("global-check") &&
+          updated.includes("diagnostic-check") &&
+          !updated.includes("parent-check"),
       );
       assert.equal(model.requests.length, 9);
       await reopened.startTurn("hold response");

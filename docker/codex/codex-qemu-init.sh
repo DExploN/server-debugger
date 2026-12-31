@@ -25,7 +25,7 @@ if [ -f /etc/server-debugger-codex-version ]; then
 fi
 cd /workspace
 result=0
-/bin/busybox timeout 65 /usr/local/bin/node -e '
+/bin/busybox timeout 90 /usr/local/bin/node -e '
   process.setgroups([1000]);
   process.setgid(1000);
   process.setuid(1000);

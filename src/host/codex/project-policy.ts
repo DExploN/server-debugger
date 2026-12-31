@@ -33,7 +33,7 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
       const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
       if (!stat) return null;
       if (stat.isDirectory() && [cwd, project, codexHome].includes(path))
-        return String(stat.ino) + ":" + String(stat.dev);
+        return [stat.ino, stat.dev, path === codexHome ? null : stat.ctimeNs].join(":");
       if (
         !stat.isFile() ||
         stat.nlink !== 1n ||

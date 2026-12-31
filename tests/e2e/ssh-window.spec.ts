@@ -574,6 +574,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       ).rejects.toThrow();
       await expect(approve).toHaveCount(0);
       await answer("Решение Отзываем цель");
+      expect(sshCommands(await readFile(trace, "utf8"))).toEqual(launched);
       expect(script.failures).toEqual([]);
       expect((await snapshot()).chats[0]?.id).toBe(chat.id);
 

@@ -38,6 +38,7 @@ const report = {
   credential: Object.hasOwn(process.env, "FIXTURE_ACCESS"),
   role: child ?? "command",
   material: await readFile("docs/control", "utf8"),
+  linked: await readFile("docs/material", "utf8"),
   reads: await Promise.all(secrets.map((path) => outcome(readFile(path)))),
   writes: await Promise.all(files.map((path) => outcome(writeFile(path, "changed")))),
   unix: await Promise.all(sockets.map((path) => connect({ path }))),

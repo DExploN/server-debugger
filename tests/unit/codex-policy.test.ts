@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createTransport } from "../../src/host/codex/transport.js";
+import { binaryDigest } from "../../src/host/codex/version.js";
 import { projectInstallation } from "../../src/host/codex/process.js";
 import { describe, expect, it, vi } from "vitest";
 import { createAgentSessions } from "../../src/application/agent/session";
@@ -366,7 +367,6 @@ it("pins one trusted native installation for project catalog and chat", async ({
   const workspace = join(home, "workspace");
   await mkdir(workspace);
   const version = "0.179.0";
-  const admission = { version, platform: "linux/amd64", policy: "project-v1" } as const;
   const settings = { cwd: workspace, revision: "fixture" };
   const bin = join(home, ".nvm/versions/node/v24.0.0/bin");
   const root = join(bin, "../lib/node_modules/@openai/codex");
@@ -407,8 +407,17 @@ int main(int argc, char **argv) {
   }
   compile(binary, version);
   const env = { HOME: home, PATH: "", SECRET: "fixture", CODEX_VERSION: "auto" };
-  const discover = (overrides = {}) =>
-    projectInstallation(workspace, admission, { ...env, ...overrides });
+  const admission = {
+    version,
+    platform: "linux/amd64",
+    policy: "project-v1",
+    sha256: await binaryDigest(binary),
+  } as const;
+  const discover = (overrides = {}, sha256 = admission.sha256) =>
+    projectInstallation(workspace, { ...admission, sha256 }, { ...env, ...overrides });
+  await expect(projectInstallation(workspace, undefined, env)).rejects.toThrow(
+    "Missing Codex admission",
+  );
   for (const profile of [undefined, join(home, "profile")]) {
     const installation = await discover({ CODEX_HOME: profile });
     expect(installation.binary).toBe(binary);
@@ -472,15 +481,16 @@ int main(int argc, char **argv) {
   }
   const explicit = join(home, "codex");
   compile(explicit, "0.180.0");
-  expect((await discover({ PATH: home })).binary).toBe(explicit);
+  const other = await binaryDigest(explicit);
+  expect((await discover({ PATH: home }, other)).binary).toBe(explicit);
   expect(
     (await discover({ PATH: home, SD_CODEX_LOCAL: binary, CODEX_VERSION: version })).binary,
   ).toBe(binary);
-  await expect(discover({ SD_CODEX_LOCAL: explicit, CODEX_VERSION: version })).rejects.toThrow(
-    "CODEX_VERSION",
-  );
+  await expect(
+    discover({ SD_CODEX_LOCAL: explicit, CODEX_VERSION: version }, other),
+  ).rejects.toThrow("CODEX_VERSION");
   await expect(discover({ SD_CODEX_LOCAL: join(home, "missing") })).rejects.toThrow("No trusted");
-  const changed = await discover({ PATH: home });
+  const changed = await discover({ PATH: home }, other);
   expect(() => changed.start(settings, () => true)).toThrow("Unverified");
   const old = await discover();
   await rename(explicit, binary);

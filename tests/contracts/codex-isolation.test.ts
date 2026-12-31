@@ -1,6 +1,6 @@
 import { fixtureProject } from "../fixtures/codex/project.js";
 import { turn, sandbox, signedIn } from "../fixtures/codex/policy-peer.js";
-import { readCodexVersion } from "../../src/host/codex/version.js";
+import { binaryDigest, readCodexVersion } from "../../src/host/codex/version.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants, existsSync, readFileSync, statSync } from "node:fs";
@@ -12,6 +12,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -916,6 +917,21 @@ test("project catalog rejects untrusted or executable sources before startup and
   expect(await readFile(config, "utf8")).toBe(trust);
 });
 
+test("project refuses a restored settings directory before the next RPC", async () => {
+  const { fixture, cwd, model } = await projectFixture();
+  const port = await openAgent(fixture.context);
+  onTestFinished(() => port.close());
+  const path = join(cwd, ".codex");
+  await rename(path, path + "-saved");
+  await mkdir(path);
+  await writeFile(join(path, "config.toml"), 'model="temporary"');
+  await rm(path, { recursive: true });
+  await rename(path + "-saved", path);
+  await expect(readModelCatalog(port)).rejects.toThrow();
+  expect(fixture.calls.some(({ method }) => method === "model/list")).toBe(false);
+  expect(model.connections).toBe(0);
+});
+
 test("project chat rechecks policy and keeps model selection across turns", async () => {
   const { fixture, cwd, config, model } = await projectFixture();
   await writeFile(
@@ -998,7 +1014,12 @@ test("project catalog discards a pending reply after trust is withdrawn", async 
   const { root, home, profile, config } = await projectFixture();
   const { settings, context } = await prepareProject(
     true,
-    { version: await readCodexVersion(binary), platform: "linux/amd64", policy: "project-v1" },
+    {
+      sha256: await binaryDigest(binary),
+      version: await readCodexVersion(binary),
+      platform: "linux/amd64",
+      policy: "project-v1",
+    },
     { HOME: home, CODEX_HOME: profile, SD_PLUGIN_PROJECT: root, SD_CODEX_LOCAL: binary },
   );
   expect(settings).toMatchObject({ model: "gpt-5.4", model_reasoning_effort: "high" });

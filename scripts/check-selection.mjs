@@ -8,6 +8,7 @@ const testFiles = {
   unit: /^tests\/(?:unit|contracts)\/(?:[\w-]+\/)*[\w.-]+\.test\.ts$/,
   ui: /^tests\/ui\/(?:[\w-]+\/)*[\w.-]+\.test\.tsx$/,
   desktop: playwrightFile,
+  artifact: /^tests\/e2e\/artifact\.spec\.ts$/,
   "codex-isolation": /^tests\/contracts\/codex-isolation\.test\.ts$/,
 };
 

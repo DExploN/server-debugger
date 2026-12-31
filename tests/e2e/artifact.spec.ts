@@ -1,6 +1,18 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  appendFile,
+  chmod,
+  copyFile,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { _electron, expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
@@ -339,3 +351,210 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   expect(await readFile(join(profile, "targets.json"), "utf8")).toBe(oldTargets);
   expect(await readFile(join(profile, "config"), "utf8")).toBe(oldConfig);
 });
+
+if (process.env.SD_PROJECT_CASE)
+  test("checks project diagnostics from source and package", async ({ profile }) => {
+    test.setTimeout(60000);
+    const packaged = process.env.SD_PROJECT_CASE !== "source";
+    const base = dirname(profile);
+    const project = join(base, "fixture");
+    const workspace = join(project, "workspace");
+    const env = await privateDesktopEnv(profile);
+    const home = env.HOME!;
+    const codex = join(home, packaged ? "custom" : ".codex");
+    const cli = "/usr/lib/server-debugger/codex";
+    const options = {
+      executablePath: packaged
+        ? join(packagePath, "start")
+        : join(process.env.ELECTRON_OVERRIDE_DIST_PATH!, "electron"),
+      args: packaged ? [] : [join(process.env.SD_OUT!, "dist/main/index.cjs")],
+      cwd: packaged ? base : project,
+      env: {
+        ...env,
+        SD_PLUGIN_PROJECT: project,
+        ...(packaged
+          ? { CODEX_HOME: codex, SD_CODEX_LOCAL: cli }
+          : { PATH: "/usr/lib/server-debugger:" + env.PATH }),
+      },
+    };
+    function rejected(reason: RegExp, binary = cli) {
+      const result = spawnSync(options.executablePath, ["--no-sandbox", ...options.args], {
+        cwd: options.cwd,
+        env: { ...options.env, SD_CODEX_LOCAL: binary },
+        encoding: "utf8",
+        timeout: 8000,
+        killSignal: "SIGKILL",
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(reason);
+    }
+    if (process.env.SD_PROJECT_CASE === "missing") {
+      rejected(/ENOENT.*preliminary.json/);
+      return;
+    }
+    const manifest = JSON.parse(
+      await readFile(
+        packaged ? join(packagePath, "hostname.json") : "plugins/hostname/plugin.json",
+        "utf8",
+      ),
+    );
+    for (const dir of [
+      codex,
+      join(home, ".ssh"),
+      join(project, "scripts"),
+      join(project, ".git"),
+      join(workspace, ".codex"),
+      join(project, "plugins/hostname"),
+    ])
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+    await writeFile(join(project, "scripts/start-isolated.mjs"), "");
+    await writeFile(
+      join(project, "plugins/hostname/plugin.json"),
+      JSON.stringify({ ...manifest, name: "Parent" }),
+    );
+    await writeFile(join(home, ".ssh/config"), "Host probe\n  HostName probe.invalid\n");
+    const trust = [project, workspace]
+      .map((path) => '[projects."' + path + '"]\ntrust_level="trusted"')
+      .join("\n");
+    await writeFile(join(codex, "config.toml"), trust);
+    const plugins = join(workspace, "plugins");
+    const bundle = join(plugins, "hostname");
+    const write = (name: string) =>
+      writeFile(join(bundle, "plugin.json"), JSON.stringify({ ...manifest, name }));
+    for (const configured of [true, false]) {
+      await writeFile(
+        join(workspace, ".codex/config.toml"),
+        configured ? 'model="alternate"\nmodel_reasoning_effort="high"' : "",
+      );
+      const desktop = await _electron.launch({
+        ...options,
+        chromiumSandbox: false,
+        env: { ...options.env, SD_CODEX_MODEL: configured ? "fixture" : "alternate" },
+      });
+      try {
+        const page = await desktop.firstWindow({ timeout: 8000 });
+        expect(await desktop.evaluate(({ app }) => app.isPackaged)).toBe(packaged);
+        const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
+        if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+        await page.locator("button.new-chat").click({ timeout: 5000 });
+        const input = page.getByRole("textbox", { name: "Сообщение" });
+        await expect(input).toBeVisible();
+        const expected = configured
+          ? { id: "alternate", effort: "high" }
+          : { id: "fixture", effort: "medium" };
+        await expect
+          .poll(async () => (await page.evaluate(() => window.ide.snapshot())).chats[0]?.model)
+          .toMatchObject(expected);
+        await expect(
+          page.getByRole("button", {
+            name: "Модель чата: " + expected.id + ", " + expected.effort,
+          }),
+        ).toBeVisible();
+        const inspect = (previous?: string) =>
+          desktop.evaluate(
+            (_electron, revision) =>
+              (
+                globalThis as unknown as {
+                  inspectHostname(previous?: string): {
+                    name: string;
+                    revision: string;
+                    current: boolean;
+                  };
+                }
+              ).inspectHostname(revision),
+            previous,
+          );
+        expect((await inspect()).name).toBe("Hostname");
+        if (configured) {
+          await mkdir(bundle, { recursive: true });
+          await write("Diagnostic");
+          await expect.poll(inspect).toMatchObject({ name: "Diagnostic" });
+          const first = await inspect();
+          await write("Updated");
+          await expect.poll(inspect).toMatchObject({ name: "Updated" });
+          expect(first.current).toBe(true);
+          const updated = await inspect(first.revision);
+          expect(updated.revision).not.toBe(first.revision);
+          expect(updated.current).toBe(false);
+          await rm(plugins, { recursive: true });
+          await expect
+            .poll(() => inspect(updated.revision))
+            .toMatchObject({ name: "Hostname", current: false });
+        }
+        await page.getByRole("button", { name: "Серверы", exact: true }).click();
+        await page.getByRole("checkbox", { name: "probe", exact: true }).check();
+        await page.getByRole("button", { name: "Применить", exact: true }).click();
+
+        if (configured) {
+          await mkdir(bundle, { recursive: true });
+          await write("Original");
+          await expect.poll(inspect).toMatchObject({ name: "Original" });
+          const original = await inspect();
+          const saved = join(project, "original");
+          await rename(workspace, saved);
+          await mkdir(bundle, { recursive: true });
+          await mkdir(join(workspace, ".codex"));
+          await writeFile(join(workspace, ".codex/config.toml"), "");
+          await write("Replacement");
+          await expect
+            .poll(() => inspect(original.revision))
+            .toMatchObject({ name: "Hostname", current: false });
+          await input.fill("workspace changed");
+          await input.press("Enter");
+          await expect(page.getByText(/Не удалось отправить сообщение/)).toBeVisible();
+          await expect(input).toHaveValue("workspace changed");
+          await expect(access(join(profile, "selection"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+          await rm(workspace, { recursive: true });
+          await rename(saved, workspace);
+          await rm(plugins, { recursive: true });
+        }
+        for (const marker of ["trust", "free", "native"]) {
+          const draft = "test draft " + marker;
+          await input.fill(draft);
+          const flag = join(profile, marker);
+          if (marker === "trust") await writeFile(join(codex, "config.toml"), "");
+          else await writeFile(flag, "");
+          await input.press("Enter");
+          await expect(page.getByText(/Не удалось отправить сообщение/)).toBeVisible();
+          await expect(input).toHaveValue(draft);
+          if (marker === "trust") await writeFile(join(codex, "config.toml"), trust);
+          else await rm(flag);
+          if (marker === "native") {
+            expect(await readFile(join(profile, "refusal"), "utf8")).toMatch(
+              /sandbox|namespace|bwrap/i,
+            );
+            await rm(join(profile, "refusal"));
+          }
+          await expect(access(join(profile, "selection"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+        }
+        await input.press("Enter");
+        await expect(input).toHaveValue("");
+        expect(JSON.parse(await readFile(join(profile, "selection"), "utf8"))).toEqual([
+          expected.id,
+          expected.effort,
+        ]);
+        await rm(join(profile, "selection"));
+      } finally {
+        await desktop.close();
+      }
+    }
+    if (packaged) {
+      const changed = join(base, "replacement");
+      await copyFile(cli, changed);
+      await chmod(changed, 0o700);
+      await appendFile(changed, Buffer.of(0));
+      const version = (file: string) =>
+        spawnSync(file, ["--version"], { encoding: "utf8", env }).stdout.trim();
+      expect(version(cli)).toMatch(/^codex-cli /);
+      expect(version(changed)).toBe(version(cli));
+      rejected(/Unverified Codex binary/, changed);
+    }
+    await rename(workspace, join(project, "saved"));
+    rejected(/Missing or invalid Codex workspace/);
+    await symlink(project, workspace);
+    rejected(/Missing or invalid Codex workspace/);
+  });

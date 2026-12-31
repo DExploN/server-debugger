@@ -1,3 +1,4 @@
+import { binaryDigest } from "../../../src/host/codex/version.js";
 import assert from "node:assert/strict";
 import {
   projectContext,
@@ -18,6 +19,8 @@ export async function fixtureProject(
   version: string,
   baseUrl: string,
   codexHome?: string,
+  packaged = true,
+  expectedDigest?: string,
 ) {
   const env = {
     HOME: home,
@@ -26,10 +29,11 @@ export async function fixtureProject(
     SD_CODEX_LOCAL: CODEX_BINARY,
     ...(codexHome && { CODEX_HOME: codexHome }),
   };
-  const workspace = await projectWorkspace(true, root, env);
+  const workspace = await projectWorkspace(packaged, root, env);
+  const sha256 = expectedDigest ?? (await binaryDigest(CODEX_BINARY));
   const installation = await projectInstallation(
     workspace.cwd,
-    { version, platform: "linux/amd64", policy: "project-v1" },
+    { version, sha256, platform: "linux/amd64", policy: "project-v1" },
     env,
   );
   const routing = {
@@ -163,6 +167,7 @@ export async function fixtureProject(
   };
   return {
     context,
+    sha256,
     calls,
     get starts() {
       return starts;

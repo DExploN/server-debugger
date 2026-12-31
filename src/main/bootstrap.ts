@@ -51,13 +51,20 @@ import shippedFindmnt from "../../plugins/findmnt/plugin.json";
 import shippedStat from "../../plugins/stat/plugin.json";
 import shippedGetfacl from "../../plugins/getfacl/plugin.json";
 
-async function startDesktop(diagnostics?: Awaited<ReturnType<typeof prepareProject>>) {
+export async function startDesktop(
+  prepare?: () => ReturnType<typeof prepareProject>,
+  observe?: (
+    catalog: ReturnType<typeof createCatalog>,
+    session: ReturnType<typeof createSession>,
+  ) => void,
+) {
   prepareDesktop();
   if (!app.requestSingleInstanceLock()) {
     app.quit();
     return;
   }
   await app.whenReady();
+  const diagnostics = await prepare?.();
   const sessionId = randomUUID();
   const home = app.getPath("home");
   const reportSudoError = (error: unknown) =>
@@ -182,9 +189,13 @@ async function startDesktop(diagnostics?: Awaited<ReturnType<typeof prepareProje
       sandbox: resolve(__dirname, "../workers/sandbox.node"),
     });
   // Launchers keep the trusted checkout as cwd even when the bundle is in SD_OUT.
-  const projectRoot = app.isPackaged ? (process.env.SD_PLUGIN_PROJECT ?? "") : process.cwd();
+  const projectRoot =
+    diagnostics?.settings.cwd ??
+    (app.isPackaged ? (process.env.SD_PLUGIN_PROJECT ?? "") : process.cwd());
   const sourceRoot = await lstat(
-    app.isPackaged ? projectRoot : join(projectRoot, "scripts", "start-isolated.mjs"),
+    diagnostics || app.isPackaged
+      ? projectRoot
+      : join(projectRoot, "scripts", "start-isolated.mjs"),
   ).catch(() => undefined);
   const build = app.isPackaged
     ? (input: SourceSet) => buildPlugin(input, app.getAppPath())
@@ -218,9 +229,10 @@ async function startDesktop(diagnostics?: Awaited<ReturnType<typeof prepareProje
   });
   const invokeTool = createToolInvoker(catalog, execute, { session });
   const project =
-    isAbsolute(projectRoot) && (app.isPackaged ? sourceRoot?.isDirectory() : sourceRoot?.isFile())
+    isAbsolute(projectRoot) &&
+    (diagnostics || app.isPackaged ? sourceRoot?.isDirectory() : sourceRoot?.isFile())
       ? {
-          projectRoot,
+          projectRoot: diagnostics?.workspace ?? projectRoot,
           build,
           report: (id: string, reason: string) =>
             console.warn(id ? `Plugin ${id}: ${reason}` : `Plugin catalog: ${reason}`),
@@ -232,6 +244,7 @@ async function startDesktop(diagnostics?: Awaited<ReturnType<typeof prepareProje
     project,
     plugins ? plugins.runPlugin : undefined,
   );
+  observe?.(catalog, session);
   const localCodex = process.env.SD_CODEX_LOCAL;
   const codex = diagnostics
     ? diagnosticHost(diagnostics.context, tools)
@@ -291,7 +304,9 @@ async function startDesktop(diagnostics?: Awaited<ReturnType<typeof prepareProje
 app.once("window-all-closed", () => {
   // startDesktop waits for session cleanup before quitting.
 });
-startDesktop().catch((error: unknown) => {
-  console.error(error);
-  app.exit(1);
-});
+declare const __PROJECT_TEST__: string | false;
+if (!__PROJECT_TEST__)
+  startDesktop().catch((error: unknown) => {
+    console.error(error);
+    app.exit(1);
+  });
