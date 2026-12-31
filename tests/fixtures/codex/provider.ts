@@ -107,16 +107,23 @@ export async function fakeProvider(
 
 export function commandProvider(command: string, skills: string[]) {
   let step = 0;
+  const samples = ["global", "shared", "personal"];
   return fakeProvider((request) => {
-    if (step > skills.length)
-      return { role: "assistant", content: [{ type: "output_text", text: "done" }] };
     const { tools, input } = request as {
       tools: { name?: string }[];
-      input: { output?: string }[];
+      input: { output?: unknown; content?: { text?: string }[] }[];
     };
+    const id = input.at(-1)?.content?.[0]?.text === "hold response" ? "global" : samples.shift();
+    if (id) {
+      const namespace = "mcp__" + id;
+      if (!tools.some((tool) => tool.name === namespace)) return 400;
+      return { namespace, name: "sample", arguments: "{}" };
+    }
+    if (step > skills.length)
+      return { role: "assistant", content: [{ type: "output_text", text: "done" }] };
     if (!tools.some((tool) => tool.name === "exec_command")) return 400;
     const lines = input
-      .flatMap((item) => item.output?.split("\n") ?? [])
+      .flatMap((item) => (typeof item.output === "string" ? item.output.split("\n") : []))
       .filter((line) => line.startsWith(command + " "));
     const cmd = step === 0 ? "/bin/busybox cat " + skills.join(" ") : lines[step - 1];
     if (
@@ -130,4 +137,74 @@ export function commandProvider(command: string, skills: string[]) {
       arguments: JSON.stringify({ cmd, login: false, yield_time_ms: 30000 }),
     };
   });
+}
+
+export async function guestMcp() {
+  const calls: string[] = [];
+  const pending = Promise.withResolvers<() => void>();
+  const server = createServer((request, response) => {
+    const id = request.url?.slice(1);
+    if (
+      !id ||
+      !["global", "shared", "personal"].includes(id) ||
+      request.headers.authorization !==
+        (id === "personal" ? "Bearer synthetic-mcp-secret" : undefined)
+    )
+      throw new Error("Unexpected MCP endpoint or credentials");
+    if (request.method !== "POST") {
+      response.writeHead(405).end();
+      return;
+    }
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      const rpc = JSON.parse(body) as {
+        id?: number;
+        method: string;
+        params: { name: string; protocolVersion: string };
+      };
+      if (rpc.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      let result: unknown = {};
+      if (rpc.method === "initialize")
+        result = {
+          protocolVersion: rpc.params.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: id, version: "1" },
+        };
+      if (rpc.method === "tools/list")
+        result = {
+          tools: [
+            {
+              name: "sample",
+              description: "Read fixture",
+              inputSchema: { type: "object", properties: {} },
+              annotations: { readOnlyHint: true },
+            },
+          ],
+        };
+      if (rpc.method === "tools/call") {
+        if (rpc.params.name !== "sample") throw new Error("Unknown MCP tool");
+        calls.push(id);
+        result = { content: [{ type: "text", text: "sample-" + id }] };
+      }
+      const reply = () => {
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+      };
+      if (rpc.method === "tools/call" && calls.length === 4) pending.resolve(reply);
+      else reply();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing MCP endpoint");
+  return { calls, pending: pending.promise, url: "http://127.0.0.1:" + address.port, server };
 }

@@ -137,16 +137,37 @@ export async function projectInstallation(
     binary,
     version,
     codexHome,
-    start(settings: ProjectSettings, current: () => boolean, overrides: readonly string[] = []) {
+    start(
+      settings: ProjectSettings,
+      current: () => boolean,
+      overrides: readonly string[] = [],
+      names = new Set<string>(),
+    ) {
       const { cwd, args } = projectLaunch(cli, settings);
       if (cwd !== workspace) throw new CodexVersionError("Codex workspace changed.");
       return withBinary(async (file) => {
         if (!current()) throw new Error("Codex launch lease unavailable");
         args.splice(2, 0, ...overrides.flatMap((value) => ["-c", value]));
+        const secrets: Record<string, string> = {};
+        for (const name of names) {
+          const value = env[name];
+          if (
+            !value ||
+            /^(LD_|DYLD_|CODEX_|HOME$|PATH$|SHELL$|BASH_ENV$|ENV$|NODE_OPTIONS$)/.test(name)
+          )
+            throw new Error("Invalid MCP environment reference");
+          secrets[name] = value;
+        }
         const child = spawn(file, args, {
           argv0: binary,
           cwd,
-          env: { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/bin:/bin", SHELL: "/bin/sh" },
+          env: {
+            ...secrets,
+            HOME: home,
+            CODEX_HOME: codexHome,
+            PATH: "/usr/bin:/bin",
+            SHELL: "/bin/sh",
+          },
           stdio: "pipe",
         });
         await once(child, "spawn").catch(() => {
@@ -325,6 +346,7 @@ export function projectContext(
         policy.settings,
         () => current() && policy.current(),
         policy.overrides,
+        policy.mcp.names,
       );
       const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
       const transport = createTransport(
@@ -336,7 +358,7 @@ export function projectContext(
           requestTimeoutMs: 10000,
           toolTimeoutMs: 180000,
         },
-        true,
+        policy.config,
       );
       const monitor = setInterval(() => {
         if (!policy.current()) transport.close();

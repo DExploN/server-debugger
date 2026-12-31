@@ -1,7 +1,7 @@
 import { Buffer, constants as bufferConstants } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
-import { TextDecoder } from "node:util";
+import { isDeepStrictEqual, TextDecoder } from "node:util";
 import {
   decodeFrame,
   decodeReply,
@@ -244,7 +244,12 @@ export type Transport = {
   close(): void;
 };
 
-export function createTransport(io: Stdio, limits: FrameLimits, project = false): Transport {
+export function createTransport(
+  io: Stdio,
+  limits: FrameLimits,
+  projectConfig?: Record<string, unknown>,
+): Transport {
+  const config = structuredClone(projectConfig);
   const { requestTimeoutMs, toolTimeoutMs = requestTimeoutMs, maxOutgoingFrames } = limits;
   if (
     [requestTimeoutMs, toolTimeoutMs].some(
@@ -414,7 +419,13 @@ export function createTransport(io: Stdio, limits: FrameLimits, project = false)
     closed: completion.promise,
     async request(input, current) {
       if (closed) throw closed;
-      const frame = decodeRequest(input, project);
+      const frame = decodeRequest(input, !!config);
+      if (
+        config &&
+        frame.method === "thread/start" &&
+        !("config" in frame.params && isDeepStrictEqual(frame.params.config, config))
+      )
+        throw new ProtocolError("FRAME");
       const { id, method } = frame;
       if (method === "initialize" ? handshake !== "new" : handshake !== "ready") {
         throw new ProtocolError("FRAME");

@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { projectMcp } from "./project-mcp.js";
 import { readProjectSettings } from "./settings.js";
 import { CodexVersionError } from "./version.js";
 
@@ -45,7 +46,9 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
   const before = stamp();
   const { settings, layers } = await readProjectSettings(workspace, codexHome);
   const [profile, shared, local] = layers;
-  if (layers.some((layer) => Object.keys(layer.mcp).length)) throw new Error("Unsupported MCP");
+  const mcp = projectMcp(layers);
+  const active = mcp.overrides.length > 0;
+  const include_only = ["HOME", "PATH", "SHELL"];
   const projects = profile.values.projects;
   const trust = projects && typeof projects === "object" ? Reflect.get(projects, cwd) : undefined;
   if (!trust || typeof trust !== "object" || Reflect.get(trust, "trust_level") !== "trusted")
@@ -73,11 +76,14 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
   };
   const flags = {
     ...top,
+    ...(active && { mcp_servers: mcp.servers, shell_environment_policy: { include_only } }),
     project_root_markers: [],
     features,
     permissions: { diagnostic: { filesystem, network: { enabled: false } } },
   };
   const overrides = [
+    ...mcp.overrides,
+    ...(active ? ["shell_environment_policy.include_only=" + JSON.stringify(include_only)] : []),
     ...Object.entries(top).map(([key, value]) => key + "=" + JSON.stringify(value)),
     ...Object.keys(features).map((key) => "features." + key + "=false"),
     "permissions.diagnostic.filesystem={" +
@@ -99,11 +105,15 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
     overrides,
     current,
     flags,
-    config: local.defaults,
+    mcp,
+    config: { ...local.defaults, ...(active && { mcp_servers: mcp.servers }) },
     sources: sources.filter((_, index) => before[firstSource + index] !== null),
     layers: [
       { name: { type: "sessionFlags" }, config: flags },
-      { name: { type: "project", dotCodexFolder: project }, config: { ...shared.values } },
+      {
+        name: { type: "project", dotCodexFolder: project },
+        config: structuredClone(shared.values),
+      },
       {
         name: { type: "user", file: join(codexHome, "config.toml"), profile: null },
         config: structuredClone(profile.values),

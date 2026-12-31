@@ -21,6 +21,7 @@ export async function fixtureProject(
 ) {
   const env = {
     HOME: home,
+    FIXTURE_ACCESS: "synthetic-mcp-secret",
     SD_PLUGIN_PROJECT: root,
     SD_CODEX_LOCAL: CODEX_BINARY,
     ...(codexHome && { CODEX_HOME: codexHome }),
@@ -43,15 +44,29 @@ export async function fixtureProject(
   let starts = 0;
   const real = projectContext(workspace, {
     ...installation,
-    start(settings, current, overrides = []) {
+    async start(settings, current, overrides = [], names) {
       starts++;
-      return installation.start(settings, current, [
-        ...overrides,
-        'model_provider="fixture"',
-        ...Object.entries(routing).map(
-          ([k, v]) => "model_providers.fixture." + k + "=" + JSON.stringify(v),
-        ),
-      ]);
+      const child = await installation.start(
+        settings,
+        current,
+        [
+          ...overrides,
+          'model_provider="fixture"',
+          ...Object.entries(routing).map(
+            ([k, v]) => "model_providers.fixture." + k + "=" + JSON.stringify(v),
+          ),
+        ],
+        names,
+      );
+      for (const stream of [child.stdout, child.stderr]) {
+        let tail = "";
+        stream.on("data", (chunk: Buffer) => {
+          const text = tail + chunk.toString();
+          assert(!text.includes(env.FIXTURE_ACCESS), "MCP credential in App Server output");
+          tail = text.slice(-env.FIXTURE_ACCESS.length);
+        });
+      }
+      return child;
     },
   });
   const context: AgentContext = {

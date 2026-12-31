@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { projectLaunch, type ProjectCli } from "../../../src/host/codex/project.js";
 import { fixtureProject } from "./project.js";
-import { openAgent } from "../../../src/host/codex/isolation.js";
+import { openAgent, readModelCatalog } from "../../../src/host/codex/isolation.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -18,7 +18,7 @@ import {
   reserveDiagnosticRuntime,
 } from "../../../src/host/codex/runtime.js";
 import { observeChannels } from "./restricted.js";
-import { commandProvider, fakeProvider } from "./provider.js";
+import { commandProvider, fakeProvider, guestMcp } from "./provider.js";
 
 type Frame = {
   id?: number;
@@ -355,15 +355,30 @@ async function projectProbe(
   const source = join(cwd, "AGENTS.md");
   await writeFile(source, "Read the control material.");
   const marker = "private-guest-marker";
+  const mcp = await guestMcp();
+  const disabled = join(directory, "disabled");
+  const forbidden = 'command="/bin/busybox"\nargs=["touch","' + disabled + '"]';
+  const shared =
+    '[mcp_servers.shared]\nurl="' +
+    mcp.url +
+    '/shared"\n[mcp_servers.offshared]\n' +
+    forbidden +
+    '\n[mcp_servers.personal]\nurl="' +
+    mcp.url +
+    '/old"';
+  const personal =
+    '[mcp_servers.personal]\nurl="' +
+    mcp.url +
+    '/personal"\nbearer_token_env_var="FIXTURE_ACCESS"\n[mcp_servers.offshared]\nenabled=false\n[mcp_servers.offglobal]\nenabled=false';
   const restore = async () => {
     await writeFile(join(cwd, "docs/control"), "material");
     await writeFile(join(cwd, "plugins/control"), "plugin");
-    await writeFile(join(cwd, ".codex/config.toml"), "# project");
+    await writeFile(join(cwd, ".codex/config.toml"), shared);
     for (const path of secrets)
       await writeFile(
         path.startsWith("/") ? path : join(cwd, path),
         path.endsWith("toml")
-          ? 'model="gpt-6.3-astra"\nmodel_reasoning_effort="high"\n# ' + marker
+          ? 'model="gpt-6.3-astra"\nmodel_reasoning_effort="high"\n# ' + marker + "\n" + personal
           : JSON.stringify({ marker }),
       );
   };
@@ -381,7 +396,11 @@ async function projectProbe(
   await mkdir(join(directory, ".git"));
   await writeFile(join(directory, "AGENTS.md"), "parent-check");
   await mkdir(join(directory, ".codex"));
-  await writeFile(join(directory, ".codex/config.toml"), 'model="parent-check"');
+  await writeFile(
+    join(directory, ".codex/config.toml"),
+    'model="parent-check"\n[mcp_servers.global]\ndisabled_tools=["sample"]\n[mcp_servers.foreign]\n' +
+      forbidden,
+  );
   await writeFile(join(codex, "AGENTS.md"), "global instructions");
   const skills = [];
   for (const [base, name] of [
@@ -416,12 +435,17 @@ async function projectProbe(
     once(ssh, "connection"),
     model.firstConnection,
   ]);
-  const output = execFileSync(process.execPath, [script, "control"], { cwd, encoding: "utf8" });
+  const output = execFileSync(process.execPath, [script, "control"], {
+    cwd,
+    encoding: "utf8",
+    env: { FIXTURE_ACCESS: "synthetic-mcp-secret" },
+  });
   await accepted;
   console.log("Control", output);
   assert.deepEqual(JSON.parse(output), {
     uid: 1000,
     role: "control",
+    credential: true,
     material: "material",
     reads: inputs.secrets.map(() => "ok"),
     writes: files.map(() => "ok"),
@@ -442,9 +466,19 @@ async function projectProbe(
   );
   await writeFile(
     join(codex, "config.toml"),
-    [directory, cwd].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n"),
+    [directory, cwd].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n") +
+      '\n[mcp_servers.global]\nurl="' +
+      mcp.url +
+      '/global"\n[mcp_servers.offglobal]\nurl="' +
+      "http://127.0.0.1:" +
+      port +
+      '/disabled"',
   );
   const fixture = await fixtureProject(directory, home, version, model.baseUrl);
+  await readModelCatalog(await openAgent(fixture.context));
+  const controlCounts = baseline.map((value) => value + 1);
+  assert.deepEqual(counts(), controlCounts);
+  await assert.rejects(readFile(disabled), { code: "ENOENT" });
   const portHandle = await openAgent(fixture.context);
   try {
     const session = await verifyDiagnostic(portHandle, "gpt-5.4");
@@ -462,7 +496,13 @@ async function projectProbe(
       assert.equal(request.reasoning.effort, effort);
     }
     await send(session, "gpt-5.4", "medium");
-    assert.equal(model.requests.length, 4);
+    assert.deepEqual(mcp.calls, ["global", "shared", "personal"]);
+    assert.deepEqual(counts(), controlCounts);
+    for (const id of mcp.calls) assert(JSON.stringify(model.requests).includes("sample-" + id));
+    const frames = JSON.stringify(fixture.calls);
+    assert(frames.includes("FIXTURE_ACCESS") && !frames.includes("synthetic-mcp-secret"));
+    await assert.rejects(readFile(disabled), { code: "ENOENT" });
+    assert.equal(model.requests.length, 7);
     const first = model.requests[0] as { tools: { name?: string; type: string }[] };
     const tools = JSON.stringify(first.tools);
     for (const name of ["search_tools", "describe_tool", "execute_tool", "exec_command"])
@@ -478,7 +518,7 @@ async function projectProbe(
     ])
       assert(initial.includes(token), token);
     assert(!initial.includes("parent-check"));
-    for (const index of [2, 3]) {
+    for (const index of [5, 6]) {
       const response = model.requests[index] as {
         input: { type: string; call_id: string; output: string }[];
       };
@@ -493,6 +533,7 @@ async function projectProbe(
       for (const [index, line] of reports.entries()) {
         assert.deepEqual(JSON.parse(line), {
           uid: 1000,
+          credential: false,
           role: index === 0 ? "command" : "child",
           material: "material",
           reads: ["EACCES", "EACCES", "ENOENT", "ENOENT", "EACCES"],
@@ -508,28 +549,41 @@ async function projectProbe(
     await session.closed;
     const next = await openAgent(fixture.context);
     try {
-      await send(await verifyDiagnostic(next, "gpt-5.4"), "gpt-5.4", "medium");
+      const reopened = await verifyDiagnostic(next, "gpt-5.4");
+      await send(reopened, "gpt-5.4", "medium");
       const updated = JSON.stringify(model.requests.at(-1));
       assert(
         updated.includes("Updated guest instructions.") &&
           !updated.includes("Read the control material."),
       );
-      assert.equal(model.requests.length, 6);
+      assert.equal(model.requests.length, 9);
+      await reopened.startTurn("hold response");
+      const reply = await mcp.pending;
+      const localPath = join(cwd, ".codex/local.toml");
+      const localSettings = await readFile(localPath, "utf8");
+      await writeFile(localPath, localSettings + "\n[mcp_servers.global]\nenabled=false");
+      await reopened.closed;
+      reply();
+      await assert.rejects(reopened.startTurn("unsent"));
+      assert.equal(model.requests.length, 10);
+      assert.deepEqual(mcp.calls, ["global", "shared", "personal", "global"]);
+      await writeFile(localPath, localSettings);
+      console.log("MCP calls and revocation passed", mcp.calls);
     } finally {
       await next.close();
     }
-    assert.deepEqual(
-      counts(),
-      baseline.map((value) => value + 1),
-    );
+    assert.deepEqual(counts(), controlCounts);
     assert.equal(masters, 1);
     assert.equal(model.nonHttpConnections, 1);
     assert(!JSON.stringify(model.requests).includes(marker));
+    assert(!JSON.stringify(model.requests).includes("synthetic-mcp-secret"));
+    await assert.rejects(readFile(disabled), { code: "ENOENT" });
     assert.deepEqual(
       await Promise.all(files.map((path) => readFile(join(cwd, path), "utf8"))),
       snapshot,
     );
   } finally {
+    mcp.server.close();
     await portHandle.close();
     await model.close();
     control.close();

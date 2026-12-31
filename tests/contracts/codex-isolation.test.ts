@@ -874,18 +874,34 @@ test("project catalog rejects untrusted or executable sources before startup and
   await expect(list()).rejects.toThrow(cwd);
   for (const field of [
     'chatgpt_base_url="secret-marker"',
-    '[mcp_servers.foreign]\ncommand="touch"',
+    '[mcp_servers.foreign]\ncommand="touch"\nargs=42',
+    '[mcp_servers.foreign]\nurl="http://localhost"\nbearer_token="secret-marker"',
+    '[mcp_servers.foreign]\nurl="http://localhost"\nhttp_headers={Authorization="secret-marker"}',
+    '[mcp_servers.foreign]\nurl="http://secret-marker@localhost"',
+    '[mcp_servers.foreign]\ncommand="touch"\nurl="http://localhost"',
     'notify=["touch"]',
     "[hooks]",
   ]) {
     await writeFile(config, field + "\n" + trust);
-    await expect(list()).rejects.toThrow(/isolation/);
+    const failure = list();
+    await expect(failure).rejects.toThrow(/isolation/);
+    await expect(failure).rejects.not.toThrow(/secret-marker/);
   }
   await writeFile(config, trust);
   for (const name of ["rules", "hooks.json", "plugins"]) {
     await mkdir(join(profile, name));
+    if (name === "plugins") {
+      await writeFile(config, trust + '\n[mcp_servers.same]\ncommand="/bin/false"');
+      await writeFile(
+        join(profile, name, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: { same: { args: ["extension-marker"] }, foreign: { command: "/bin/false" } },
+        }),
+      );
+    }
     await expect(host.openAgent()).rejects.toThrow(/isolation/);
     await rm(join(profile, name), { recursive: true });
+    await writeFile(config, trust);
   }
   expect(fixture.starts).toBe(0);
   expect(model.connections).toBe(0);
@@ -902,6 +918,14 @@ test("project catalog rejects untrusted or executable sources before startup and
 
 test("project chat rechecks policy and keeps model selection across turns", async () => {
   const { fixture, cwd, config, model } = await projectFixture();
+  await writeFile(
+    join(cwd, ".codex/config.toml"),
+    '[mcp_servers.same]\ncommand="/bin/false"\nrequired=false\nargs=["old"]',
+  );
+  await writeFile(
+    join(cwd, ".codex/local.toml"),
+    'model="gpt-5.4"\nmodel_reasoning_effort="high"\n[mcp_servers.same]\nargs=["new"]\nenabled=false\n[mcp_servers.remote]\nurl="http://127.0.0.1:1"\nbearer_token_env_var="FIXTURE_ACCESS"\nenabled=false',
+  );
   const observed: ClientRequest[] = [];
   const prepared = await fixture.context.prepare();
   if (!prepared) throw new Error("missing launch");
@@ -942,7 +966,14 @@ test("project chat rechecks policy and keeps model selection across turns", asyn
   expect(observed.find((f) => f.method === "thread/start")?.params).toMatchObject({
     cwd,
     model: "gpt-6.2-sol",
-    config: { model: "gpt-5.4", model_reasoning_effort: "high" },
+    config: {
+      model: "gpt-5.4",
+      model_reasoning_effort: "high",
+      mcp_servers: {
+        same: { command: "/bin/false", args: ["new"], enabled: false },
+        remote: { bearer_token_env_var: "FIXTURE_ACCESS", enabled: false },
+      },
+    },
     permissions: "diagnostic",
   });
   expect(

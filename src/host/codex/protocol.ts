@@ -654,7 +654,11 @@ export type ProjectThread = {
   ephemeral: true;
   model?: string;
   developerInstructions: string;
-  config: { model?: string; model_reasoning_effort?: string };
+  config: {
+    model?: string;
+    model_reasoning_effort?: string;
+    mcp_servers?: Record<string, unknown>;
+  };
   dynamicTools: readonly DynamicToolSpec[];
 };
 
@@ -680,7 +684,8 @@ export function decodeProjectThread(params: unknown): ProjectThread {
       object(params.config) &&
       optional(params, "model", string) &&
       string(params.developerInstructions) &&
-      fields(params.config, "model", "model_reasoning_effort") &&
+      fields(params.config, "model", "model_reasoning_effort", "mcp_servers") &&
+      optional(params.config, "mcp_servers", object) &&
       optional(params.config, "model", string) &&
       optional(params.config, "model_reasoning_effort", string) &&
       Array.isArray(params.dynamicTools) &&

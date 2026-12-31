@@ -340,20 +340,23 @@ export async function openAgent(
         policy.layers,
       );
       const effective = record(config.config);
-      const { features, permissions, ...top } = policy.flags;
+      const { features, permissions, mcp_servers, shell_environment_policy, ...top } = policy.flags;
       for (const [key, value] of Object.entries(top)) same(effective[key], value);
       for (const [key, value] of Object.entries(features))
         same(record(effective.features)[key], value);
       same(effective.chatgpt_base_url, configDefaults.chatgpt_base_url);
       same(effective.openai_base_url, null);
       same(effective.model_providers, {});
-      same(effective.mcp_servers, {});
+      same(effective.mcp_servers, mcp_servers ? policy.mcp.effective : {});
       same(effective.plugins, {});
       same(effective.hooks, null);
       same(effective.notify, null);
       same(effective.sandbox_mode, null);
       same(effective.sandbox_workspace_write, null);
-      same(effective.shell_environment_policy, configDefaults.shell_environment_policy);
+      same(effective.shell_environment_policy, {
+        ...record(configDefaults.shell_environment_policy),
+        ...shell_environment_policy,
+      });
       const profile = record(record(effective.permissions).diagnostic);
       same(profile.filesystem, { glob_scan_max_depth: null, ...permissions.diagnostic.filesystem });
       same(record(profile.network).enabled, false);

@@ -175,7 +175,7 @@ export async function discoverCodex(workspace: string, env: NodeJS.ProcessEnv = 
     );
   const { path: binary, stat } = await findNative(env, home, workspace);
 
-  async function withBinary<T>(run: (executable: string) => T): Promise<T> {
+  async function withBinary<T>(run: (executable: string) => Promise<T>): Promise<T> {
     const checked = await trustedPath(binary, workspace).catch(unsafePath);
     if (checked.path !== binary) unsafePath();
     const file = await open(

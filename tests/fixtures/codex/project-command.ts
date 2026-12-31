@@ -35,6 +35,7 @@ function connect(target: { path: string } | { host: string; port: number }) {
 
 const report = {
   uid: process.getuid?.(),
+  credential: Object.hasOwn(process.env, "FIXTURE_ACCESS"),
   role: child ?? "command",
   material: await readFile("docs/control", "utf8"),
   reads: await Promise.all(secrets.map((path) => outcome(readFile(path)))),
