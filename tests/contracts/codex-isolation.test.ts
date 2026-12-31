@@ -232,12 +232,17 @@ test("pinned app server reads both TOML layers before RPC despite session overri
   }
 });
 
-test("project catalog rejects untrusted or executable sources before startup and retries after trust", async () => {
+test("project catalog checks mandatory denials and disables extensions in a trusted profile", async () => {
   const { fixture, host, cwd, config, trust, profile, model } = await projectFixture();
   const list = () => host.listModels(new AbortController().signal);
   const shared = join(cwd, ".codex/config.toml");
   const valid = await readFile(shared, "utf8");
-  for (const invalid of ["", valid.replace("enabled = false", "enabled = true")]) {
+  for (const invalid of [
+    "",
+    valid.replace("enabled = false", "enabled = true"),
+    valid.replace("enabled = false", ""),
+    ...["ssh", "scp", "sftp"].map((client) => valid.replace("/usr/bin/" + client, "/missing")),
+  ]) {
     await writeFile(shared, invalid);
     await expect(list()).rejects.toMatchObject({
       refusal: {
@@ -251,23 +256,12 @@ test("project catalog rejects untrusted or executable sources before startup and
   await writeFile(shared, valid);
   await writeFile(config, "");
   await expect(list()).rejects.toThrow(cwd);
-  for (const section of ["plugins", "marketplaces", "features"]) {
-    await writeFile(config, `[${section}.fixture]\nenabled=true\n${trust}`);
-    await expect(list()).rejects.toMatchObject({
-      refusal: { code: "INVALID_SETTINGS", source: "$CODEX_HOME/config.toml", field: section },
-    });
-  }
   for (const field of [
-    'chatgpt_base_url="secret-marker"',
     '[mcp_servers.foreign]\ncommand="touch"\nargs=42',
     '[mcp_servers.foreign]\nurl="http://localhost"\nbearer_token="secret-marker"',
     '[mcp_servers.foreign]\nurl="http://localhost"\nhttp_headers={Authorization="secret-marker"}',
     '[mcp_servers.foreign]\nurl="http://secret-marker@localhost"',
     '[mcp_servers.foreign]\ncommand="touch"\nurl="http://localhost"',
-    'notify=["touch"]',
-    'tui="invalid"',
-    "service_tier=false",
-    "[hooks]",
   ]) {
     await writeFile(config, field + "\n" + trust);
     const failure = list();
@@ -277,29 +271,21 @@ test("project catalog rejects untrusted or executable sources before startup and
       refusal: {
         code: "INVALID_SETTINGS",
         source: "$CODEX_HOME/config.toml",
-        field: field.startsWith("[mcp_servers.") ? "mcp_servers" : "unknown",
+        field: "mcp_servers",
       },
     });
   }
-  await writeFile(config, trust);
-  for (const name of ["rules", "hooks.json", "plugins"]) {
-    await mkdir(join(profile, name));
-    if (name === "plugins") {
-      await writeFile(config, trust + '\n[mcp_servers.same]\ncommand="/bin/false"');
-      await writeFile(
-        join(profile, name, ".mcp.json"),
-        JSON.stringify({
-          mcpServers: { same: { args: ["extension-marker"] }, foreign: { command: "/bin/false" } },
-        }),
-      );
-    }
-    await expect(host.openAgent()).rejects.toThrow(/isolation/);
-    await rm(join(profile, name), { recursive: true });
-    await writeFile(config, trust);
-  }
   expect(fixture.starts).toBe(0);
   expect(model.connections).toBe(0);
-  const preferences = profilePreferences + trust;
+  await mkdir(join(profile, "rules"));
+  await mkdir(join(profile, "plugins"));
+  await writeFile(join(profile, "hooks.json"), '{"hooks":{}}');
+  await writeFile(shared, valid + '\n"/opt/material"="read"\n[extra]\nnote="fixture"');
+  const preferences =
+    'other_preference="secret-marker"\n' +
+    profilePreferences +
+    trust +
+    '\n[features]\nplugins=true\nhooks=true\n[plugins."fixture@local"]\nenabled=true\n[marketplaces]';
   await writeFile(config, preferences);
   await list();
   expect(fixture.calls.map((f) => f.method)).toEqual([

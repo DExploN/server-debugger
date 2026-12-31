@@ -9,6 +9,7 @@ import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
 import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult, projectThreadId } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
+import { hasDiagnosticDenials } from "./project-policy.js";
 import { SettingsRefusal, WorkspaceRefusal } from "./settings.js";
 import { selfCheck } from "./self-check.js";
 import { systemPrompt } from "./system-prompt.js";
@@ -90,19 +91,6 @@ function record(value: unknown): Record<string, unknown> {
 function same(actual: unknown, expected: unknown) {
   if (!isDeepStrictEqual(actual, expected)) throw new CodexError("POLICY_UNVERIFIED");
 }
-
-const configDefaults = {
-  chatgpt_base_url: "https://chatgpt.com/backend-api/",
-  shell_environment_policy: {
-    inherit: null,
-    ignore_default_excludes: null,
-    exclude: null,
-    set: null,
-    include_only: null,
-    filters: null,
-    experimental_use_profile: null,
-  },
-};
 
 export async function openAgent(
   context: AgentContext,
@@ -223,55 +211,47 @@ export async function openAgent(
       "POLICY_UNVERIFIED",
       current,
     );
-    if (!Array.isArray(config.layers) || config.layers.length !== policy.layers.length)
-      throw new CodexError(
-        "POLICY_UNVERIFIED",
-        false,
-        "Check Codex trust and project settings for " + cwd,
-      );
-    same(
-      config.layers.map((layer) => {
-        const { name, config, disabledReason } = record(layer);
-        return { name, config, ...(disabledReason != null && { disabledReason }) };
-      }),
-      policy.layers,
-    );
+    if (!Array.isArray(config.layers)) throw new CodexError("POLICY_UNVERIFIED");
+    const projects = config.layers.filter((layer) => record(record(layer).name).type === "project");
+    if (projects.length !== 1) throw new CodexError("POLICY_UNVERIFIED");
+    const project = record(projects[0]);
+    same(record(project.name).dotCodexFolder, cwd + "/.codex");
+    if (project.disabledReason != null) throw new CodexError("POLICY_UNVERIFIED");
+    const source = record(project.config);
     const effective = record(config.config);
-    const { permissions } = policy;
-    same(effective.default_permissions, "diagnostic");
-    const {
-      features,
-      mcp_servers,
-      shell_environment_policy,
-      permissions: _permissions,
-      ...top
-    } = policy.flags;
+    for (const layer of [source, effective]) {
+      same(layer.default_permissions, "diagnostic");
+      if (!hasDiagnosticDenials(layer.permissions)) throw new CodexError("POLICY_UNVERIFIED");
+    }
+    const { features, shell_environment_policy, permissions, ...top } = policy.flags;
     for (const [key, value] of Object.entries(top)) same(effective[key], value);
     for (const [key, value] of Object.entries(features))
       same(record(effective.features)[key], value);
-    same(effective.chatgpt_base_url, configDefaults.chatgpt_base_url);
+    same(effective.chatgpt_base_url, "https://chatgpt.com/backend-api/");
     same(effective.openai_base_url, null);
-    same(effective.model_providers, {});
-    same(effective.mcp_servers, mcp_servers ? policy.mcp.effective : {});
-    same(effective.plugins, {});
-    same(effective.hooks, null);
-    same(effective.notify, null);
-    same(effective.sandbox_mode, null);
-    same(effective.sandbox_workspace_write, null);
-    same(effective.shell_environment_policy, {
-      ...record(configDefaults.shell_environment_policy),
-      ...shell_environment_policy,
-    });
+    if (Object.hasOwn(record(effective.model_providers), "openai"))
+      throw new CodexError("POLICY_UNVERIFIED");
+    same(effective.mcp_servers, policy.mcp.effective);
+    if (effective.sandbox_mode !== null) same(effective.sandbox_mode, "read-only");
+    const environment = record(effective.shell_environment_policy);
+    if (shell_environment_policy)
+      same(environment.include_only, shell_environment_policy.include_only);
+    if (environment.experimental_use_profile === true || environment.set != null)
+      throw new CodexError("POLICY_UNVERIFIED");
     const profile = record(record(effective.permissions).diagnostic);
-    same(profile.filesystem, { glob_scan_max_depth: null, ...permissions.diagnostic.filesystem });
-    same(record(profile.network).enabled, false);
+    for (const [path, mode] of Object.entries(permissions.diagnostic.filesystem))
+      same(record(profile.filesystem)[path], mode);
 
     const limits = await rpc(
       { method: "configRequirements/read", params: {} },
       "POLICY_UNVERIFIED",
       current,
     );
-    same(limits.requirements, null);
+    if (limits.requirements !== null) {
+      const requirements = record(limits.requirements);
+      if (requirements.hooks != null || requirements.mcpServers != null)
+        throw new CodexError("POLICY_UNVERIFIED");
+    }
   }
 
   try {

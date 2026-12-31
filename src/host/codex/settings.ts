@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, readlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { parse } from "smol-toml";
-import { settingsFields, type SettingsIssue, type SettingsSource } from "../../contracts/agent.js";
+import type { SettingsIssue, SettingsSource } from "../../contracts/agent.js";
 import type { ProjectSettings } from "./project.js";
 
 export class WorkspaceRefusal extends Error {
@@ -120,30 +120,14 @@ async function layer(parent: FileHandle, source: SettingsSource) {
   });
   const values = parseLayer(bytes, source);
   const defaults: { model?: string; model_reasoning_effort?: string } = {};
-  let mcp: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(values)) {
-    if ((key === "model" || key === "model_reasoning_effort") && typeof value === "string") {
-      defaults[key] = value;
-    } else if (key === "mcp_servers" && isTable(value)) {
-      mcp = value;
-    } else if (!local && !profile && (key === "permissions" || key === "default_permissions")) {
-      continue;
-    } else if (
-      profile &&
-      (key === "projects" ||
-        (["notice", "tui", "desktop"].includes(key) && isTable(value)) ||
-        (["service_tier", "model_verbosity", "model_reasoning_summary"].includes(key) &&
-          typeof value === "string"))
-    ) {
-      // Keep the full user layer for config/read without adding preferences to thread overrides.
-      continue;
-    } else {
-      const field = settingsFields.find(
-        (name) => name === key && name !== "TOML" && name !== "file",
-      );
-      throw new SettingsRefusal(source, field ?? "unknown");
-    }
+  for (const key of ["model", "model_reasoning_effort"] as const) {
+    const value = values[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string") throw new SettingsRefusal(source, key);
+    defaults[key] = value;
   }
+  const mcp = values.mcp_servers ?? {};
+  if (!isTable(mcp)) throw new SettingsRefusal(source, "mcp_servers");
   return {
     source,
     values,
@@ -153,7 +137,7 @@ async function layer(parent: FileHandle, source: SettingsSource) {
   };
 }
 
-function isTable(value: unknown): value is Record<string, unknown> {
+export function isTable(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date)
   );

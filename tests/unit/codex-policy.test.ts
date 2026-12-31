@@ -175,6 +175,14 @@ describe("diagnostic policy", () => {
         peer: fixture({ "config/read": { ...effective, layers: [{ name: "foreign" }] } }),
         code: "POLICY_UNVERIFIED",
       },
+      ...[
+        { ...effective.layers[0], disabledReason: "untrusted" },
+        { ...effective.layers[0], config: {} },
+        { ...effective.layers[0], name: { type: "project", dotCodexFolder: "/another/.codex" } },
+      ].map((layer) => ({
+        peer: fixture({ "config/read": { ...effective, layers: [layer] } }),
+        code: "POLICY_UNVERIFIED",
+      })),
       { peer: fixture({ "account/read": { ...signedIn, account: null } }), code: "AUTH_REQUIRED" },
       { peer: fixture({ "account/read": new Error("fixture") }), code: "AUTH_UNVERIFIED" },
     ];
@@ -348,13 +356,23 @@ describe("diagnostic policy", () => {
     expect(peer.closed).toBe(1);
   });
 
-  it("rechecks effective settings after thread creation and revokes input on a change", async () => {
+  it.each([
+    { mcp_servers: { foreign: { enabled: true } } },
+    {
+      permissions: {
+        diagnostic: { ...effective.config.permissions.diagnostic, network: { enabled: true } },
+      },
+    },
+    { permissions: { diagnostic: { ...effective.config.permissions.diagnostic, filesystem: {} } } },
+    { features: { ...effective.config.features, hooks: true } },
+    { features: { ...effective.config.features, plugins: true } },
+  ])("revokes input on effective policy change %j", async (change) => {
     const overrides: Record<string, unknown> = {};
     const peer = fixture(overrides);
     const session = await verifyDiagnostic(await openAgent(peer.context));
     overrides["config/read"] = {
       ...effective,
-      config: { ...effective.config, mcp_servers: { foreign: { enabled: true } } },
+      config: { ...effective.config, ...change },
     };
     await expect(session.startTurn("fixture")).rejects.toMatchObject({ code: "POLICY_UNVERIFIED" });
     await expect(session.startTurn("fixture")).rejects.toMatchObject({ code: "DENIED" });
@@ -426,7 +444,11 @@ int main(int argc, char **argv) {
           platformFamily: "unix",
           platformOs: "linux",
         },
-        JSON.parse(JSON.stringify(effective).replaceAll("/fixture/profile", codexHome)),
+        JSON.parse(
+          JSON.stringify(effective)
+            .replaceAll("/fixture/profile", codexHome)
+            .replaceAll("/fixture/work", workspace),
+        ),
         { requirements: null, supportsIndependentSpeedModes: true },
         signedIn,
         catalog

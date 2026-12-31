@@ -116,16 +116,11 @@ it("rejects foreign roots, substituted workspace and unsafe settings without lea
   await expect(
     readProjectSettings(await projectWorkspace(false, root), join(root, ".codex")),
   ).rejects.toThrow("overlaps");
-  for (const [path, key] of [
-    [local, "sandbox_mode"],
-    [common, "model_provider"],
-    [join(profile, "config.toml"), "openai_base_url"],
-    [local, "unknown"],
-  ] as const) {
-    await writeFile(path, key + '="SECRET"');
-    await expect(read()).rejects.toThrow(
-      new RegExp("^Unsupported field " + key + " in .*toml\\.$"),
-    );
+  for (const path of [local, common, join(profile, "config.toml")]) {
+    await writeFile(path, 'additional_preference="SECRET"');
+    expect(JSON.stringify((await read()).settings)).not.toContain("SECRET");
+    await writeFile(path, "model=false");
+    await expect(read()).rejects.toThrow(/Unsupported field model/);
     await writeFile(path, "");
   }
   await writeFile(local, 'model="SECRET');

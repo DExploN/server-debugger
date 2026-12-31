@@ -18,9 +18,7 @@ export function diagnosticMessage(error: unknown) {
           ? "не удалось прочитать файл"
           : error.field === "TOML"
             ? "ошибка разбора TOML"
-            : error.field === "unknown"
-              ? "неподдерживаемое поле"
-              : "проверьте " + error.field;
+            : "проверьте " + error.field;
       return `Ошибка в ${error.source} — ${reason}. Исправьте настройки и повторите попытку.`;
     }
     case "WORKSPACE_UNAVAILABLE":

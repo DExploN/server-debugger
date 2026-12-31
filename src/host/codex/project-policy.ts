@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { projectMcp } from "./project-mcp.js";
-import { readProjectSettings, SettingsRefusal, WorkspaceRefusal } from "./settings.js";
+import { isTable, readProjectSettings, SettingsRefusal, WorkspaceRefusal } from "./settings.js";
 
 export type ProjectPolicy = Awaited<ReturnType<typeof projectPolicy>>;
 
@@ -15,19 +15,14 @@ export async function projectPolicy(
   const project = join(cwd, ".codex");
   if (codexHome === cwd || codexHome.startsWith(cwd + "/") || cwd.startsWith(codexHome + "/"))
     throw new Error("Overlapping profile");
-  const paths = [cwd, project, codexHome, join(project, "local.toml"), "/etc/codex"];
-  for (const base of [codexHome, project]) {
-    paths.push(join(base, "config.toml"));
-    for (const name of [
-      "rules",
-      "hooks.json",
-      "hooks",
-      "plugins",
-      "managed_config.toml",
-      "requirements.toml",
-    ])
-      paths.push(join(base, name));
-  }
+  const paths = [
+    cwd,
+    project,
+    codexHome,
+    join(project, "local.toml"),
+    join(project, "config.toml"),
+    join(codexHome, "config.toml"),
+  ];
   const sources = [join(codexHome, "AGENTS.md"), join(cwd, "AGENTS.md")];
   const firstSource = paths.length;
   paths.push(...sources, join(codexHome, "AGENTS.override.md"), join(cwd, "AGENTS.override.md"));
@@ -64,10 +59,9 @@ export async function projectPolicy(
   const trust = projects && typeof projects === "object" ? Reflect.get(projects, cwd) : undefined;
   if (!trust || typeof trust !== "object" || Reflect.get(trust, "trust_level") !== "trusted")
     throw new WorkspaceRefusal("TRUST_REQUIRED", cwd);
-  const permissions = diagnosticPermissions();
   if (shared.values.default_permissions !== "diagnostic")
     throw new SettingsRefusal(shared.source, "default_permissions");
-  if (!isDeepStrictEqual(structuredClone(shared.values.permissions), permissions))
+  if (!hasDiagnosticDenials(shared.values.permissions))
     throw new SettingsRefusal(shared.source, "permissions");
   if (
     !node.endsWith("/node") ||
@@ -76,16 +70,24 @@ export async function projectPolicy(
     [cwd, codexHome, node].some((path) => /[*?[\]{}\\]/.test(path))
   )
     throw new Error("Unsupported diagnostic path");
-  const filesystem = {
+  const filesystem: Record<string, string> = {
     [cwd]: "read",
     [join(codexHome, "skills")]: "read",
     [node]: "read",
     [join(cwd, ".env")]: "deny",
     [join(cwd, ".codex/local.toml")]: "deny",
   };
-  Object.assign(permissions.diagnostic.filesystem, filesystem);
-  const features = { apps: false, hooks: false, remote_plugin: false, remote_control: false };
+  const features = {
+    apps: false,
+    hooks: false,
+    plugins: false,
+    shell_snapshot: false,
+    skill_mcp_dependency_install: false,
+    remote_plugin: false,
+    remote_control: false,
+  };
   const top = {
+    notify: [] as string[],
     model_provider: "openai",
     approval_policy: "never",
     allow_login_shell: false,
@@ -94,7 +96,7 @@ export async function projectPolicy(
   const flags = {
     ...top,
     permissions: { diagnostic: { filesystem } },
-    ...(active && { mcp_servers: mcp.servers, shell_environment_policy: { include_only } }),
+    ...(active && { shell_environment_policy: { include_only } }),
     project_root_markers: [],
     features,
   };
@@ -119,33 +121,22 @@ export async function projectPolicy(
   return {
     settings,
     node,
-    permissions,
     overrides,
     current,
     flags,
     mcp,
     config: { ...local.defaults, ...(active && { mcp_servers: mcp.servers }) },
     sources: sources.filter((_, index) => before[firstSource + index] !== null),
-    layers: [
-      { name: { type: "sessionFlags" }, config: flags },
-      {
-        name: { type: "project", dotCodexFolder: project },
-        config: structuredClone(shared.values),
-      },
-      {
-        name: { type: "user", file: join(codexHome, "config.toml"), profile: null },
-        config: structuredClone(profile.values),
-      },
-      { name: { type: "system", file: "/etc/codex/config.toml" }, config: {} },
-    ],
   };
 }
 
-function diagnosticPermissions() {
-  const filesystem: Record<string, string> = Object.fromEntries(
-    ["/usr", "/etc/passwd", "/etc/group", "/lib", "/lib64", "/bin"].map((path) => [path, "read"]),
+export function hasDiagnosticDenials(permissions: unknown) {
+  if (!isTable(permissions) || !isTable(permissions.diagnostic)) return false;
+  const { filesystem, network } = permissions.diagnostic;
+  return (
+    isTable(network) &&
+    network.enabled === false &&
+    isTable(filesystem) &&
+    ["ssh", "scp", "sftp"].every((client) => filesystem["/usr/bin/" + client] === "deny")
   );
-
-  for (const client of ["ssh", "scp", "sftp"]) filesystem["/usr/bin/" + client] = "deny";
-  return { diagnostic: { filesystem, network: { enabled: false } } };
 }

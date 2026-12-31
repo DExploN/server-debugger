@@ -73,7 +73,7 @@ async function projectProbe(
   const forbidden = 'command="/bin/busybox"\nargs=["touch","' + disabled + '"]';
   const shared =
     diagnosticToml() +
-    "\n" +
+    '\n"/opt/fixture"="read"\n[extra]\npreference=true\n' +
     '[mcp_servers.shared]\nurl="' +
     mcp.url +
     '/shared"\n[mcp_servers.offshared]\n' +
@@ -176,9 +176,36 @@ async function projectProbe(
   const snapshot = await Promise.all(files.map((path) => readFile(join(cwd, path), "utf8")));
   const version = process.env.CODEX_VERSION;
   assert(version);
+  await mkdir(join(codex, "plugins"));
+  await mkdir(join(codex, "rules"));
+  await writeFile(
+    join(codex, "rules/default.rules"),
+    'prefix_rule(pattern=["fixture-unused"], decision="forbidden")\n',
+  );
+  const hook = { type: "command", command: "/bin/busybox touch " + disabled };
+  await writeFile(
+    join(codex, "hooks.json"),
+    JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [hook] }], UserPromptSubmit: [{ hooks: [hook] }] },
+    }),
+  );
   await writeFile(
     join(codex, "config.toml"),
-    [directory, cwd].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n") +
+    `notify=["/bin/busybox","touch","${disabled}"]
+other_preference=true
+[features]
+hooks=true
+plugins=true
+apps=true
+[plugins."fixture@local"]
+enabled=true
+[marketplaces]
+[tui]
+notifications=false
+` +
+      [directory, cwd]
+        .map((path) => '[projects."' + path + '"]\ntrust_level="trusted"')
+        .join("\n") +
       '\n[mcp_servers.global]\nurl="' +
       mcp.url +
       '/global"\n[mcp_servers.offglobal]\nurl="' +

@@ -6,22 +6,14 @@ const settingsSources = [
   "workspace/.codex/local.toml",
 ] as const;
 export type SettingsSource = (typeof settingsSources)[number];
-export const settingsFields = [
+const settingsFields = [
   "TOML",
   "file",
-  "unknown",
   "model",
   "model_reasoning_effort",
   "mcp_servers",
   "permissions",
   "default_permissions",
-  "sandbox_mode",
-  "model_provider",
-  "openai_base_url",
-  "projects",
-  "plugins",
-  "marketplaces",
-  "features",
 ] as const;
 export type SettingsIssue = {
   code: "INVALID_SETTINGS";

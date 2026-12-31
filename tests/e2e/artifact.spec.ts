@@ -428,12 +428,12 @@ if (process.env.SD_PROJECT_CASE)
         if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
         if (configured) {
           const local = join(workspace, ".codex/local.toml");
-          await writeFile(local, 'private_field="secret-marker"');
+          await writeFile(local, 'private_field="secret-marker"\nmodel=false');
           await page.locator("button.new-chat").click();
           await expect(
             page
               .getByRole("alert")
-              .filter({ hasText: "workspace/.codex/local.toml — неподдерживаемое поле" })
+              .filter({ hasText: "workspace/.codex/local.toml — проверьте model" })
               .first(),
           ).toBeVisible();
           await expect(page.locator("body")).not.toContainText(/private_field|secret-marker/);

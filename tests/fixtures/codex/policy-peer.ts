@@ -9,15 +9,24 @@ export const signedIn = {
   workspaceRouting: null,
 };
 export const sandbox = { type: "readOnly", networkAccess: false };
-const filesystem = {};
+const filesystem = { "/usr/bin/ssh": "deny", "/usr/bin/scp": "deny", "/usr/bin/sftp": "deny" };
 const permissions = { diagnostic: { filesystem, network: { enabled: false } } };
 const flags = {
+  notify: [] as string[],
   model_provider: "openai",
   approval_policy: "never",
   allow_login_shell: false,
   web_search: "live",
   project_root_markers: [],
-  features: { apps: false, hooks: false, remote_plugin: false, remote_control: false },
+  features: {
+    apps: false,
+    hooks: false,
+    plugins: false,
+    shell_snapshot: false,
+    skill_mcp_dependency_install: false,
+    remote_plugin: false,
+    remote_control: false,
+  },
   permissions: { diagnostic: { filesystem } },
 };
 export const effective = {
@@ -25,13 +34,15 @@ export const effective = {
     ...flags,
     default_permissions: "diagnostic",
     permissions: {
-      diagnostic: { ...permissions.diagnostic, filesystem: { glob_scan_max_depth: null } },
+      diagnostic: {
+        ...permissions.diagnostic,
+        filesystem: { ...filesystem, glob_scan_max_depth: null },
+      },
     },
     mcp_servers: {},
     plugins: {},
     model_providers: {},
     hooks: null,
-    notify: null,
     openai_base_url: null,
     chatgpt_base_url: "https://chatgpt.com/backend-api/",
     sandbox_mode: null,
@@ -47,7 +58,12 @@ export const effective = {
     },
   },
   origins: {},
-  layers: [],
+  layers: [
+    {
+      name: { type: "project", dotCodexFolder: cwd + "/.codex" },
+      config: { default_permissions: "diagnostic", permissions },
+    },
+  ],
 };
 
 export const turn = {
@@ -112,13 +128,11 @@ export function policyPeer(
         codexHome: "/fixture/profile",
         version,
         policy: {
-          permissions,
           flags,
           node: process.execPath,
           sources: [],
           config: {},
           current: () => true,
-          layers: [],
           settings: { cwd, revision: "fixture" },
           overrides: [],
           mcp: { servers: {}, effective: {}, names: new Set(), overrides: [] },
