@@ -80,11 +80,11 @@ async function prepare(...args: Parameters<typeof prepareProject>) {
       transport.request = async (frame, valid) => {
         const { id, method } = frame;
         if (frame.method === "command/exec") {
-          const token = readFileSync(frame.params.command[3]!, "utf8");
+          const token = readFileSync(frame.params.command[4]!, "utf8");
           const count = join(profile, "checks");
           writeFileSync(count, "x", { flag: "a" });
           if (existsSync(join(profile, "hold"))) {
-            writeFileSync(join(profile, "probe-sockets"), frame.params.command[5]!);
+            writeFileSync(join(profile, "probe-sockets"), frame.params.command[6]!);
             await transport.closed;
           }
           return {

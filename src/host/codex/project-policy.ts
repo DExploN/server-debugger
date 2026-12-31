@@ -102,6 +102,8 @@ export async function projectPolicy(
     features,
   };
   const overrides = [
+    // account/read reloads workspace requirements without the project defaults.
+    'default_permissions="diagnostic"',
     // Empty project_root_markers also prevents Codex from inheriting root trust.
     ...(inherited ? ["projects={" + JSON.stringify(cwd) + '={trust_level="trusted"}}'] : []),
     ...mcp.overrides,
@@ -140,6 +142,9 @@ export function hasDiagnosticDenials(permissions: unknown) {
     isTable(network) &&
     network.enabled === false &&
     isTable(filesystem) &&
-    ["ssh", "scp", "sftp"].every((client) => filesystem["/usr/bin/" + client] === "deny")
+    ["ssh", "scp", "sftp"].every((client) => filesystem["/usr/bin/" + client] === "deny") &&
+    (!Object.hasOwn(filesystem, ":minimal") ||
+      (filesystem["/etc"] === "deny" &&
+        ["ssh", "scp", "sftp"].every((client) => filesystem["/bin/" + client] === "deny")))
   );
 }

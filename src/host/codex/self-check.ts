@@ -27,7 +27,7 @@ async function denied(target){
  for(const target of [{host:"127.0.0.1",port:Number(port)},dir+"/agent",dir+"/master"])
    if(!await denied(target))process.exit(3);
  console.log(token);
- if(!child)cp.execFileSync(process.execPath,["-e",process.execArgv[1],file,port,dir,"child"],{stdio:"inherit"});
+ if(!child)cp.execFileSync(process.execPath,[...process.execArgv,file,port,dir,"child"],{stdio:"inherit"});
 })().catch(()=>process.exit(4));
 `;
 
@@ -85,6 +85,7 @@ export async function selfCheck(
     if (!tcp || typeof tcp === "string") throw new Error("Missing TCP control");
     const result = await run([
       node,
+      "--openssl-config=/dev/null",
       "-e",
       probeSource,
       join(cwd, basename(root), "control"),

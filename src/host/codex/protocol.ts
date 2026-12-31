@@ -514,18 +514,19 @@ export function decodeRequest(frame: unknown, project = false, node?: string): C
           params.permissionProfile === "diagnostic" &&
           string(params.cwd) &&
           Array.isArray(argv) &&
-          argv.length === 6 &&
+          argv.length === 7 &&
           string(node) &&
           argv[0] === node &&
-          argv[1] === "-e" &&
-          argv[2] === probeSource &&
-          string(argv[3]) &&
-          argv[3].startsWith(params.cwd + "/.sd-check-") &&
-          /^\.sd-check-[a-zA-Z0-9]{6}\/control$/.test(argv[3].slice(params.cwd.length + 1)) &&
+          argv[1] === "--openssl-config=/dev/null" &&
+          argv[2] === "-e" &&
+          argv[3] === probeSource &&
           string(argv[4]) &&
-          /^\d{1,5}$/.test(argv[4]) &&
+          argv[4].startsWith(params.cwd + "/.sd-check-") &&
+          /^\.sd-check-[a-zA-Z0-9]{6}\/control$/.test(argv[4].slice(params.cwd.length + 1)) &&
           string(argv[5]) &&
-          /^\/tmp\/sd-check-[a-zA-Z0-9]{6}$/.test(argv[5]),
+          /^\d{1,5}$/.test(argv[5]) &&
+          string(argv[6]) &&
+          /^\/tmp\/sd-check-[a-zA-Z0-9]{6}$/.test(argv[6]),
       );
       break;
     case "initialize": {
@@ -684,6 +685,7 @@ export type ProjectThread = {
   cwd: string;
   permissions: "diagnostic";
   approvalPolicy: "never";
+  approvalsReviewer: "user";
   ephemeral: true;
   model?: string;
   developerInstructions: string;
@@ -705,6 +707,7 @@ export function decodeProjectThread(params: unknown): ProjectThread {
         "model",
         "developerInstructions",
         "approvalPolicy",
+        "approvalsReviewer",
         "ephemeral",
         "config",
         "dynamicTools",
@@ -713,6 +716,7 @@ export function decodeProjectThread(params: unknown): ProjectThread {
       params.cwd.startsWith("/") &&
       params.permissions === "diagnostic" &&
       params.approvalPolicy === "never" &&
+      params.approvalsReviewer === "user" &&
       params.ephemeral === true &&
       object(params.config) &&
       optional(params, "model", string) &&

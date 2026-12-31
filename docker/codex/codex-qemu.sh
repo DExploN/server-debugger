@@ -5,11 +5,12 @@ test "$(id -u)" -ne 0
 test "$(id -u):$(id -g)" = "$SD_QEMU_RUNNER_USER"
 work=$(mktemp -d "$SD_OUT/codex-qemu-XXXXXX")
 guest="$work/root"
-mkdir -p "$guest/bin" "$guest/dev" "$guest/proc" "$guest/etc" "$guest/tmp" "$guest/workspace"
+mkdir -p "$guest/usr/bin" "$guest/usr/lib" "$guest/usr/lib64" "$guest/dev" "$guest/proc" "$guest/etc" "$guest/tmp" "$guest/workspace"
+for name in bin lib lib64; do
+  ln -s "usr/$name" "$guest/$name"
+done
 cp /bin/busybox "$guest/bin/busybox"
 ln -s busybox "$guest/bin/sh"
-mkdir -p "$guest/usr/bin"
-ln -s /bin/busybox "$guest/usr/bin/sh"
 for path in /usr/bin/ssh /usr/bin/scp /usr/bin/sftp /usr/local/bin/node /usr/bin/bwrap /usr/lib/server-debugger/codex; do
   mkdir -p "$guest$(dirname "$path")"
   cp "$path" "$guest$path"

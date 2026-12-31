@@ -5,12 +5,11 @@ export function diagnosticToml() {
 enabled = false
 
 [permissions.diagnostic.filesystem]
-"/usr" = "read"
-"/etc/passwd" = "read"
-"/etc/group" = "read"
-"/lib" = "read"
-"/lib64" = "read"
-"/bin" = "read"
+":minimal" = "read"
+"/etc" = "deny"
+"/bin/ssh" = "deny"
+"/bin/scp" = "deny"
+"/bin/sftp" = "deny"
 "/usr/bin/ssh" = "deny"
 "/usr/bin/scp" = "deny"
 "/usr/bin/sftp" = "deny"

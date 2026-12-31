@@ -23,6 +23,8 @@ export async function fixtureProject(
 ) {
   const env = {
     HOME: home,
+    FIXTURE_STDIO: "stdio-test-value",
+    CODEX_FIXTURE_BLOCKED: "protected-test-value",
     FIXTURE_ACCESS: "synthetic-mcp-secret",
     SD_PLUGIN_PROJECT: root,
     ...(packaged

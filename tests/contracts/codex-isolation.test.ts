@@ -241,6 +241,8 @@ test("project catalog checks mandatory denials and disables extensions in a trus
     "",
     valid.replace("enabled = false", "enabled = true"),
     valid.replace("enabled = false", ""),
+    valid.replace('"/bin/ssh" = "deny"', ""),
+    valid.replace('"/etc" = "deny"', ""),
     ...["ssh", "scp", "sftp"].map((client) => valid.replace("/usr/bin/" + client, "/missing")),
   ]) {
     await writeFile(shared, invalid);
@@ -308,9 +310,11 @@ test("project catalog checks mandatory denials and disables extensions in a trus
     'other_preference="secret-marker"\n' +
     profilePreferences +
     `[projects."${cwd}"]\ntrust_level="trusted"` +
+    '\n[mcp_servers.optional]\ncommand="/bin/false"\nenv_vars=["FIXTURE_MISSING","CODEX_FIXTURE_MISSING","FIXTURE_STDIO"]' +
     '\n[features]\nplugins=true\nhooks=true\n[plugins."fixture@local"]\nenabled=true\n[marketplaces]';
   await writeFile(config, preferences);
   await list();
+  expect(fixture.child?.spawnargs).toContain('default_permissions="diagnostic"');
   expect(fixture.calls.map((f) => f.method)).toEqual([
     "initialize",
     "config/read",
@@ -319,6 +323,23 @@ test("project catalog checks mandatory denials and disables extensions in a trus
     "model/list",
   ]);
   expect(await readFile(config, "utf8")).toBe(preferences);
+});
+
+test("project reports unavailable MCP without exposing credentials or starting a turn", async () => {
+  const { fixture, config, trust, model } = await projectFixture();
+  for (const name of ["FIXTURE_MISSING", "CODEX_FIXTURE_BLOCKED"]) {
+    await writeFile(
+      config,
+      trust +
+        `\n[mcp_servers.remote]\nurl="http://localhost"\nbearer_token_env_var="${name}"\n[mcp_servers.optional]\ncommand="/bin/false"\nenv_vars=["${name}"]`,
+    );
+    const failed = openAgent(fixture.context);
+    await expect(failed).rejects.toMatchObject({ refusal: { code: "MCP_UNAVAILABLE" } });
+    await expect(failed).rejects.not.toThrow(/FIXTURE|protected-test-value|remote/);
+  }
+  expect(fixture.child).toBeUndefined();
+  expect(fixture.calls.some(({ method }) => method === "turn/start")).toBe(false);
+  expect(model.connections).toBe(0);
 });
 
 test("project refuses a restored settings directory before the next RPC", async () => {
@@ -396,6 +417,7 @@ test("project chat rechecks policy and keeps model selection across turns", asyn
     await session.startTurn("hello", () => true, { id, effort: "medium" });
   expect(observed.find((f) => f.method === "thread/start")?.params).toMatchObject({
     cwd,
+    approvalsReviewer: "user",
     model: "gpt-6.2-sol",
     config: {
       model: "gpt-5.4",

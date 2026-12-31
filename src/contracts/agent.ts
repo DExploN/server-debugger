@@ -24,7 +24,14 @@ export type SettingsIssue = {
 export type DiagnosticRefusal =
   | SettingsIssue
   | { code: "TRUST_REQUIRED" | "WORKSPACE_UNAVAILABLE"; workspace: string }
-  | { code: "SIGN_IN" | "PLAN_REQUIRED" | "POLICY_UNVERIFIED" | "CHECK_INCOMPLETE" };
+  | {
+      code:
+        | "SIGN_IN"
+        | "PLAN_REQUIRED"
+        | "MCP_UNAVAILABLE"
+        | "POLICY_UNVERIFIED"
+        | "CHECK_INCOMPLETE";
+    };
 
 function isWorkspace(value: unknown): value is string {
   return (
@@ -52,6 +59,7 @@ export function isDiagnosticRefusal(value: unknown): value is DiagnosticRefusal 
     hasFields(value, "code") &&
     (value.code === "SIGN_IN" ||
       value.code === "PLAN_REQUIRED" ||
+      value.code === "MCP_UNAVAILABLE" ||
       value.code === "POLICY_UNVERIFIED" ||
       value.code === "CHECK_INCOMPLETE")
   );

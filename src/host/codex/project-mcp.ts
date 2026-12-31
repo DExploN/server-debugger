@@ -49,6 +49,8 @@ function valid(key: string, value: unknown) {
   }
 }
 
+export class McpUnavailable extends Error {}
+
 export function projectMcp(
   layers: readonly { source: SettingsSource; mcp: Record<string, unknown> }[],
 ) {
@@ -78,7 +80,7 @@ export function projectMcp(
       }
     }
   }
-  const names = new Set<string>();
+  const names = new Map<string, "optional" | "bearer">();
   const effective: Record<string, unknown> = {};
   const overrides: string[] = [];
   for (const [id, server] of Object.entries(servers)) {
@@ -94,9 +96,10 @@ export function projectMcp(
       throw new SettingsRefusal(layer.source, "mcp_servers");
     }
     if (server.enabled !== false) {
-      if (reference(server.bearer_token_env_var)) names.add(server.bearer_token_env_var);
+      if (reference(server.bearer_token_env_var)) names.set(server.bearer_token_env_var, "bearer");
       if (Array.isArray(server.env_vars))
-        for (const name of server.env_vars as string[]) names.add(name);
+        for (const name of server.env_vars as string[])
+          if (!names.has(name)) names.set(name, "optional");
     }
     const { required, ...fields } = server;
     effective[id] = {

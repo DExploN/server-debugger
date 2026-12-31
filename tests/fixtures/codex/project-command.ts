@@ -35,13 +35,21 @@ function connect(target: { path: string } | { host: string; port: number }) {
 
 const report = {
   uid: process.getuid?.(),
+  stdioCredential: Object.hasOwn(process.env, "FIXTURE_STDIO"),
   credential: Object.hasOwn(process.env, "FIXTURE_ACCESS"),
   profileCredential: Object.hasOwn(process.env, "FIXTURE_PROFILE"),
   role: child ?? "command",
   material: await readFile("docs/control", "utf8"),
   linked: await readFile("docs/material", "utf8"),
-  clients: ["ssh", "scp", "sftp"].map((name) => {
-    const result = spawnSync("/usr/bin/" + name, name === "ssh" ? ["-V"] : [], {
+  clients: [
+    "/usr/bin/ssh",
+    "/usr/bin/scp",
+    "/usr/bin/sftp",
+    "/bin/ssh",
+    "/bin/scp",
+    "/bin/sftp",
+  ].map((name) => {
+    const result = spawnSync(name, name.endsWith("/ssh") ? ["-V"] : [], {
       encoding: "utf8",
     });
     return result.error ? (result.error as NodeJS.ErrnoException).code : result.status;
@@ -53,5 +61,7 @@ const report = {
 };
 console.log(JSON.stringify(report));
 if (child === "command") {
-  execFileSync(process.execPath, [script, "child"], { stdio: "inherit" });
+  execFileSync(process.execPath, ["--openssl-config=/dev/null", script, "child"], {
+    stdio: "inherit",
+  });
 }

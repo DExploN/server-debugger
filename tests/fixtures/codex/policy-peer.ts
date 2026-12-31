@@ -135,7 +135,7 @@ export function policyPeer(
           current: () => true,
           settings: { cwd, revision: "fixture" },
           overrides: [],
-          mcp: { servers: {}, effective: {}, names: new Set(), overrides: [] },
+          mcp: { servers: {}, effective: {}, names: new Map(), overrides: [] },
         },
         start() {
           spawns++;

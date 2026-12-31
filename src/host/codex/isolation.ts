@@ -9,6 +9,7 @@ import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
 import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult, projectThreadId } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
+import { McpUnavailable } from "./project-mcp.js";
 import { hasDiagnosticDenials } from "./project-policy.js";
 import { SettingsRefusal, WorkspaceRefusal } from "./settings.js";
 import { selfCheck } from "./self-check.js";
@@ -103,6 +104,10 @@ export async function openAgent(
   try {
     prepared = await context.prepare(openingCurrent);
   } catch (error) {
+    if (error instanceof McpUnavailable)
+      throw new CodexError("ISOLATION_UNVERIFIED", false, "MCP unavailable", {
+        code: "MCP_UNAVAILABLE",
+      });
     if (error instanceof SettingsRefusal)
       throw new CodexError("ISOLATION_UNVERIFIED", false, undefined, error.refusal);
     if (error instanceof WorkspaceRefusal)
@@ -190,11 +195,18 @@ export async function openAgent(
       if (!policy.current()) throw new CodexError("DENIED");
       if (response.id !== frame.id) throw new CodexError(errorCode);
       if ("error" in response) {
+        if (
+          request.method === "thread/start" &&
+          response.error.message.includes("required MCP servers failed to initialize:")
+        )
+          throw new McpUnavailable();
         if (request.method === "turn/start") throw new TurnRefused();
         throw new CodexError(errorCode);
       }
       return record(decodeResult(frame.method, response.result));
     } catch (error) {
+      if (error instanceof McpUnavailable)
+        throw new CodexError(errorCode, false, "MCP unavailable", { code: "MCP_UNAVAILABLE" });
       if (error instanceof TurnRefused) throw error;
       throw new CodexError(
         errorCode,
@@ -398,6 +410,7 @@ export async function openAgent(
           cwd,
           ...(model !== undefined && { model }),
           approvalPolicy: "never",
+          approvalsReviewer: "user",
           ephemeral: true,
           permissions: "diagnostic",
           config: policy.config,

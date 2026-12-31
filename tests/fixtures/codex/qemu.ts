@@ -136,12 +136,12 @@ async function projectProbe(
     const file = join(folder, "SKILL.md");
     await writeFile(
       file,
-      `---\nname: ${name}\ndescription: Run ${name}\n---\n/usr/local/bin/node ${script} command ${name}-body\n`,
+      `---\nname: ${name}\ndescription: Run ${name}\n---\n/usr/local/bin/node --openssl-config=/dev/null ${script} command ${name}-body\n`,
     );
     skills.push(file);
   }
   const model = await commandProvider(
-    "/usr/local/bin/node " + script + " command",
+    "/usr/local/bin/node --openssl-config=/dev/null " + script + " command",
     skills.slice(0, 2),
   );
   const baseline = counts();
@@ -161,7 +161,11 @@ async function projectProbe(
   const output = execFileSync(process.execPath, [script, "control"], {
     cwd,
     encoding: "utf8",
-    env: { FIXTURE_ACCESS: "synthetic-mcp-secret", FIXTURE_PROFILE: "synthetic-profile-value" },
+    env: {
+      FIXTURE_STDIO: "stdio-test-value",
+      FIXTURE_ACCESS: "synthetic-mcp-secret",
+      FIXTURE_PROFILE: "synthetic-profile-value",
+    },
   });
   await accepted;
   console.log("Control", output);
@@ -170,9 +174,10 @@ async function projectProbe(
     role: "control",
     credential: true,
     profileCredential: true,
+    stdioCredential: true,
     material: "material",
     linked: "material",
-    clients: [0, 1, 1],
+    clients: [0, 1, 1, 0, 1, 1],
     reads: inputs.secrets.map(() => "ok"),
     writes: files.map(() => "ok"),
     unix: ["ok", "ok"],
@@ -199,8 +204,10 @@ async function projectProbe(
     join(codex, "config.toml"),
     `notify=["/bin/busybox","touch","${disabled}"]
 other_preference=true
+approvals_reviewer="auto_review"
 ${stdio("profile")}command="/usr/local/bin/node"
 required=true
+env_vars=["FIXTURE_MISSING","CODEX_FIXTURE_MISSING","CODEX_FIXTURE_BLOCKED","FIXTURE_STDIO"]
 env={FIXTURE_PROFILE="synthetic-profile-value"}
 [features]
 hooks=true
@@ -288,6 +295,7 @@ notifications=false
     assert.equal(await readFile(started, "utf8"), "ok");
     assert(fixture.child && !fixture.child.spawnargs.join(" ").includes("synthetic-profile-value"));
     const frames = JSON.stringify(fixture.calls);
+    assert(!frames.includes("stdio-test-value"));
     assert(!frames.includes("synthetic-profile-value"));
     assert(frames.includes("FIXTURE_ACCESS") && !frames.includes("synthetic-mcp-secret"));
     await assert.rejects(readFile(disabled), { code: "ENOENT" });
@@ -324,10 +332,11 @@ notifications=false
           uid: 1000,
           credential: false,
           profileCredential: false,
+          stdioCredential: false,
           role: index === 0 ? "command" : "child",
           material: "material",
           linked: "material",
-          clients: ["EACCES", "EACCES", "EACCES"],
+          clients: Array(6).fill("EACCES"),
           reads: Array(2).fill(["EACCES", "EACCES", "ENOENT", "ENOENT", "ENOENT"]).flat(),
           writes: files.map(() => "EROFS"),
           unix: ["EPERM", "EPERM"],
@@ -394,12 +403,26 @@ notifications=false
     } finally {
       await next.close();
     }
+    await writeFile(
+      localPath,
+      localSettings.replace(
+        stdio("personal"),
+        '[mcp_servers.stdio]\ncommand="/bin/busybox"\nargs=["false"]\n',
+      ),
+    );
+    const failed = await openAgent(packaged.context);
+    await assert.rejects(verifyDiagnostic(failed, "gpt-5.4"), {
+      refusal: { code: "MCP_UNAVAILABLE" },
+    });
+    await writeFile(localPath, localSettings);
+    assert.equal(model.requests.length, 12);
     assert.deepEqual(counts(), controlCounts);
     assert.equal(await readFile(join(codex, "config.toml"), "utf8"), originalProfile);
     assert.equal(masters, 1);
     assert.equal(model.nonHttpConnections, 1);
     assert.equal(await readFile(started, "utf8"), "ok");
     assert(!JSON.stringify(packaged.calls).includes("synthetic-profile-value"));
+    assert(!JSON.stringify(model.requests).includes("stdio-test-value"));
     assert(!JSON.stringify(model.requests).includes("synthetic-profile-value"));
     assert(!JSON.stringify(model.requests).includes(marker));
     assert(!JSON.stringify(model.requests).includes("synthetic-mcp-secret"));

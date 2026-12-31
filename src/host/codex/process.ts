@@ -1,3 +1,4 @@
+import { McpUnavailable } from "./project-mcp.js";
 import { projectPolicy, type ProjectPolicy } from "./project-policy.js";
 import { watch } from "node:fs";
 import { spawn } from "node:child_process";
@@ -32,7 +33,7 @@ export async function projectInstallation(workspace: string, env: NodeJS.Process
       settings: ProjectSettings,
       current: () => boolean,
       overrides: readonly string[] = [],
-      names = new Set<string>(),
+      names: ProjectPolicy["mcp"]["names"] = new Map(),
     ) {
       const { cwd, args } = projectLaunch(cli, settings);
       if (cwd !== workspace) throw new CodexVersionError("Codex workspace changed.");
@@ -40,13 +41,15 @@ export async function projectInstallation(workspace: string, env: NodeJS.Process
         if (!current()) throw new Error("Codex launch lease unavailable");
         args.splice(2, 0, ...overrides.flatMap((value) => ["-c", value]));
         const secrets: Record<string, string> = {};
-        for (const name of names) {
+        for (const [name, usage] of names) {
           const value = env[name];
           if (
             !value ||
             /^(LD_|DYLD_|CODEX_|HOME$|PATH$|SHELL$|BASH_ENV$|ENV$|NODE_OPTIONS$)/.test(name)
-          )
-            throw new Error("Invalid MCP environment reference");
+          ) {
+            if (usage === "bearer") throw new McpUnavailable();
+            continue;
+          }
           secrets[name] = value;
         }
         const child = spawn(file, args, {

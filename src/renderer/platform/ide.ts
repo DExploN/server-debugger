@@ -33,6 +33,8 @@ export function diagnosticMessage(error: unknown) {
       return "Войдите в Codex через ChatGPT и повторите попытку.";
     case "PLAN_REQUIRED":
       return "Для диагностики нужна поддерживаемая подписка ChatGPT. Проверьте тариф и повторите попытку.";
+    case "MCP_UNAVAILABLE":
+      return "Не удалось подключить MCP. Проверьте настройки серверов и доступность обязательных переменных окружения.";
     case "CHECK_INCOMPLETE":
       return "Проверка команд не подтвердила все ограничения. Отправка заблокирована.";
     case "POLICY_UNVERIFIED":
