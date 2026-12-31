@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { projectMcp } from "./project-mcp.js";
 import { isTable, readProjectSettings, SettingsRefusal, WorkspaceRefusal } from "./settings.js";
@@ -55,9 +55,10 @@ export async function projectPolicy(
   const mcp = projectMcp(layers);
   const active = mcp.overrides.length > 0;
   const include_only = ["HOME", "PATH", "SHELL"];
-  const projects = profile.values.projects;
-  const trust = projects && typeof projects === "object" ? Reflect.get(projects, cwd) : undefined;
-  if (!trust || typeof trust !== "object" || Reflect.get(trust, "trust_level") !== "trusted")
+  const projects = isTable(profile.values.projects) ? profile.values.projects : {};
+  const inherited = !Object.hasOwn(projects, cwd);
+  const trust = projects[inherited ? dirname(cwd) : cwd];
+  if (!isTable(trust) || trust.trust_level !== "trusted")
     throw new WorkspaceRefusal("TRUST_REQUIRED", cwd);
   if (shared.values.default_permissions !== "diagnostic")
     throw new SettingsRefusal(shared.source, "default_permissions");
@@ -101,6 +102,8 @@ export async function projectPolicy(
     features,
   };
   const overrides = [
+    // Empty project_root_markers also prevents Codex from inheriting root trust.
+    ...(inherited ? ["projects={" + JSON.stringify(cwd) + '={trust_level="trusted"}}'] : []),
     ...mcp.overrides,
     "permissions.diagnostic.filesystem={" +
       Object.entries(filesystem)

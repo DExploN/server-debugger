@@ -212,9 +212,7 @@ enabled=true
 [tui]
 notifications=false
 ` +
-      [directory, cwd]
-        .map((path) => '[projects."' + path + '"]\ntrust_level="trusted"')
-        .join("\n") +
+      `[projects."${directory}"]\ntrust_level="trusted"` +
       '\n[mcp_servers.global]\nurl="' +
       mcp.url +
       '/global"\n[mcp_servers.offglobal]\nurl="' +
@@ -222,6 +220,7 @@ notifications=false
       port +
       '/disabled"',
   );
+  const originalProfile = await readFile(join(codex, "config.toml"), "utf8");
   await mkdir(join(directory, "scripts"));
   await writeFile(join(directory, "scripts/start-isolated.mjs"), "");
   const fixture = await fixtureProject(directory, home, version, model.baseUrl, undefined, false);
@@ -396,6 +395,7 @@ notifications=false
       await next.close();
     }
     assert.deepEqual(counts(), controlCounts);
+    assert.equal(await readFile(join(codex, "config.toml"), "utf8"), originalProfile);
     assert.equal(masters, 1);
     assert.equal(model.nonHttpConnections, 1);
     assert.equal(await readFile(started, "utf8"), "ok");

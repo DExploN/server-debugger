@@ -233,7 +233,7 @@ test("pinned app server reads both TOML layers before RPC despite session overri
 });
 
 test("project catalog checks mandatory denials and disables extensions in a trusted profile", async () => {
-  const { fixture, host, cwd, config, trust, profile, model } = await projectFixture();
+  const { fixture, host, root, cwd, config, trust, profile, model } = await projectFixture();
   const list = () => host.listModels(new AbortController().signal);
   const shared = join(cwd, ".codex/config.toml");
   const valid = await readFile(shared, "utf8");
@@ -253,9 +253,17 @@ test("project catalog checks mandatory denials and disables extensions in a trus
     });
     expect(fixture.starts).toBe(0);
   }
+  await writeFile(shared, valid + '\n[mcp_servers.local]\ncommand="/bin/false"');
+  for (const policy of [
+    "",
+    `[projects."${join(root, "..")}"]\ntrust_level="trusted"`,
+    `[projects."${root}"]\ntrust_level="trusted"\n[projects."${cwd}"]\ntrust_level="untrusted"`,
+  ]) {
+    await writeFile(config, policy);
+    await expect(list()).rejects.toThrow(cwd);
+    expect(fixture.starts).toBe(0);
+  }
   await writeFile(shared, valid);
-  await writeFile(config, "");
-  await expect(list()).rejects.toThrow(cwd);
   for (const field of [
     '[mcp_servers.foreign]\ncommand="/bin/false"\nenv={BAD=42}',
     '[mcp_servers.foreign]\nurl="http://localhost"\nenv={BAD="secret-marker"}',
@@ -299,7 +307,7 @@ test("project catalog checks mandatory denials and disables extensions in a trus
   const preferences =
     'other_preference="secret-marker"\n' +
     profilePreferences +
-    trust +
+    `[projects."${cwd}"]\ntrust_level="trusted"` +
     '\n[features]\nplugins=true\nhooks=true\n[plugins."fixture@local"]\nenabled=true\n[marketplaces]';
   await writeFile(config, preferences);
   await list();
@@ -422,6 +430,8 @@ test("project chat rechecks policy and keeps model selection across turns", asyn
 
 test("project catalog discards a pending reply after trust is withdrawn", async () => {
   const { root, home, profile, config } = await projectFixture();
+  await mkdir(join(root, ".git"));
+  await writeFile(config, `[projects."${root}"]\ntrust_level="trusted"`);
   const { settings, context } = await prepareProject(true, {
     HOME: home,
     CODEX_HOME: profile,
