@@ -72,7 +72,7 @@ function unsafePath(): never {
   throw new CodexVersionError("Cannot trust the installed native Codex executable or its path.");
 }
 
-async function trustedPath(candidate: string, workspace: string) {
+async function trustedPath(candidate: string, workspace: string, allowWrapper = false) {
   if (!isAbsolute(candidate) || normalize(candidate) !== candidate) unsafePath();
   const parts = candidate.split("/").filter(Boolean);
   let directory = "/";
@@ -97,9 +97,13 @@ async function trustedPath(candidate: string, workspace: string) {
       if (!stat.isDirectory()) unsafePath();
       directory = path;
     } else {
-      if (!stat.isFile() || stat.nlink !== 1n || stat.mode & 0o6022n || !(stat.mode & 0o111n))
+      const wrapper = path.endsWith("/@openai/codex/bin/codex.js");
+      if (wrapper && !allowWrapper) unsafePath();
+      // The npm launcher only locates the package. Never open it as an executable.
+      const forbidden = wrapper ? 0o6002n : 0o6022n;
+      if (!stat.isFile() || stat.nlink !== 1n || stat.mode & forbidden || !(stat.mode & 0o111n))
         unsafePath();
-      return { path, stat };
+      return { path, stat, wrapper };
     }
   }
   return unsafePath();
@@ -131,8 +135,8 @@ async function* candidates(env: NodeJS.ProcessEnv, home: string) {
 async function findNative(env: NodeJS.ProcessEnv, home: string, workspace: string) {
   for await (const candidate of candidates(env, home)) {
     try {
-      const file = await trustedPath(candidate, workspace);
-      if (!file.path.endsWith("/@openai/codex/bin/codex.js")) return file;
+      const file = await trustedPath(candidate, workspace, true);
+      if (!file.wrapper) return file;
       const root = dirname(dirname(file.path));
       const vendor = "vendor/x86_64-unknown-linux-musl";
       for (const base of [

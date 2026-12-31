@@ -402,7 +402,9 @@ it("pins one trusted native installation for project catalog and chat", async ({
   await mkdir(dirname(binary), { recursive: true });
   const marker = join(home, "wrapper-ran");
   await writeFile(wrapper, `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o700 });
-  await symlink("../lib/node_modules/@openai/codex/bin/codex.js", join(bin, "codex"));
+  await chmod(wrapper, 0o775);
+  const link = join(bin, "codex");
+  await symlink("../lib/node_modules/@openai/codex/bin/codex.js", link);
   function compile(path: string, release: string) {
     execFileSync("gcc", ["-x", "c", "-", "-o", path], {
       input: `#include <stdio.h>
@@ -504,6 +506,12 @@ int main(int argc, char **argv) {
   const explicit = join(home, "codex");
   compile(explicit, "0.180.0");
   expect((await discover({ PATH: home })).binary).toBe(explicit);
+  expect((await discover({ PATH: bin + ":" + home })).binary).toBe(binary);
+  for (const path of [link, wrapper])
+    expect((await discover({ PATH: home, SD_CODEX_LOCAL: path })).binary).toBe(binary);
+  await chmod(binary, 0o775);
+  await expect(discover({ PATH: home, SD_CODEX_LOCAL: link })).rejects.toThrow("Cannot trust");
+  await chmod(binary, 0o755);
   expect(
     (await discover({ PATH: home, SD_CODEX_LOCAL: binary, CODEX_VERSION: version })).binary,
   ).toBe(binary);
@@ -523,6 +531,7 @@ int main(int argc, char **argv) {
   await chmod(dirname(binary), 0o777);
   expect((await discover({ SD_CODEX_LOCAL: binary })).binary).toBe(binary);
   await copyFile(wrapper, join(home, "script"));
+  await chmod(join(home, "script"), 0o755);
   await expect(discover({ SD_CODEX_LOCAL: join(home, "script") })).rejects.toThrow("native");
   await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 });
