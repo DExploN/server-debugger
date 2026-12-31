@@ -436,6 +436,14 @@ if (process.env.SD_PROJECT_CASE)
         expect(await desktop.evaluate(({ app }) => app.isPackaged)).toBe(packaged);
         const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
         if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+        if (configured) {
+          await writeFile(join(codex, "config.toml"), "");
+          await page.locator("button.new-chat").click({ timeout: 5000 });
+          await expect(
+            page.getByRole("alert").filter({ hasText: workspace }).first(),
+          ).toBeVisible();
+          await writeFile(join(codex, "config.toml"), trust);
+        }
         await page.locator("button.new-chat").click({ timeout: 5000 });
         const input = page.getByRole("textbox", { name: "Сообщение" });
         await expect(input).toBeVisible();
@@ -501,7 +509,9 @@ if (process.env.SD_PROJECT_CASE)
             .toMatchObject({ name: "Hostname", current: false });
           await input.fill("workspace changed");
           await input.press("Enter");
-          await expect(page.getByText(/Не удалось отправить сообщение/)).toBeVisible();
+          await expect(
+            page.getByRole("alert").filter({ hasText: "Рабочая папка «" + workspace + "»" }),
+          ).toBeVisible();
           await expect(input).toHaveValue("workspace changed");
           await expect(access(join(profile, "selection"))).rejects.toMatchObject({
             code: "ENOENT",
@@ -510,14 +520,20 @@ if (process.env.SD_PROJECT_CASE)
           await rename(saved, workspace);
           await rm(plugins, { recursive: true });
         }
-        for (const marker of ["trust", "free", "native"]) {
+        for (const [marker, reason] of [
+          ["trust", workspace],
+          ["native", "доступность песочницы"],
+          ["signed-out", "Войдите в Codex через ChatGPT"],
+          ["free", "поддерживаемая подписка ChatGPT"],
+        ] as const) {
           const draft = "test draft " + marker;
           await input.fill(draft);
           const flag = join(profile, marker);
           if (marker === "trust") await writeFile(join(codex, "config.toml"), "");
           else await writeFile(flag, "");
           await input.press("Enter");
-          await expect(page.getByText(/Не удалось отправить сообщение/)).toBeVisible();
+          await expect(page.getByRole("alert").filter({ hasText: reason })).toBeVisible();
+          await expect(page.locator("body")).not.toContainText("user@example.test");
           await expect(input).toHaveValue(draft);
           if (marker === "trust") await writeFile(join(codex, "config.toml"), trust);
           else await rm(flag);

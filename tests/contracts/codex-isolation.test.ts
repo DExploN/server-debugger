@@ -1,7 +1,7 @@
 import { fixtureProject } from "../fixtures/codex/project.js";
 import { turn, sandbox, signedIn } from "../fixtures/codex/policy-peer.js";
 import { binaryDigest, readCodexVersion } from "../../src/host/codex/version.js";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { constants, existsSync, readFileSync, statSync } from "node:fs";
 import {
@@ -867,6 +867,37 @@ async function projectFixture() {
   onTestFinished(() => host.close());
   return { fixture, host, cwd, config, root, home, trust, profile, model };
 }
+
+test("pinned app server reads both TOML layers before RPC despite session overrides", async () => {
+  const { cwd, home, profile, config, trust } = await projectFixture();
+  const startup = () =>
+    spawnSync(
+      binary,
+      [
+        "app-server",
+        "--print-startup-config",
+        "-c",
+        "project_root_markers=[]",
+        "-c",
+        'model_provider="openai"',
+      ],
+      {
+        cwd,
+        env: { HOME: home, CODEX_HOME: profile, PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+        timeout: 5000,
+      },
+    );
+  expect(startup().status).toBe(0);
+  for (const file of [config, join(cwd, ".codex/config.toml")]) {
+    await writeFile(file, "invalid toml");
+    const result = startup();
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).toContain('"reason":"configLoad"');
+    expect(result.stdout + result.stderr).toContain(file);
+    if (file === config) await writeFile(config, trust);
+  }
+});
 
 test("project catalog rejects untrusted or executable sources before startup and retries after trust", async () => {
   const { fixture, host, cwd, config, trust, profile, model } = await projectFixture();

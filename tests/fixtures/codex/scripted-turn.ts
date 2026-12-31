@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { cwd, policyPeer, sandbox, turn } from "./policy-peer";
+import { emitTool, cwd, policyPeer, sandbox, turn } from "./policy-peer";
 
 export function scriptedThread(threadId: string) {
   const overrides: Record<string, unknown> = {
@@ -51,20 +51,7 @@ export async function scriptedTool(
   tool: string,
   args: unknown,
 ) {
-  const correlation = { threadId, turnId };
-  const call = { namespace: null, tool, arguments: args };
-  peer.emit({
-    method: "item/started",
-    params: {
-      ...correlation,
-      item: { ...call, type: "dynamicToolCall", id, status: "inProgress", output: null },
-    },
-  });
-  peer.emit({
-    id,
-    method: "item/tool/call",
-    params: { ...correlation, ...call, callId: id },
-  });
+  emitTool(peer, threadId, turnId, id, tool, args);
   await expect.poll(() => peer.replies.find((reply) => reply.id === id)).toBeDefined();
   const response = peer.replies.find((reply) => reply.id === id);
   if (!response || !("result" in response)) throw new Error("Expected a tool result");

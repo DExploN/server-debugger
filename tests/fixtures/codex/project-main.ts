@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { app } from "electron";
 import { startDesktop } from "../../../src/main/bootstrap";
 import { prepareProject } from "../../../src/host/codex/runtime";
-import { signedIn, sandbox, turn } from "./policy-peer";
+import { emitTool, policyPeer, signedIn, sandbox, turn } from "./policy-peer";
 
 declare const __PROJECT_TEST__: string;
+
+let catRevision: () => string | undefined;
 
 async function prepare() {
   const receipt = JSON.parse(readFileSync(join(__dirname, "preliminary.json"), "utf8"));
@@ -17,20 +19,36 @@ async function prepare() {
     const prepared = await prepare(current);
     assert(prepared);
     const { cwd } = prepared;
+    const profile = app.getPath("userData");
+    const peer = existsSync(join(profile, "ssh")) ? policyPeer() : undefined;
+    const simulated = (await peer?.context.prepare())?.start().transport;
     const start = prepared.start.bind(prepared);
     prepared.start = () => {
       const connection = start();
       const { transport } = connection;
       const request = transport.request.bind(transport);
-      const profile = app.getPath("userData");
+      if (peer && simulated) {
+        transport.onFrame = simulated.onFrame.bind(simulated);
+        transport.requestSignal = simulated.requestSignal.bind(simulated);
+        transport.respond = (...args) => {
+          simulated.respond(...args);
+          writeFileSync(join(profile, "tool-reply"), JSON.stringify(peer.replies));
+          peer.emit({
+            method: "turn/completed",
+            params: { threadId: "thread", turn: { ...turn, status: "completed" } },
+          });
+        };
+      }
       transport.request = async (frame, valid) => {
         const { id, method } = frame;
         if (method === "account/read")
           return {
             id,
-            result: existsSync(join(profile, "free"))
-              ? { ...signedIn, account: { ...signedIn.account, planType: "free" } }
-              : signedIn,
+            result: existsSync(join(profile, "signed-out"))
+              ? { ...signedIn, account: null }
+              : existsSync(join(profile, "free"))
+                ? { ...signedIn, account: { ...signedIn.account, planType: "free" } }
+                : signedIn,
           };
         if (method === "model/list")
           return {
@@ -78,6 +96,15 @@ async function prepare() {
             join(profile, "selection"),
             JSON.stringify([frame.params.model, frame.params.effort]),
           );
+          if (peer) {
+            peer.emit({ method: "turn/started", params: { threadId: "thread", turn } });
+            emitTool(peer, "thread", turn.id, "read", "execute_tool", {
+              toolId: "cat",
+              revision: catRevision(),
+              args: { target: "test-prod", args: [readFileSync(join(profile, "ssh"), "utf8")] },
+            });
+            return { id, result: { turn } };
+          }
           return { id, result: { turn: { ...turn, status: "completed" } } };
         }
         return request(frame, valid);
@@ -90,6 +117,8 @@ async function prepare() {
 }
 
 startDesktop(prepare, (catalog, session) => {
+  catRevision = () =>
+    catalog.describe(session.scope(session.snapshot().chats[0]!.id), "cat")?.revision;
   Object.assign(globalThis, {
     inspectHostname(previous?: string) {
       const scope = session.scope(session.snapshot().chats[0]!.id);

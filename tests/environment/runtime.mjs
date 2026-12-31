@@ -788,8 +788,8 @@ export function createRuntime(root, engine, controller, signal) {
         );
         for (const server of ["server-1", "server-2"]) {
           const log = await scope.exec(server, ["cat", sshLog]);
-          // Each target has one readiness command and the application's checked and approved calls.
-          const expected = server === "server-1" ? 5 : 4;
+          // The project window also reads one file from test-prod.
+          const expected = server === "server-1" ? 6 : 4;
           expect((log.match(/^Starting session: command /gm) ?? []).length === expected, "ASSERT");
         }
         const receipt = JSON.parse(

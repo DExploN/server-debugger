@@ -10,7 +10,13 @@ import type {
   WebContentsDidStartNavigationEventParams,
   WebFrameMain,
 } from "electron";
-import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
+import { CodexError } from "../host/codex/isolation";
+import {
+  isDiagnosticRefusal,
+  isAgentInput,
+  isAgentSessionView,
+  isChatList,
+} from "../contracts/agent";
 import type { createAgentSessions } from "../application/agent/session";
 import type { Session } from "../application/session";
 import {
@@ -260,7 +266,9 @@ export function registerIpc({
           const pending = run(service, value, current, grant);
           const result = pending instanceof Promise ? await pending : pending;
           return current() ? result : denied;
-        } catch {
+        } catch (error) {
+          if (current() && error instanceof CodexError && isDiagnosticRefusal(error.refusal))
+            return { ok: false, refusal: error.refusal };
           return denied;
         }
       },

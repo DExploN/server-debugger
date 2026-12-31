@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AgentConnection } from "../../application/agent/session.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
 import type { Scope } from "../../application/session.js";
-import { isAgentId } from "../../contracts/agent.js";
+import { isAgentId, type DiagnosticRefusal } from "../../contracts/agent.js";
 import { isSessionIdentifier, maxModels, type ModelView } from "../../contracts/session.js";
 import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
 import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
@@ -11,6 +11,7 @@ import { CodexPreparationCleanupError, diagnosticSettings } from "./process.js";
 import type { AgentContext, PreparedCodex } from "./process.js";
 import { decodeResult, projectThreadId } from "./protocol.js";
 import type { ClientRequest, RpcReply } from "./protocol.js";
+import { WorkspaceRefusal } from "./settings.js";
 import { systemPrompt } from "./system-prompt.js";
 import { CodexVersionError } from "./version.js";
 
@@ -38,6 +39,7 @@ export class CodexError extends Error {
     readonly code: ErrorCode,
     readonly cleanupFailed = false,
     message = messages[code],
+    readonly refusal?: DiagnosticRefusal,
   ) {
     super(message);
   }
@@ -229,6 +231,11 @@ export async function openAgent(
   try {
     prepared = await context.prepare(openingCurrent);
   } catch (error) {
+    if (error instanceof WorkspaceRefusal)
+      throw new CodexError("ISOLATION_UNVERIFIED", false, error.message, {
+        code: error.code,
+        workspace: error.workspace,
+      });
     if (error instanceof CodexVersionError) {
       console.error(error.message);
       throw new CodexError("ISOLATION_UNVERIFIED", false, error.message);
@@ -315,7 +322,12 @@ export async function openAgent(
       return record(decodeResult(frame.method, response.result));
     } catch (error) {
       if (error instanceof TurnRefused) throw error;
-      throw new CodexError(errorCode);
+      throw new CodexError(
+        errorCode,
+        false,
+        undefined,
+        policy && request.method === "thread/start" ? { code: "POLICY_UNVERIFIED" } : undefined,
+      );
     }
   }
 
@@ -490,6 +502,7 @@ export async function openAgent(
         "AUTH_REQUIRED",
         false,
         project ? "Sign in to Codex with ChatGPT." : undefined,
+        project ? { code: "SIGN_IN" } : undefined,
       );
     const account = record(status.account);
     const plans = ["plus", "pro", "business", "enterprise", "edu", "team"];
@@ -499,6 +512,7 @@ export async function openAgent(
         "AUTH_REQUIRED",
         false,
         project ? "A supported ChatGPT subscription is required." : undefined,
+        project ? { code: "PLAN_REQUIRED" } : undefined,
       );
     }
   }

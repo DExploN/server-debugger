@@ -749,3 +749,58 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     await provider.close();
   }
 });
+
+test("project chat sends a checked cat call through OpenSSH", async ({ profile }) => {
+  expect(process.env.SD_SSH_WINDOW).toBe("1");
+  const env = await privateDesktopEnv(profile);
+  const home = env.HOME!;
+  const ssh = join(home, ".ssh");
+  await cp("/home/node/.ssh", ssh, { recursive: true });
+  const config = join(ssh, "config");
+  await writeFile(config, (await readFile(config, "utf8")).replaceAll("/home/node/.ssh", ssh));
+  const root = dirname(profile);
+  const workspace = join(root, "workspace");
+  const codex = join(home, ".codex");
+  for (const dir of [codex, join(root, "scripts"), join(workspace, ".codex")])
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeFile(join(root, "scripts/start-isolated.mjs"), "");
+  await writeFile(
+    join(codex, "config.toml"),
+    [root, workspace].map((path) => '[projects."' + path + '"]\ntrust_level="trusted"').join("\n"),
+  );
+  await writeFile(join(workspace, ".codex/config.toml"), 'model="fixture"');
+  await writeFile(join(profile, "ssh"), envPath);
+  const trace = join(root, "project.trace");
+  const launcher = join(root, "trace-project");
+  await writeFile(
+    launcher,
+    `#!/bin/sh\nexec /usr/bin/strace -D -f -xx -s 131072 -e trace=execve -o "${trace}" -- "${process.env.ELECTRON_OVERRIDE_DIST_PATH}/electron" "$@"\n`,
+    { mode: 0o700 },
+  );
+  const desktop = await _electron.launch({
+    cwd: root,
+    executablePath: launcher,
+    args: ["/output/dist/main/index.cjs"],
+    chromiumSandbox: false,
+    env: { ...env, SD_CODEX_LOCAL: "/usr/lib/server-debugger/codex" },
+  });
+  try {
+    const page = await desktop.firstWindow();
+    const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
+    if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+    await page.locator("button.new-chat").click();
+    await page.getByRole("button", { name: "Серверы", exact: true }).click();
+    await page.getByRole("checkbox", { name: "test-prod", exact: true }).check();
+    await page.getByRole("button", { name: "Применить", exact: true }).click();
+    await page.getByRole("textbox", { name: "Сообщение" }).fill("Прочитай файл");
+    await page.getByRole("button", { name: "Отправить", exact: true }).click();
+    const terminal = page.getByRole("region", { name: "Терминал", exact: true });
+    await expect(terminal.getByLabel("Стандартный вывод")).toContainText(readMarker);
+    await expect.poll(() => readFile(join(profile, "tool-reply"), "utf8")).toContain(readMarker);
+    const command = await terminal.locator(".terminal-dispatch").textContent();
+    expect(command).toBe("exec cat -- '" + envPath + "'");
+    expect(sshCommands(await readFile(trace, "utf8"))).toEqual([{ alias: "test-prod", command }]);
+  } finally {
+    await desktop.close();
+  }
+});

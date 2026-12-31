@@ -10,7 +10,7 @@ import {
   useSession,
 } from "../features/chat/public";
 import { Terminal, type TerminalView } from "../features/terminal/public";
-import { ide } from "../platform/ide";
+import { diagnosticMessage, ide } from "../platform/ide";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 
@@ -50,7 +50,7 @@ function Workbench() {
   const [selectedId, setSelectedId] = useState<string>();
   const [opening, setOpening] = useState<{ id?: string }>();
   const [creating, setCreating] = useState(false);
-  const [createFailed, setCreateFailed] = useState(false);
+  const [createFailure, setCreateFailure] = useState<string>();
   const createPending = useRef(false);
   const selectionRevision = useRef(0);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -154,15 +154,13 @@ function Workbench() {
     createPending.current = true;
     setCreating(true);
     const revision = ++selectionRevision.current;
-    setCreateFailed(false);
+    setCreateFailure(undefined);
     try {
       const id = await ide.openChat("Новый чат");
       if (revision === selectionRevision.current) {
         setOpening({ id });
         if (drawerOpen) dismissDrawer();
       }
-    } catch {
-      setCreateFailed(true);
     } finally {
       createPending.current = false;
       setCreating(false);
@@ -251,9 +249,9 @@ function Workbench() {
     <p className="create-chat-feedback" role="status">
       Загружается каталог моделей для нового чата…
     </p>
-  ) : createFailed ? (
+  ) : createFailure ? (
     <p className="create-chat-feedback" role="alert">
-      Не удалось создать чат. Каталог моделей недоступен или пуст. Повторите попытку.
+      {createFailure}
     </p>
   ) : null;
 
@@ -347,7 +345,12 @@ function Workbench() {
           className="new-chat"
           disabled={!ready || changing || creating || !!opening}
           onClick={() => {
-            createChat().catch(() => setCreateFailed(true));
+            createChat().catch((error: unknown) =>
+              setCreateFailure(
+                diagnosticMessage(error) ??
+                  "Не удалось создать чат. Каталог моделей недоступен или пуст. Повторите попытку.",
+              ),
+            );
           }}
         >
           <Icon name="new" />

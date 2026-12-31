@@ -1,6 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { Ide, SelectedModel, SessionView } from "../../../contracts/session";
-import { ide } from "../../platform/ide";
+import { diagnosticMessage, ide } from "../../platform/ide";
 
 export interface ChatProps {
   chatId: string;
@@ -199,11 +199,12 @@ export function createChatStore(api: Ide = ide) {
       const pending = { text: draft.text, pending: true };
       save(chatId, pending);
       let accepted = false;
+      let reason: string | undefined;
       try {
         await api.sendMessage(chatId, draft.text);
         accepted = true;
-      } catch {
-        // Keep the draft when the command is refused.
+      } catch (error) {
+        reason = diagnosticMessage(error);
       } finally {
         const current = view.drafts.get(chatId);
         if (current === pending)
@@ -214,6 +215,7 @@ export function createChatStore(api: Ide = ide) {
               : {
                   text: current.text,
                   error:
+                    reason ??
                     "Не удалось отправить сообщение. Проверьте запуск Codex и вход в ChatGPT, затем повторите отправку.",
                 },
           );

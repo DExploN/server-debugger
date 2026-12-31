@@ -1,11 +1,31 @@
 import { isModelCatalog, isSessionIdentifier, isSessionView } from "../../contracts/session";
-import { isAgentSessionView, isChatList } from "../../contracts/agent";
+import { isDiagnosticRefusal, isAgentSessionView, isChatList } from "../../contracts/agent";
 import type { Ide } from "../../contracts/session";
 import { isTerminalPage, isTerminalServers } from "../../contracts/terminal";
 
 declare global {
   interface Window {
     ide: Ide;
+  }
+}
+
+export function diagnosticMessage(error: unknown) {
+  if (!isDiagnosticRefusal(error)) return;
+  switch (error.code) {
+    case "WORKSPACE_UNAVAILABLE":
+      return (
+        "Рабочая папка «" +
+        error.workspace +
+        "» изменилась или недоступна. Проверьте папку и повторите попытку."
+      );
+    case "TRUST_REQUIRED":
+      return "Предоставьте Codex доверие к папке «" + error.workspace + "» и повторите попытку.";
+    case "SIGN_IN":
+      return "Войдите в Codex через ChatGPT и повторите попытку.";
+    case "PLAN_REQUIRED":
+      return "Для диагностики нужна поддерживаемая подписка ChatGPT. Проверьте тариф и повторите попытку.";
+    case "POLICY_UNVERIFIED":
+      return "Codex не подтвердил запуск диалога с заданными ограничениями. Проверьте доступность песочницы.";
   }
 }
 

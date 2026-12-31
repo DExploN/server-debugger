@@ -5,6 +5,19 @@ import { isAbsolute, join } from "node:path";
 import { parse } from "smol-toml";
 import type { ProjectSettings } from "./project.js";
 
+export class WorkspaceRefusal extends Error {
+  constructor(
+    readonly code: "TRUST_REQUIRED" | "WORKSPACE_UNAVAILABLE",
+    readonly workspace: string,
+  ) {
+    super(
+      code === "TRUST_REQUIRED"
+        ? "Grant Codex trust to " + workspace + " and retry."
+        : "Codex workspace changed or unavailable.",
+    );
+  }
+}
+
 const directory = constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const file = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const maxBytes = 1024 * 1024;
@@ -134,9 +147,9 @@ export async function readProjectSettings(
     throw new Error("CODEX_HOME overlaps project configuration.");
   }
   await using root = await checkedDirectory(cwd).catch(() => {
-    throw new Error("Cannot open Codex workspace.");
+    throw new WorkspaceRefusal("WORKSPACE_UNAVAILABLE", cwd);
   });
-  if ((await identity(root)) !== id) throw new Error("Codex workspace changed.");
+  if ((await identity(root)) !== id) throw new WorkspaceRefusal("WORKSPACE_UNAVAILABLE", cwd);
   await using project = await open(child(root, ".codex"), directory).catch(() => {
     throw new Error("Cannot open workspace/.codex.");
   });
@@ -149,7 +162,7 @@ export async function readProjectSettings(
     await layer(project, "workspace/.codex/local.toml"),
   ] as const;
   if ((await readlink(`/proc/self/fd/${root.fd}`)) !== cwd) {
-    throw new Error("Codex workspace changed.");
+    throw new WorkspaceRefusal("WORKSPACE_UNAVAILABLE", cwd);
   }
   const revision = createHash("sha256")
     .update(JSON.stringify([cwd, id, codexHome, layers.map(({ digest }) => digest)]))

@@ -2,8 +2,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { projectMcp } from "./project-mcp.js";
-import { readProjectSettings } from "./settings.js";
-import { CodexVersionError } from "./version.js";
+import { readProjectSettings, WorkspaceRefusal } from "./settings.js";
 
 export type ProjectPolicy = Awaited<ReturnType<typeof projectPolicy>>;
 
@@ -52,7 +51,7 @@ export async function projectPolicy(workspace: { cwd: string; id: string }, code
   const projects = profile.values.projects;
   const trust = projects && typeof projects === "object" ? Reflect.get(projects, cwd) : undefined;
   if (!trust || typeof trust !== "object" || Reflect.get(trust, "trust_level") !== "trusted")
-    throw new CodexVersionError("Grant Codex trust to " + cwd + " and retry.");
+    throw new WorkspaceRefusal("TRUST_REQUIRED", cwd);
   const filesystem: Record<string, string> = Object.fromEntries(
     [
       "/usr",

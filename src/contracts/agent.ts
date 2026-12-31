@@ -1,5 +1,27 @@
 import { hasFields, isArrayOf } from "./shape.js";
 
+export type DiagnosticRefusal =
+  | { code: "TRUST_REQUIRED" | "WORKSPACE_UNAVAILABLE"; workspace: string }
+  | { code: "SIGN_IN" | "PLAN_REQUIRED" | "POLICY_UNVERIFIED" };
+
+export function isDiagnosticRefusal(value: unknown): value is DiagnosticRefusal {
+  if (hasFields(value, "code", "workspace"))
+    return (
+      (value.code === "TRUST_REQUIRED" || value.code === "WORKSPACE_UNAVAILABLE") &&
+      typeof value.workspace === "string" &&
+      value.workspace.startsWith("/") &&
+      value.workspace.endsWith("/workspace") &&
+      value.workspace.length <= 4096 &&
+      !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value.workspace)
+    );
+  return (
+    hasFields(value, "code") &&
+    (value.code === "SIGN_IN" ||
+      value.code === "PLAN_REQUIRED" ||
+      value.code === "POLICY_UNVERIFIED")
+  );
+}
+
 export type TurnId = string;
 export const turnStatuses = ["inProgress", "completed", "failed", "interrupted"] as const;
 export type TurnStatus = (typeof turnStatuses)[number];

@@ -1,5 +1,10 @@
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
-import { isAgentInput, isAgentSessionView, isChatList } from "../contracts/agent";
+import {
+  isDiagnosticRefusal,
+  isAgentInput,
+  isAgentSessionView,
+  isChatList,
+} from "../contracts/agent";
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import {
@@ -151,6 +156,7 @@ async function readAgent<T>(
   channel: BoundChannel,
   validate: (value: unknown) => value is T,
   fields?: Record<string, unknown>,
+  failure = "Unable to handle the agent command",
 ): Promise<T> {
   let reply: unknown;
   try {
@@ -160,7 +166,9 @@ async function readAgent<T>(
   } catch {
     // Electron errors are private to preload.
   }
-  throw new Error("Unable to handle the agent command");
+  if (hasFields(reply, "ok", "refusal") && reply.ok === false && isDiagnosticRefusal(reply.refusal))
+    return Promise.reject(reply.refusal);
+  throw new Error(failure);
 }
 
 async function watchTerminal(watch: TerminalWatch, token: string) {
@@ -298,14 +306,12 @@ const ide: Ide = {
   },
   async listModels(requestId) {
     if (!isSessionIdentifier(requestId)) throw new TypeError("Invalid catalog request");
-    try {
-      const reply = await invokeBound(sessionChannels.listModels, { requestId });
-      if (hasFields(reply, "ok", "value") && reply.ok === true && isModelCatalog(reply.value))
-        return reply.value;
-    } catch {
-      // Electron errors are private to preload.
-    }
-    throw new Error("Unable to read the model catalog");
+    return readAgent(
+      sessionChannels.listModels,
+      isModelCatalog,
+      { requestId },
+      "Unable to read the model catalog",
+    );
   },
   async cancelModels(requestId) {
     if (!isSessionIdentifier(requestId)) throw new TypeError("Invalid catalog request");
@@ -313,19 +319,12 @@ const ide: Ide = {
   },
   async openChat(title) {
     if (!isSessionIdentifier(title)) throw new TypeError("Invalid chat title");
-    try {
-      const reply = await invokeBound(sessionChannels.openChat, { title });
-      if (
-        hasFields(reply, "ok", "value") &&
-        reply.ok === true &&
-        isSessionIdentifier(reply.value)
-      ) {
-        return reply.value;
-      }
-    } catch {
-      // Electron errors are private to preload.
-    }
-    throw new Error("Unable to open the chat");
+    return readAgent(
+      sessionChannels.openChat,
+      isSessionIdentifier,
+      { title },
+      "Unable to open the chat",
+    );
   },
   async setModel(chatId, modelId, effort) {
     if (

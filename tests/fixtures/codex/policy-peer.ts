@@ -168,3 +168,27 @@ export function policyPeer(
     },
   };
 }
+
+export function emitTool(
+  peer: ReturnType<typeof policyPeer>,
+  threadId: string,
+  turnId: string,
+  id: string,
+  tool: string,
+  args: unknown,
+) {
+  const correlation = { threadId, turnId };
+  const call = { namespace: null, tool, arguments: args };
+  peer.emit({
+    method: "item/started",
+    params: {
+      ...correlation,
+      item: { ...call, type: "dynamicToolCall", id, status: "inProgress", output: null },
+    },
+  });
+  peer.emit({
+    id,
+    method: "item/tool/call",
+    params: { ...correlation, ...call, callId: id },
+  });
+}
