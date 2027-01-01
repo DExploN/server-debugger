@@ -36,6 +36,7 @@ interface Binding {
 }
 
 interface Review {
+  readonly lifetime: { cancelled: boolean; cancel: (() => void) | undefined };
   readonly plan: Plan;
   readonly binding: Binding;
   readonly deadline: number;
@@ -62,6 +63,7 @@ interface ApprovalPorts {
   revise(plan: Plan, input: unknown): Plan | undefined;
   publish(prompt: ApprovalPrompt): void | Promise<void>;
   dismiss?(id: string): void;
+  onCancelApproval?(scope: Plan["scope"], cancel: () => void): () => void;
   onChange?(notify: () => void): () => void;
   allowTemplate?(template: Template): void;
   readonly maxPending: number;
@@ -297,9 +299,14 @@ export function createApproval(ports: ApprovalPorts) {
     throw new RangeError("Invalid approval timeout");
   }
 
-  function isCurrent({ plan, binding, deadline, guard }: Review): boolean {
+  function isCurrent({ plan, binding, deadline, guard, lifetime }: Review): boolean {
     try {
-      if (Date.now() >= deadline || plan.scope.signal.revoked || !ports.current(plan.scope)) {
+      if (
+        lifetime.cancelled ||
+        Date.now() >= deadline ||
+        plan.scope.signal.revoked ||
+        !ports.current(plan.scope)
+      ) {
         return false;
       }
       const current = ports.binding(plan);
@@ -316,10 +323,12 @@ export function createApproval(ports: ApprovalPorts) {
   }
 
   function subscribe(review: Review, cancel: () => void): () => void {
+    review.lifetime.cancel = cancel;
     const scope = review.plan.scope.signal.subscribe(cancel);
     try {
       const guard = review.guard?.subscribe(cancel);
       return () => {
+        review.lifetime.cancel = undefined;
         scope();
         guard?.();
       };
@@ -416,18 +425,25 @@ export function createApproval(ports: ApprovalPorts) {
   }
 
   async function propose(original: Plan, checks?: ProposalChecks): Promise<Resolution> {
+    let unsubscribe: (() => void) | undefined;
     try {
       const plan = snapshotPlan(original);
       if (!ports.current(plan.scope)) return deny;
       const binding = ports.binding(plan);
       if (!binding) return deny;
       const { action } = plan;
-      const lifetime =
+      const timeout =
         action.kind === "ssh" && action.command.kind === "text"
           ? Math.min(timeoutMs, 60_000)
           : timeoutMs;
-      const deadline = Date.now() + lifetime;
+      const deadline = Date.now() + timeout;
+      const lifetime: Review["lifetime"] = { cancelled: false, cancel: undefined };
+      unsubscribe = ports.onCancelApproval?.(plan.scope, () => {
+        lifetime.cancelled = true;
+        lifetime.cancel?.();
+      });
       let review: Review = {
+        lifetime,
         plan,
         binding: { ...binding },
         deadline,
@@ -476,6 +492,8 @@ export function createApproval(ports: ApprovalPorts) {
       }
     } catch {
       return deny;
+    } finally {
+      unsubscribe?.();
     }
     return deny;
   }

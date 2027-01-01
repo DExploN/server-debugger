@@ -183,6 +183,10 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
       return [];
     },
 
+    attachTurn(address: Address, turnId: string) {
+      if (!turn && !attempt) turn = { ...address, turnId };
+    },
+
     finish(current: Turn, outcome: "completed" | "interrupted" | "failed") {
       if (current !== turn) return;
       turn = undefined;

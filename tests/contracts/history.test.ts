@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createSession } from "../../src/application/session";
 import { openAudit } from "../../src/host/audit/jsonl";
-import { restoreCodexHistory } from "../../src/host/codex/history";
+import {
+  projectTurn,
+  restoreCodexHistory,
+  selectedTargetsPrefix,
+} from "../../src/host/codex/history";
 
 const known = { threadId: "thread", profileId: "profile", chatId: "chat" };
 const owned = { ...known, mode: "diagnostic", ephemeral: false } as const;
@@ -131,4 +135,25 @@ it("rejects temporary, foreign and non-diagnostic metadata before contacting the
     "History unavailable",
   );
   expect(peer.resume).not.toHaveBeenCalled();
+});
+
+it("omits tagged batch echoes before truncation and hides the final target context", () => {
+  const echo = {
+    type: "userMessage",
+    id: "echo",
+    clientId: "mq:0000000000000001",
+    content: ["same", "same", selectedTargetsPrefix + '["A"]'].map((text) => ({
+      type: "text",
+      text,
+    })),
+  };
+  const projected = projectTurn(
+    { ...turn, items: [...Array(33).fill(echo), assistant] },
+    new Set([echo.clientId]),
+  )!;
+  expect(projected.partial).toBe(false);
+  expect(projected.turn.messages.map((m) => m.text)).toEqual(["ответ"]);
+  expect(
+    projectTurn({ ...turn, items: [{ ...echo, clientId: null }] })?.turn.messages[0]?.text,
+  ).toBe("samesame");
 });

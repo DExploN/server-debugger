@@ -1,3 +1,5 @@
+import { createForms } from "../../src/application/plugins/forms";
+import { createWorkbenchApproval } from "../../src/main/approval";
 import { expect, test, vi } from "vitest";
 import { createApproval } from "../../src/application/approval";
 import { createSession } from "../../src/application/session";
@@ -44,6 +46,7 @@ function setup(
   const prompts: ApprovalPrompt[] = [];
   const actualTexts: string[] = [];
   const approval = createApproval({
+    onCancelApproval: session.onCancelApproval,
     current: (scope: Plan["scope"]) => session.current(scope),
     binding:
       options.binding ??
@@ -684,5 +687,68 @@ test("old nginx decisions and issued tickets expire when the policy denies the o
     expect(approval.consume(ticket, plan)).toBe(false);
     expect(await approval.propose(plan)).toEqual({ kind: "deny" });
   }
+  await session.close();
+});
+
+test("cancels the review itself during revision and rejects late decisions", async () => {
+  const { session, a, approval, plan, prompts, nextPrompt } = setup();
+  const original = plan("hostname");
+  const revision = Promise.withResolvers<Plan>();
+  const entered = Promise.withResolvers<() => boolean>();
+  const result = approval.propose(original, {
+    evaluate: () => "confirm",
+    editable: true,
+    revise: (_plan, _input, current) => {
+      entered.resolve(current);
+      return revision.promise;
+    },
+  });
+  const old = await nextPrompt();
+  approval.decide(old.id, { kind: "edit", input: "whoami" });
+  const current = await entered.promise;
+  session.cancelApprovals(a);
+  expect(current()).toBe(false);
+  expect(await result).toEqual({ kind: "deny" });
+  const fresh = approval.propose(plan("hostname"));
+  const replacement = await nextPrompt();
+  expect(replacement.id).not.toBe(old.id);
+  revision.resolve(original);
+  expect(() => approval.decide(old.id, { kind: "allow" })).toThrow();
+  approval.decide(replacement.id, { kind: "deny" });
+  expect(await fresh).toEqual({ kind: "deny" });
+  expect(prompts).toHaveLength(2);
+  await session.close();
+});
+
+test("revokes SDK form waiters without accepting an old reply for the next request", async () => {
+  const session = createSession(targets);
+  const chat = session.openChat("A");
+  const prompts = createWorkbenchApproval(session);
+  prompts.bind(true);
+  const forms = createForms(prompts.forms, { save: vi.fn() }, (_scope, notify) =>
+    session.onChange(notify),
+  );
+  const request = () =>
+    forms.requestForm(
+      {
+        scope: session.scope(chat),
+        callId: "call",
+        toolId: "tool",
+        revision: "1",
+        guard: { current: () => true, subscribe: () => () => {} },
+      },
+      { title: "Title", fields: [] },
+      "form",
+    );
+  const id = () => prompts.snapshot(session.snapshot().chats)[0]!.prompts![0]!.id;
+  const first = request();
+  const old = id();
+  session.cancelApprovals(chat);
+  expect(await first).toBeUndefined();
+  const next = request();
+  expect(id()).not.toBe(old);
+  expect(() => prompts.replyFields(old, { values: {} })).toThrow();
+  prompts.replyFields(id(), { values: {} });
+  expect(await next).toEqual({ values: {} });
   await session.close();
 });

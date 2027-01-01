@@ -1,7 +1,9 @@
-import { expect, it, vi } from "vitest";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { expect, it, vi, onTestFinished } from "vitest";
 import {
   createAgentSessions,
   type AgentConnection,
+  type InputDelivery,
   type AgentEvent,
 } from "../../src/application/agent/session";
 import { createSession } from "../../src/application/session";
@@ -22,9 +24,7 @@ function peer(threadId = "thread", ephemeral = false) {
     closed: stopped.promise,
     close: async () => stopped.resolve(),
     fitsInput: () => true,
-    deliver: async () => {
-      throw new Error("Unexpected packet");
-    },
+    deliver: vi.fn<AgentConnection["deliver"]>(),
     startTurn: vi.fn<AgentConnection["startTurn"]>(() => start.promise),
     interrupt,
     restore: vi.fn((_authorized: () => boolean) => restoring.promise),
@@ -284,4 +284,279 @@ it("withholds a queued result disclosure when the original target is replaced", 
   await result;
   expect(connection.port.startTurn).not.toHaveBeenCalled();
   await desktop.close();
+});
+
+async function queuedChat() {
+  const desktop = createSession([
+    { id: "a", alias: "A" },
+    { id: "b", alias: "B" },
+  ]);
+  desktop.updateModels([
+    {
+      id: "model",
+      displayName: "Model",
+      levels: ["medium", "high"],
+      recommended: "medium",
+      isDefault: true,
+    },
+  ]);
+  const id = desktop.openChat("chat");
+  desktop.setServers(id, ["a"]);
+  const connection = peer("thread", true);
+  const replacement = peer("replacement", true);
+  const check = vi.fn(async () => {});
+  const open = vi
+    .fn()
+    .mockResolvedValueOnce({ ...connection.port, check })
+    .mockResolvedValueOnce({ ...replacement.port, check });
+  const sessions = createAgentSessions(desktop, open, () => true, {
+    workspace: "/test/workspace",
+    version: "0.180.0",
+    refusal: () => undefined,
+  });
+  const queue = sessions.queue(id);
+  expect(queue.enqueue("before check").error).toBeTruthy();
+  await sessions.checkChat!(id);
+  onTestFinished(() => desktop.close());
+  const { deliver, interrupt } = connection.port;
+  function pending() {
+    const result = Promise.withResolvers<InputDelivery>();
+    deliver.mockImplementationOnce(() => result.promise);
+    return result;
+  }
+  const complete = () =>
+    connection.emit({ threadId: "thread", kind: "turn", turn: { ...active, status: "completed" } });
+  const start = async () => {
+    const result = pending();
+    const message = queue.enqueue("first").message!;
+    expect(deliver.mock.calls[0]![1]()).toBe(true);
+    result.resolve({ status: "accepted", turn: active });
+    await nextTurn();
+    return message;
+  };
+  return {
+    desktop,
+    id,
+    queue,
+    deliver,
+    interrupt,
+    connection,
+    replacement,
+    check,
+    pending,
+    complete,
+    start,
+    sessions,
+  };
+}
+
+it("keeps original input boundaries between streamed fragments while the next batch is edited", async () => {
+  const { queue, deliver, pending, connection, sessions, id } = await queuedChat();
+  const first = pending();
+  const steer = pending();
+  const batch = pending();
+  const a = queue.enqueue("same").message!;
+  expect(deliver.mock.calls[0]![1]()).toBe(true);
+  const b = queue.enqueue("same").message!;
+  expect(deliver).toHaveBeenCalledOnce();
+  const delta = (text: string) =>
+    connection.emit({ kind: "delta", threadId: "thread", turnId: "turn", itemId: "answer", text });
+  delta("before");
+  first.resolve({ status: "accepted", turn: active });
+  await nextTurn();
+  expect(deliver.mock.calls[1]![0]).toMatchObject({
+    kind: "steer",
+    expectedTurnId: "turn",
+    messages: ["same"],
+  });
+  expect(deliver.mock.calls[1]![1]()).toBe(true);
+  const c = queue.enqueue("one").message!;
+  const d = queue.enqueue("two").message!;
+  const e = queue.enqueue("three").message!;
+  const edit = queue.beginEdit(d.id, {})!;
+  delta(" after");
+  steer.resolve({ status: "accepted", turnId: "turn" });
+  await nextTurn();
+  expect(deliver).toHaveBeenCalledTimes(2);
+  queue.save(edit, "one");
+  expect(deliver.mock.calls[2]![0].messages).toEqual(["one", "one", "three"]);
+  expect(deliver.mock.calls[2]![1]()).toBe(true);
+  batch.resolve({ status: "accepted", turnId: "turn" });
+  await nextTurn();
+  for (let i = 0; i < 2; i++)
+    connection.emit({
+      kind: "item",
+      threadId: "thread",
+      turnId: "turn",
+      item: { ...message, id: "answer", text: "before after!" },
+    });
+  const items = sessions.snapshot(id)!.turns[0]!.messages;
+  expect(items.map((m) => m.text)).toEqual([
+    "same",
+    "before",
+    "same",
+    " after",
+    "one",
+    "one",
+    "three",
+    "!",
+  ]);
+  expect(items.filter((m) => m.role === "user").map((m) => m.id)).toEqual(
+    [a, b, c, d, e].map((m) => m.id),
+  );
+  expect(queue.snapshot().entries).toEqual([]);
+});
+
+it.each(["before", "ended", "accepted", "unknown"])(
+  "handles turn completion and %s steer outcome",
+  async (mode) => {
+    const { queue, deliver, pending, start, complete, desktop, id, sessions } = await queuedChat();
+    await start();
+    const result = pending();
+    pending();
+    queue.enqueue("follow");
+    desktop.setModel(id, "model", "high");
+    const [input, write] = deliver.mock.calls[1]!;
+    expect(input).not.toHaveProperty("selection");
+    if (mode === "before") complete();
+    expect(write()).toBe(mode !== "before");
+    if (mode !== "before") complete();
+    expect(deliver).toHaveBeenCalledTimes(2);
+    result.resolve(
+      mode === "accepted"
+        ? { status: "accepted", turnId: "turn" }
+        : mode === "unknown"
+          ? { status: "unknown" }
+          : { status: "unsent", reason: mode === "before" ? "stale" : "ended" },
+    );
+    await nextTurn();
+    if (mode === "accepted" || mode === "unknown") {
+      expect(deliver).toHaveBeenCalledTimes(2);
+      expect(sessions.snapshot(id)!.turns[0]!.messages.length).toBe(mode === "accepted" ? 2 : 1);
+      if (mode === "unknown") expect(queue.snapshot().entries[0]?.status).toBe("unknown");
+    } else {
+      expect(deliver).toHaveBeenCalledTimes(3);
+      expect(deliver.mock.calls[2]![0]).toMatchObject({
+        kind: "start",
+        messages: ["follow"],
+        selection: { effort: "high" },
+      });
+    }
+  },
+);
+
+it.each([true, false])("stops before the turn ID is known (written %s)", async (written) => {
+  const { queue, deliver, interrupt, pending, connection, desktop, id } = await queuedChat();
+  const result = pending();
+  pending();
+  queue.enqueue("A");
+  const write = deliver.mock.calls[0]![1];
+  if (written) expect(write()).toBe(true);
+  const request = desktop.requestContainer(desktop.scope(id), "a", "nginx");
+  expect(queue.stop()).toBe(true);
+  expect(queue.stop()).toBe(false);
+  expect(await request).toBe(false);
+  queue.enqueue("B");
+  if (!written) expect(write()).toBe(false);
+  result.resolve(
+    written ? { status: "accepted", turn: active } : { status: "unsent", reason: "revoked" },
+  );
+  await nextTurn();
+  if (written) {
+    expect(interrupt).toHaveBeenCalledExactlyOnceWith("thread", "turn", expect.any(Function));
+    expect(queue.resume()).toBe(false);
+    connection.emit({
+      kind: "turn",
+      threadId: "thread",
+      turn: { ...active, status: "interrupted" },
+    });
+  } else expect(interrupt).not.toHaveBeenCalled();
+  expect(queue.snapshot()).toMatchObject({ manual: true, stopping: false });
+  expect(deliver).toHaveBeenCalledOnce();
+  queue.enqueue("C");
+  expect(deliver.mock.calls[1]![0].messages).toEqual(written ? ["B", "C"] : ["A", "B", "C"]);
+});
+
+it("retains unknown input across a checked new process and requires individual decisions", async () => {
+  const { queue, deliver, connection, replacement, check, pending, id, sessions } =
+    await queuedChat();
+  queue.setClosing(true);
+  const a = queue.enqueue("A").message!;
+  const b = queue.enqueue("B").message!;
+  const start = pending();
+  queue.setClosing(false);
+  expect(deliver.mock.calls[0]![1]()).toBe(true);
+  await connection.port.close();
+  expect(check).toHaveBeenCalledOnce();
+  start.resolve({ status: "unknown" });
+  await nextTurn();
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(sessions.snapshot(id)?.check?.status).toBe("ready");
+  queue.enqueue("C");
+  queue.retry(b.id);
+  expect(queue.resume()).toBe(false);
+  queue.remove(a.id);
+  expect(replacement.port.deliver).not.toHaveBeenCalled();
+  replacement.port.deliver.mockImplementationOnce(async (_input, write) => {
+    expect(write()).toBe(true);
+    return { status: "accepted", turn: active };
+  });
+  expect(queue.resume()).toBe(true);
+  await nextTurn();
+  expect(replacement.port.deliver.mock.calls[0]![0].messages).toEqual(["B", "C"]);
+  connection.emit({ kind: "turn", threadId: "thread", turn: { ...active, status: "completed" } });
+  expect(queue.snapshot().turn?.threadId).toBe("replacement");
+});
+
+it("retains the target pause across edits and denies late writes after close", async () => {
+  const { queue, desktop, id, deliver, pending, sessions } = await queuedChat();
+  const first = pending();
+  pending();
+  const a = queue.enqueue("A").message!;
+  desktop.setServers(id, ["b"]);
+  expect(deliver.mock.calls[0]![1]()).toBe(false);
+  first.resolve({ status: "unsent", reason: "revoked" });
+  await nextTurn();
+  const edit = queue.beginEdit(a.id, {})!;
+  expect(queue.save(edit, "x".repeat(32769))).toBeTruthy();
+  expect(queue.save(edit, "edited")).toBeUndefined();
+  queue.enqueue("B");
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(queue.resume()).toBe(true);
+  expect(deliver.mock.calls[1]![0].messages).toEqual(["edited", "B"]);
+  await desktop.closeChat(id);
+  expect(deliver.mock.calls[1]![1]()).toBe(false);
+  expect(sessions.snapshot(id)).toBeUndefined();
+});
+
+it("reserves history for an in-flight packet and marks eviction of older turns", async () => {
+  const { queue, deliver, connection, sessions, id, start } = await queuedChat();
+  await start();
+  for (let i = 0; i < 30; i++)
+    connection.emit({
+      kind: "item",
+      threadId: "thread",
+      turnId: "turn",
+      item: { ...message, id: String(i) },
+    });
+  const result = Promise.withResolvers<InputDelivery>();
+  deliver.mockImplementationOnce(() => result.promise);
+  expect(queue.enqueue("last").message).toBeDefined();
+  expect(queue.enqueue("overflow").error).toContain("историю");
+  expect(deliver.mock.calls[1]![1]()).toBe(true);
+  result.resolve({ status: "accepted", turnId: "turn" });
+  await nextTurn();
+  connection.emit({ kind: "turn", threadId: "thread", turn: { ...active, status: "completed" } });
+  for (let i = 0; i < 32; i++) {
+    deliver.mockImplementationOnce(async (_input, write) => {
+      if (!write()) throw new Error("unexpected refusal");
+      return { status: "accepted", turn: { id: String(i), status: "completed", messages: [] } };
+    });
+    queue.enqueue("new");
+    await nextTurn();
+  }
+  const history = sessions.snapshot(id)!;
+  expect(history.partial).toBe(true);
+  expect(history.turns).toHaveLength(32);
+  expect(history.turns[0]?.id).toBe("0");
 });

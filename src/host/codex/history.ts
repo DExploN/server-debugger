@@ -14,16 +14,23 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function message(value: unknown, complete: boolean) {
+function message(value: unknown, complete: boolean, echoes?: ReadonlySet<string>) {
   if (!record(value) || !isAgentId(value.id)) return;
   const role = value.type === "agentMessage" ? "assistant" : "user";
   let text = "";
   if (value.type === "agentMessage" && typeof value.text === "string") {
     text = value.text;
   } else if (value.type === "userMessage" && Array.isArray(value.content)) {
+    // Queued input is projected from the acknowledged local batch, never from its echo.
+    if (typeof value.clientId === "string" && echoes?.has(value.clientId)) return;
     for (const [index, part] of value.content.entries()) {
       if (record(part) && part.type === "text" && typeof part.text === "string") {
-        if (index === 1 && part.text.startsWith(selectedTargetsPrefix)) continue;
+        if (
+          index > 0 &&
+          index === value.content.length - 1 &&
+          part.text.startsWith(selectedTargetsPrefix)
+        )
+          continue;
         text += part.text.slice(0, maxMessageLength + 1 - text.length);
       }
     }
@@ -39,7 +46,7 @@ function message(value: unknown, complete: boolean) {
   return { item, partial: text.length > maxMessageLength };
 }
 
-export function projectTurn(value: unknown) {
+export function projectTurn(value: unknown, echoes?: ReadonlySet<string>) {
   if (
     !record(value) ||
     !isAgentId(value.id) ||
@@ -53,6 +60,7 @@ export function projectTurn(value: unknown) {
     const projected = message(
       raw,
       value.status !== "inProgress" || (record(raw) && Number.isSafeInteger(raw.completedAtMs)),
+      echoes,
     );
     if (!projected) continue;
     if (messages.length >= maxTurnMessages) {
@@ -66,19 +74,22 @@ export function projectTurn(value: unknown) {
   return { turn, partial };
 }
 
-export function projectEvent(frame: ServerNotification): AgentEvent | undefined {
+export function projectEvent(
+  frame: ServerNotification,
+  echoes?: ReadonlySet<string>,
+): AgentEvent | undefined {
   const { method, params } = frame;
   if (!record(params) || !isAgentId(params.threadId)) return;
   const { threadId } = params;
   if (method === "turn/started" || method === "turn/completed") {
-    const projected = projectTurn(params.turn);
+    const projected = projectTurn(params.turn, echoes);
     if (projected) return { kind: "turn", threadId, ...projected };
     return;
   }
   if (!isAgentId(params.turnId)) return;
   const { turnId } = params;
   if (method === "item/started" || method === "item/completed") {
-    const projected = message(params.item, method === "item/completed");
+    const projected = message(params.item, method === "item/completed", echoes);
     if (projected) return { kind: "item", threadId, turnId, ...projected };
   }
   if (

@@ -445,3 +445,24 @@ test("import failure preserves checked aliases and suppresses approvals until a 
   await session.close();
   expect(close).toHaveBeenCalledOnce();
 });
+
+test("cancels shared container waiters by chat without revoking unrelated grants", async () => {
+  const session = createSession(targets);
+  const a = session.openChat("A");
+  const b = session.openChat("B");
+  for (const id of [a, b]) session.setServers(id, [prod.id, stage.id]);
+  const request = (id: string) => session.requestContainer(session.scope(id), prod.id, "nginx");
+  const waiting = [request(a), request(a)];
+  const other = request(b);
+  const stale = await pendingRequest(session, a, prod.id, "nginx");
+  session.cancelApprovals(a);
+  expect(await Promise.all(waiting)).toEqual([false, false]);
+  const fresh = request(a);
+  const next = await pendingRequest(session, a, prod.id, "nginx");
+  expect(next).not.toBe(stale);
+  expect(() => session.decideContainer(stale, true)).toThrow();
+  session.decideContainer(next, false);
+  session.decideContainer(await pendingRequest(session, b, prod.id, "nginx"), true);
+  expect(await Promise.all([fresh, other])).toEqual([false, true]);
+  await session.close();
+});

@@ -39,7 +39,7 @@ interface Services {
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
   listModels?(this: void, signal: AbortSignal): Promise<readonly ModelView[]>;
-  agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection">;
+  agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection" | "queue">;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   terminal?: Pick<Session["terminal"], "servers" | "read" | "subscribe">;
   exportTerminal?: ReturnType<typeof createTerminalExport>;

@@ -133,6 +133,8 @@ export interface Session {
   ): Promise<boolean>;
   decideContainer(requestId: string, allow: boolean): void;
   cancelContainerRequests(): void;
+  onCancelApproval(this: void, scope: Scope, cancel: Listener): () => void;
+  cancelApprovals(id: ChatId): void;
   snapshot(): SessionSnapshot;
   onChange(this: void, callback: Listener): () => void;
   invalidate(): void;
@@ -332,11 +334,13 @@ export function createContainerRequests(
   return {
     requestContainer,
     decideContainer,
-    cancelContainerRequests(this: void) {
+    cancelContainerRequests(this: void, chatId?: ChatId) {
       if (!pending.size) return;
-      const requests = [...pending.values()];
-      pending.clear();
-      for (const request of requests) request.decision.resolve(false);
+      for (const [id, request] of pending) {
+        if (chatId !== undefined && request.scope.chatId !== chatId) continue;
+        pending.delete(id);
+        request.decision.resolve(false);
+      }
       changed();
     },
     bindContainerRoute,
@@ -351,6 +355,7 @@ interface Chat {
   readonly title: string;
   model?: SelectedModel;
   readonly grants: Grants;
+  readonly approvals: Set<Listener>;
   readonly cleanup: Set<Promise<void>>;
   readonly failures: unknown[];
   scope: ScopeState;
@@ -420,7 +425,9 @@ export function createSession(
   let nextChatId = 0;
   let revision = 0;
 
+  let cancelling = false;
   function changed(): void {
+    if (cancelling) return;
     revision++;
     notify(listeners);
   }
@@ -727,6 +734,7 @@ export function createSession(
         context: state,
         operations: new Map(),
         selectionRevision: revision + 1,
+        approvals: new Set(),
         cleanup: new Set(),
         failures: [],
         finished: false,
@@ -860,6 +868,24 @@ export function createSession(
     requestContainer: requests.requestContainer,
     decideContainer: requests.decideContainer,
     cancelContainerRequests: requests.cancelContainerRequests,
+    onCancelApproval(scope, cancel) {
+      const owner = scopes.get(scope);
+      if (!owner || scope.signal.revoked) throw new Error("Approval unavailable");
+      return subscribe(owner.chat.approvals, cancel);
+    },
+    cancelApprovals(id) {
+      const chat = chats.get(id);
+      if (!chat) return;
+      // Publish only after every waiter has lost authority.
+      cancelling = true;
+      try {
+        notify(chat.approvals);
+        requests.cancelContainerRequests(id);
+      } finally {
+        cancelling = false;
+        changed();
+      }
+    },
     snapshot() {
       const targets = [...registry.values()];
       if (imported?.status === "unavailable") {

@@ -8,6 +8,7 @@ import type {
 } from "../../contracts/agent.js";
 import type { SelectedModel } from "../../contracts/session.js";
 import type { ResultDisclosure } from "../../contracts/results.js";
+import { createMessageQueue } from "./message-queue.js";
 import type { ChatId, Scope, Session } from "../session.js";
 
 export type AgentEvent = { threadId: string } & (
@@ -36,7 +37,7 @@ export type InputDelivery =
   | { status: "unknown" };
 
 export interface AgentConnection {
-  fitsInput(input: AgentInput): boolean;
+  fitsInput(this: void, input: AgentInput): boolean;
   deliver(input: AgentInput, beforeWrite: () => boolean): Promise<InputDelivery>;
   check?(): Promise<void>;
   readonly threadId: string;
@@ -64,6 +65,8 @@ type Turn = {
   status: AgentTurn["status"];
   items: Map<string, AgentMessage>;
   gaps: Set<string>;
+  continuations: Map<string, { id: string; prefix: string }>;
+  localInput: boolean;
   recovered: boolean;
 };
 
@@ -75,7 +78,15 @@ const maxBufferedText = 1_048_576;
 
 type Link = { port: AgentConnection; lose(notify?: boolean): void };
 
+type Queue = ReturnType<typeof createMessageQueue>;
+type Attempt = NonNullable<ReturnType<Queue["snapshot"]>["attempt"]>;
 type Chat = {
+  context: Scope;
+  queue: Queue;
+  targets: readonly string[];
+  fitsInput?: AgentConnection["fitsInput"];
+  stop?: object | undefined;
+  error?: string | undefined;
   check?: DiagnosticCheck;
   thread?: { id: string; ephemeral: boolean } | undefined;
   link?: Link | undefined;
@@ -87,6 +98,16 @@ type Chat = {
 };
 
 function replace(chat: Chat, turn: Turn, message: AgentMessage) {
+  if (turn.localInput && message.role === "user") return;
+  const part = turn.continuations.get(message.id);
+  if (part) {
+    if (!message.text.startsWith(part.prefix)) chat.partial = true;
+    const text = message.text.startsWith(part.prefix)
+      ? message.text.slice(part.prefix.length)
+      : message.text;
+    if (!text && !turn.items.has(part.id)) return;
+    message = { ...message, id: part.id, text };
+  }
   const previous = turn.items.get(message.id);
   if (previous?.complete) return;
   if (!previous && turn.items.size >= maxItems) {
@@ -105,7 +126,14 @@ function mergeTurn(chat: Chat, value: AgentTurn, recovered = false) {
       if (oldest !== undefined) chat.turns.delete(oldest);
       chat.partial = true;
     }
-    turn = { status: value.status, items: new Map(), gaps: new Set(), recovered };
+    turn = {
+      status: value.status,
+      items: new Map(),
+      gaps: new Set(),
+      continuations: new Map(),
+      localInput: false,
+      recovered,
+    };
     chat.turns.set(value.id, turn);
   } else if (turn.status !== "inProgress") {
     if (value.status !== "inProgress" && turn.status !== value.status) chat.partial = true;
@@ -142,14 +170,15 @@ function apply(chat: Chat, event: AgentEvent, turnId?: TurnId) {
     }
     return;
   }
-  const item = turn.items.get(event.itemId);
+  const part = turn.continuations.get(event.itemId);
+  const item = turn.items.get(part?.id ?? event.itemId);
   if (turn.status !== "inProgress" || item?.complete) return;
   if (turn.recovered) {
     if (!turn.gaps.has(event.itemId) && turn.gaps.size >= maxItems) chat.partial = true;
     else turn.gaps.add(event.itemId);
     return;
   }
-  const text = (item?.text ?? "") + event.text;
+  const text = (part?.prefix ?? "") + (item?.text ?? "") + event.text;
   if (text.length > maxMessageLength) chat.partial = true;
   replace(chat, turn, {
     id: event.itemId,
@@ -170,10 +199,20 @@ export function createAgentSessions(
   },
 ) {
   const chats = new Map<ChatId, Chat>();
+  let serial = 0;
+  const nextId = () => "mq:" + String(++serial).padStart(16, "0");
   desktop.onChange(() => {
-    const ids = new Set(desktop.snapshot().chats.map(({ id }) => id));
-    for (const id of chats.keys()) {
-      if (!ids.has(id)) chats.delete(id);
+    const live = new Map(desktop.snapshot().chats.map(({ id, serverIds }) => [id, serverIds]));
+    for (const [id, chat] of chats) {
+      const targets = live.get(id);
+      if (!targets) chats.delete(id);
+      else if (
+        targets.length !== chat.targets.length ||
+        targets.some((id) => !chat.targets.includes(id))
+      ) {
+        chat.targets = targets;
+        chat.queue.targetsChanged();
+      }
     }
   });
 
@@ -203,7 +242,32 @@ export function createAgentSessions(
   function get(scope: Scope) {
     let chat = chats.get(scope.chatId);
     if (!chat) {
+      const queue = createMessageQueue(
+        {
+          maxLength: maxMessageLength,
+          maxMessages: maxItems,
+          fitsHistory(messages) {
+            const turn = chat?.queue.snapshot().turn;
+            const count = turn ? (chat?.turns.get(turn.turnId)?.items.size ?? 0) : 0;
+            return count + messages.length <= maxItems;
+          },
+          fitsInput(messages) {
+            if (!chat?.fitsInput) return false;
+            const selection = desktop.selectedModel(scope.chatId);
+            const turn = chat.queue.snapshot().turn;
+            const batch = { attemptId: "mq:0000000000000000", messages };
+            return (
+              chat.fitsInput({ ...batch, kind: "start", ...(selection && { selection }) }) &&
+              (!turn || chat.fitsInput({ ...batch, kind: "steer", expectedTurnId: turn.turnId }))
+            );
+          },
+        },
+        nextId,
+      );
       chat = {
+        context: scope,
+        queue,
+        targets: [...desktop.authorizedTargets(desktop.scope(scope.chatId))],
         busy: false,
         partial: false,
         availability: "disconnected",
@@ -242,6 +306,7 @@ export function createAgentSessions(
     let detach = () => {};
     const link = { port: connection, lose };
     chat.link = link;
+    chat.fitsInput = connection.fitsInput;
     if (saved === undefined) chat.availability = "connected";
     chat.thread = { id: connection.threadId, ephemeral: connection.ephemeral };
     detach = connection.onEvent((event) => {
@@ -264,8 +329,20 @@ export function createAgentSessions(
         }
         chat.buffered.events.push(event);
         chat.buffered.textLength += length;
+        // Completion can precede the steer reply. Keep its history behind the input boundary.
+        const active = chat.queue.snapshot().turn;
+        if (
+          active &&
+          event.kind === "turn" &&
+          event.turn.id === active.turnId &&
+          event.turn.status !== "inProgress"
+        ) {
+          chat.queue.finish(active, event.turn.status);
+          desktop.invalidate();
+        }
       } else {
         apply(chat, event);
+        advance(chat);
         desktop.invalidate();
       }
     });
@@ -273,18 +350,23 @@ export function createAgentSessions(
     function lose(notify = true) {
       if (chat.link !== link) return;
       chat.link = undefined;
+      chat.queue.fail();
+      const active = chat.queue.snapshot().turn;
+      if (active) chat.queue.finish(active, "failed");
+      finishStop(chat);
       detach();
       if (chat.buffered || [...chat.turns.values()].some(({ status }) => status === "inProgress")) {
         chat.partial = true;
       }
-      chat.buffered = undefined;
+      if (!chat.queue.snapshot().attempt) chat.buffered = undefined;
       chat.availability = connection.ephemeral ? "unavailable" : "disconnected";
       if (project && chat.check?.status === "ready" && !scope.signal.revoked) {
         chat.check = { ...chat.check, status: "failed" };
         for (const turn of chat.turns.values())
           if (turn.status === "inProgress") turn.status = "interrupted";
-        if (!chat.busy) checkChat(scope.chatId).catch(() => {});
+        if (!chat.busy && !chat.queue.snapshot().attempt) checkChat(scope.chatId).catch(() => {});
       }
+      if (!scope.signal.revoked) desktop.cancelApprovals(scope.chatId);
       if (notify) desktop.invalidate();
     }
     const unsubscribe = scope.signal.subscribe(lose);
@@ -304,6 +386,7 @@ export function createAgentSessions(
     if (
       scope.signal.revoked ||
       chat.busy ||
+      chat.queue.snapshot().attempt ||
       [...chat.turns.values()].some((turn) => turn.status === "inProgress")
     )
       throw new Error("Chat busy");
@@ -330,7 +413,10 @@ export function createAgentSessions(
       await link?.port.close();
     } finally {
       chat.busy = false;
-      if (current()) desktop.invalidate();
+      if (current()) {
+        advance(chat);
+        desktop.invalidate();
+      }
     }
   }
 
@@ -349,6 +435,8 @@ export function createAgentSessions(
     const chat = get(context);
     if (
       chat.busy ||
+      chat.queue.snapshot().entries.length ||
+      chat.stop ||
       (project && (chat.check?.status !== "ready" || !chat.link)) ||
       (chat.thread && chat.availability !== "connected") ||
       [...chat.turns.values()].some(({ status }) => status === "inProgress")
@@ -370,6 +458,8 @@ export function createAgentSessions(
       mergeTurn(chat, { ...turn, status: "inProgress" });
       for (const event of chat.buffered.events) apply(chat, event, turn.id);
       mergeTurn(chat, turn);
+      if (chat.turns.get(turn.id)?.status === "inProgress")
+        chat.queue.attachTurn({ connection: link, threadId: link.port.threadId }, turn.id);
       return turn.id;
     } finally {
       chat.buffered = undefined;
@@ -378,7 +468,205 @@ export function createAgentSessions(
     }
   }
 
+  function ready(chat: Chat) {
+    const { chatId, signal } = chat.context;
+    return (
+      !signal.revoked &&
+      chats.get(chatId) === chat &&
+      !chat.busy &&
+      chat.link !== undefined &&
+      chat.availability === "connected" &&
+      (!project || chat.check?.status === "ready") &&
+      canSend(chatId) &&
+      desktop.current(desktop.scope(chatId)) &&
+      chat.targets.length > 0
+    );
+  }
+
+  function finishStop(chat: Chat) {
+    if (chat.stop && chat.queue.stopped(chat.stop)) chat.stop = undefined;
+  }
+
+  function interrupt(chat: Chat, link: Link, turnId: string, authorized = () => true) {
+    const current = () =>
+      authorized() &&
+      !chat.context.signal.revoked &&
+      chat.link === link &&
+      chat.queue.snapshot().turn?.turnId === turnId;
+    return link.port.interrupt(link.port.threadId, turnId, current).catch(() => {
+      if (current()) {
+        link.lose();
+        link.port.close().catch(() => {});
+      }
+    });
+  }
+
+  function advance(chat: Chat) {
+    const { queue, link } = chat;
+    const { turn } = queue.snapshot();
+    if (turn) {
+      const status = chat.turns.get(turn.turnId)?.status;
+      if (status && status !== "inProgress") queue.finish(turn, status);
+    }
+    finishStop(chat);
+    if (!link || !queue.snapshot().entries.length || !ready(chat)) return;
+    const next = queue.begin({ connection: link, threadId: link.port.threadId });
+    if (!next) return;
+    if (next.attempt) {
+      chat.error = undefined;
+      deliver(chat, link, next.attempt).catch(() => {
+        if (chat.context.signal.revoked) return;
+        queue.settle(next.attempt, { status: "unknown" });
+        link.lose();
+        link.port.close().catch(() => {});
+      });
+    } else {
+      chat.error = next.error;
+      queue.fail();
+    }
+  }
+
+  function recordInput(chat: Chat, turn: Turn, attempt: Attempt) {
+    turn.localInput = true;
+    for (const [id, item] of turn.items) {
+      if (item.role !== "assistant" || item.complete) continue;
+      const prior = [...turn.continuations].find(([, part]) => part.id === id);
+      turn.continuations.set(prior?.[0] ?? id, {
+        id: nextId(),
+        prefix: (prior?.[1].prefix ?? "") + item.text,
+      });
+      turn.items.set(id, { ...item, complete: true });
+    }
+    for (const { id, text } of attempt.messages) {
+      if (turn.items.size >= maxItems) {
+        const oldest = turn.items.keys().next().value;
+        if (oldest !== undefined) turn.items.delete(oldest);
+        chat.partial = true;
+      }
+      turn.items.set(id, { id, text, role: "user", complete: true });
+    }
+  }
+
+  async function deliver(chat: Chat, link: Link, attempt: Attempt) {
+    const { context, queue } = chat;
+    const scope = desktop.scope(context.chatId);
+    const selection = desktop.selectedModel(context.chatId);
+    const { attemptId, turn } = attempt;
+    const messages = attempt.messages.map((m) => m.text);
+    const input: AgentInput = turn
+      ? { kind: "steer", attemptId, messages, expectedTurnId: turn.turnId }
+      : { kind: "start", attemptId, messages, ...(selection && { selection }) };
+    const current = () =>
+      ready(chat) &&
+      chat.link === link &&
+      desktop.current(scope) &&
+      queue.canWrite(attempt, { connection: link, threadId: link.port.threadId });
+    let paused = false;
+    let result: InputDelivery;
+    try {
+      result = await link.port.deliver(input, () => {
+        if (!current()) {
+          paused = true;
+          return false;
+        }
+        if (turn) desktop.cancelApprovals(context.chatId);
+        if (!current()) {
+          paused = true;
+          return false;
+        }
+        chat.buffered = { events: [], textLength: 0 };
+        return true;
+      });
+    } catch {
+      result = chat.buffered ? { status: "unknown" } : { status: "unsent", reason: "unavailable" };
+    }
+    if (context.signal.revoked || queue.snapshot().attempt !== attempt) return;
+    const events = chat.buffered?.events ?? [];
+    chat.buffered = undefined;
+    let id = turn?.turnId;
+    if (result.status === "accepted") {
+      if (!turn && "turn" in result && !chat.turns.has(result.turn.id)) {
+        id = result.turn.id;
+        mergeTurn(chat, { id, status: "inProgress", messages: [] });
+      } else if (!turn || !("turnId" in result) || result.turnId !== id) {
+        result = { status: "unknown" };
+      }
+    }
+    if (result.status === "accepted" && id) {
+      queue.settle(attempt, { status: "accepted", turnId: id });
+      recordInput(chat, chat.turns.get(id)!, attempt);
+    } else if (result.status === "unsent") {
+      const ended =
+        turn &&
+        (result.reason === "ended" ||
+          (result.reason === "stale" && queue.snapshot().turn !== turn));
+      queue.settle(attempt, {
+        status: "unsent",
+        reason: ended ? "ended" : paused ? "paused" : "error",
+      });
+    } else queue.settle(attempt, { status: "unknown" });
+    if (id) {
+      for (const event of events) apply(chat, event, id);
+      if (result.status === "accepted" && "turn" in result) {
+        chat.partial ||= result.turn.partial === true;
+        mergeTurn(chat, result.turn);
+      }
+      const active = queue.snapshot().turn;
+      if (chat.link !== link) {
+        if (active) queue.finish(active, "failed");
+        const history = chat.turns.get(id)!;
+        if (history.status === "inProgress") history.status = "interrupted";
+      } else if (!turn && chat.stop && chat.turns.get(id)?.status === "inProgress") {
+        interrupt(chat, link, id).catch(() => {});
+      }
+    }
+    advance(chat);
+    if (project && !chat.link && !chat.busy) void checkChat(context.chatId).catch(() => {});
+    desktop.invalidate();
+  }
+
+  function queue(chatId: ChatId) {
+    const chat = get(desktop.contextScope(chatId));
+    const model = chat.queue;
+    function change<T>(action: () => T) {
+      if (chat.context.signal.revoked) throw new Error("Chat unavailable");
+      const result = action();
+      if (!model.snapshot().entries.length) chat.error = undefined;
+      advance(chat);
+      desktop.invalidate();
+      return result;
+    }
+    return {
+      snapshot: () => ({ ...model.snapshot(), error: chat.error, ready: ready(chat) }),
+      enqueue(text: string): ReturnType<Queue["enqueue"]> {
+        if (!ready(chat) || typeof text !== "string") return { error: "Чат не готов к отправке." };
+        return change(() => model.enqueue(text));
+      },
+      beginEdit: (id: string, document: object) => change(() => model.beginEdit(id, document)),
+      save: (token: Parameters<Queue["save"]>[0], text: string) =>
+        change(() => model.save(token, text)),
+      cancel: (token: Parameters<Queue["cancel"]>[0]) => change(() => model.cancel(token)),
+      revoke: (document: object) => change(() => model.revoke(document)),
+      remove: (id: string) => change(() => model.remove(id)),
+      retry: (id: string) => change(() => model.retry(id)),
+      resume: () => change(() => model.resume(ready(chat))),
+      setClosing: (closing: boolean) => change(() => model.setClosing(closing)),
+      stop() {
+        return change(() => {
+          const token = model.stop();
+          if (!token) return false;
+          chat.stop = token;
+          desktop.cancelApprovals(chatId);
+          const { turn } = model.snapshot();
+          if (chat.link && turn) interrupt(chat, chat.link, turn.turnId).catch(() => {});
+          return true;
+        });
+      },
+    };
+  }
+
   return {
+    queue,
     snapshot,
     ...(project && { checkChat }),
     async listChats() {
@@ -402,12 +690,10 @@ export function createAgentSessions(
         chat.turns.get(turnId)?.status !== "inProgress"
       )
         throw new Error("Turn unavailable");
-      const current = () =>
-        authorized() &&
-        !scope.signal.revoked &&
-        chat.link === link &&
-        chat.turns.get(turnId)?.status === "inProgress";
-      await link.port.interrupt(link.port.threadId, turnId, current);
+      if (chat.queue.snapshot().turn?.turnId !== turnId || chat.stop) return;
+      chat.stop = chat.queue.stop();
+      desktop.cancelApprovals(chatId);
+      await interrupt(chat, link, turnId, authorized);
     },
     async resume(chatId: ChatId, authorized = () => true) {
       const context = desktop.contextScope(chatId);
@@ -415,7 +701,7 @@ export function createAgentSessions(
         throw new Error("Chat unavailable");
       }
       const chat = get(context);
-      if (chat.busy) throw new Error("Chat busy");
+      if (chat.busy || chat.queue.snapshot().attempt) throw new Error("Chat busy");
       if (!chat.link && chat.thread && !chat.thread.ephemeral) {
         chat.busy = true;
         chat.buffered = { events: [], textLength: 0 };
@@ -435,6 +721,9 @@ export function createAgentSessions(
           for (const turn of saved.turns) mergeTurn(chat, turn, true);
           for (const event of chat.buffered.events) apply(chat, event);
           chat.availability = "connected";
+          for (const [id, turn] of chat.turns)
+            if (turn.status === "inProgress")
+              chat.queue.attachTurn({ connection: link, threadId: link.port.threadId }, id);
         } catch {
           link?.lose();
           chat.availability = "unavailable";

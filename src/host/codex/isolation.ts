@@ -466,6 +466,7 @@ export async function openAgent(
           confirmation: PromiseWithResolvers<boolean>;
           completed: boolean;
           earlyCompletions: Set<string>;
+          echoes: Set<string>;
           current: () => boolean;
           dockerCurrent?: (id: string) => boolean;
         }
@@ -583,6 +584,7 @@ export async function openAgent(
             confirmation: Promise.withResolvers(),
             completed: false,
             earlyCompletions: new Set(),
+            echoes: new Set(),
             current: () => !binding?.scope.signal.revoked && policy.current(),
           };
         }
@@ -591,6 +593,13 @@ export async function openAgent(
             revoked = true;
             return false;
           }
+          if (!legacy && active) {
+            if (active.echoes.size >= maxTurnMessages) {
+              const oldest = active.echoes.values().next().value;
+              if (oldest !== undefined) active.echoes.delete(oldest);
+            }
+            active.echoes.add(batch.attemptId);
+          }
           writeAttempted = true;
           return true;
         });
@@ -598,7 +607,7 @@ export async function openAgent(
           if (reply.turnId !== batch.expectedTurnId) throw new CodexError("TURN_FAILED");
           return { status: "accepted", turnId: batch.expectedTurnId };
         }
-        const projected = projectTurn(reply.turn);
+        const projected = projectTurn(reply.turn, active?.echoes);
         if (!projected) throw new CodexError("TURN_FAILED");
         if (active) {
           const { turn } = projected;
@@ -679,7 +688,7 @@ export async function openAgent(
       onEvent(listener: Parameters<AgentConnection["onEvent"]>[0]) {
         return transport.onFrame((_epoch, frame) => {
           if (!("method" in frame) || "id" in frame) return;
-          const event = projectEvent(frame);
+          const event = projectEvent(frame, active?.echoes);
           if (event?.threadId === threadId && policy.current()) listener(event);
         });
       },

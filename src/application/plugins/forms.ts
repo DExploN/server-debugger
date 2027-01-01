@@ -9,6 +9,7 @@ declare function setTimeout(callback: () => void, delay: number): unknown;
 declare function clearTimeout(timer: unknown): void;
 
 export interface FormPorts {
+  onCancelApproval?(scope: Scope, cancel: () => void): () => void;
   binding(scope: Scope): object | undefined;
   publish(
     scope: Scope,
@@ -100,6 +101,7 @@ export function createForms(
     const answer = Promise.withResolvers<Record<string, Scalar> | undefined>();
     let unsubscribe: (() => void) | undefined;
     let unsubscribeBinding: (() => void) | undefined;
+    let unsubscribeApproval: (() => void) | undefined;
     let published = false;
     const timer = setTimeout(() => finish(), ports.timeoutMs);
 
@@ -108,6 +110,7 @@ export function createForms(
       clearTimeout(timer);
       unsubscribe?.();
       unsubscribeBinding?.();
+      unsubscribeApproval?.();
       answer.resolve(values);
       if (published) {
         try {
@@ -120,6 +123,7 @@ export function createForms(
 
     pending.set(id, { binding, current, finish, schema });
     try {
+      unsubscribeApproval = ports.onCancelApproval?.(scope, () => finish());
       unsubscribe = guard.subscribe(() => finish());
       if (pending.has(id)) {
         unsubscribeBinding = onChange(scope, () => {

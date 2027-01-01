@@ -1,3 +1,6 @@
+import { createAgentSessions } from "../../src/application/agent/session";
+import { createSession } from "../../src/application/session";
+import { createWorkbenchApproval } from "../../src/main/approval";
 import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation";
 import { policyPeer, turn } from "../fixtures/codex/policy-peer";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -550,7 +553,7 @@ const clarification = {
   messages: ["one", "two"],
 } as const;
 
-async function activeSession() {
+async function packetSession() {
   const connection = setup();
   const { transport, peer } = connection;
   await ready(connection);
@@ -571,7 +574,11 @@ async function activeSession() {
     },
   });
   onTestFinished(() => port.close());
-  const session = await verifyDiagnostic(port);
+  return { session: await verifyDiagnostic(port), transport, peer };
+}
+
+async function activeSession() {
+  const { session, transport, peer } = await packetSession();
   const start = session.deliver(
     {
       kind: "start",
@@ -677,5 +684,81 @@ test.each(["early", "late", "ended", "disconnect", "mismatch", "unrecognized"])(
     if (mode === "early") complete();
     await settleIO();
     expect(peer.frames()).toHaveLength(4);
+  },
+);
+
+test.each([false, true])(
+  "revokes only this chat's approvals at steer drain (edit %s)",
+  async (edit) => {
+    const { session, transport, peer } = await packetSession();
+    const desktop = createSession([
+      { id: "a", alias: "A" },
+      { id: "b", alias: "B" },
+    ]);
+    onTestFinished(() => desktop.close());
+    const a = desktop.openChat("A");
+    const b = desktop.openChat("B");
+    for (const id of [a, b]) desktop.setServers(id, ["a", "b"]);
+    const prompts = createWorkbenchApproval(desktop);
+    prompts.bind(true);
+    const sessions = createAgentSessions(desktop, async () => session);
+    const start = sessions.sendMessage(a, "start");
+    await settleIO();
+    peer.sendFrame({ id: (peer.frames().at(-1) as { id: number }).id, result: { turn } });
+    await start;
+    const propose = (chatId: string, target: string) =>
+      prompts.approval.propose(
+        {
+          scope: desktop.actionScope(desktop.contextScope(chatId), [target])!,
+          callId: chatId + target,
+          utilityVersion: "1",
+          delivery: "agent",
+          effect: "unknown",
+          action: {
+            kind: "ssh",
+            command: { kind: "text", text: "hostname" },
+            resources: [],
+            targetIds: [target],
+          },
+        },
+        { evaluate: () => "confirm", revise: async () => undefined },
+      );
+    const ids = (chatId: string) =>
+      prompts
+        .snapshot(desktop.snapshot().chats)
+        .find((c) => c.id === chatId)
+        ?.prompts?.map((p) => p.id) ?? [];
+    const first = propose(a, "a");
+    const other = propose(b, "a");
+    peer.holdWrites();
+    const gate = transport.request(accountRead);
+    const queue = sessions.queue(a);
+    queue.enqueue("clarify");
+    await settleIO();
+    const second = propose(a, "b");
+    const old = ids(a);
+    expect(old).toHaveLength(2);
+    const token = edit ? queue.beginEdit(queue.enqueue("later").message!.id, {}) : undefined;
+    peer.sendFrame({ id: 1, result: accountResult });
+    await gate;
+    peer.releaseWrites();
+    await settleIO();
+    if (token) {
+      expect(peer.frames().at(-1)).toEqual(accountRead);
+      expect(ids(a)).toEqual(old);
+      queue.cancel(token);
+      await settleIO();
+    }
+    const frame = peer.frames().at(-1) as { id: number };
+    expect(frame).toMatchObject({ method: "turn/steer", params: { expectedTurnId: "turn" } });
+    expect(ids(a)).toEqual([]);
+    for (const id of old) expect(() => prompts.replyPrompt(id, { kind: "allow" })).toThrow();
+    expect(await Promise.all([first, second])).toEqual([{ kind: "deny" }, { kind: "deny" }]);
+    expect(ids(b)).toHaveLength(1);
+    prompts.replyPrompt(ids(b)[0]!, { kind: "allow" });
+    expect((await other).kind).toBe("approved");
+    peer.sendFrame({ id: frame.id, result: { turnId: "turn" } });
+    await settleIO();
+    expect(queue.snapshot().entries).toEqual([]);
   },
 );

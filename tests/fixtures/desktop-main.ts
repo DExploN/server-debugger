@@ -173,8 +173,11 @@ app
           onEvent: () => () => {},
           async interrupt() {},
           fitsInput: () => true,
-          deliver: async () => {
-            throw new Error("Unexpected packet");
+          async deliver(input, beforeWrite) {
+            if (input.kind !== "start") return { status: "unsent", reason: "ended" };
+            if (!beforeWrite()) return { status: "unsent", reason: "revoked" };
+            const turn = await this.startTurn(input.messages.join(" "), () => true);
+            return { status: "accepted", turn };
           },
           async startTurn(text, authorized) {
             if (!authorized()) throw new Error("Fixture turn denied");

@@ -139,6 +139,7 @@ export function createWorkbenchApproval(
 
   const approval = createApproval({
     current: (scope) => session.current(scope),
+    onCancelApproval: session.onCancelApproval,
     binding: () => document,
     evaluate: () => "auto",
     revise: () => undefined,
@@ -159,6 +160,7 @@ export function createWorkbenchApproval(
   });
 
   const forms: FormPorts = {
+    onCancelApproval: session.onCancelApproval,
     binding: () => document,
     publish: (scope, prompt, reply, cancel) =>
       publish(
