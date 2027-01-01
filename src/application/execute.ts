@@ -150,6 +150,10 @@ export function createExecution(ports: ExecutionPorts) {
       plan.utilityVersion === request.utilityVersion &&
       (plan.callId === request.key.callId || plan.callId === callId) &&
       Boolean(plan.agentSshExec) === (request.agentSshExec === true) &&
+      !plan.agentSshExec?.sudo?.some(
+        ({ group, revision }) =>
+          session.sudoRevision(plan.action.targetIds[0]!, group) !== revision,
+      ) &&
       (plan.effect === "write" ||
         plan.effect === "unknown" ||
         (plan.effect === "read" && !requiresMutationExclusion(plan.action))) &&
@@ -237,7 +241,10 @@ export function createExecution(ports: ExecutionPorts) {
     const review = await ports.approval.propose(initial.plan, {
       ...(request.guard && { guard: request.guard }),
       ...(request.diagnostic && !request.pluginRecipient && { diagnostic: true }),
-      editable: Boolean(proposal) && !request.pluginRecipient,
+      editable:
+        Boolean(proposal) &&
+        !request.pluginRecipient &&
+        (!initial.plan.sshCommand?.matches.length || !!initial.plan.agentSshExec),
       evaluate(plan) {
         const { prepared } = latest;
         return prepared && "plan" in prepared && ownsPlan(plan) && samePlan(prepared.plan, plan)

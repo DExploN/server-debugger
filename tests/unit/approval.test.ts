@@ -17,7 +17,10 @@ const warning =
 type SshPlan = Plan & { action: Extract<Plan["action"], { kind: "ssh" }> };
 type Resolution = Awaited<ReturnType<ReturnType<typeof createApproval>["propose"]>>;
 type FixtureOptions = Partial<
-  Pick<Parameters<typeof createApproval>[0], "binding" | "revise" | "maxPending" | "timeoutMs"> &
+  Pick<
+    Parameters<typeof createApproval>[0],
+    "binding" | "revise" | "maxPending" | "timeoutMs" | "allowTemplate"
+  > &
     Pick<Facts, "isTemplateAllowed"> &
     Pick<Facts["grants"], "containerDecisions">
 >;
@@ -78,6 +81,7 @@ function setup(
       published = Promise.withResolvers<void>();
       return onPublish?.(prompt);
     },
+    ...(options.allowTemplate && { allowTemplate: options.allowTemplate }),
     maxPending: options.maxPending ?? 2,
     timeoutMs: options.timeoutMs ?? 1_000,
   });
@@ -599,6 +603,37 @@ test.each(["approve", "expire", "old route changes"] as const)(
   },
 );
 
+test("matches override automatic template admission but never a forbidden path", async () => {
+  const { approval, plan, nextPrompt, prompts } = setup(undefined, {
+    isTemplateAllowed: () => true,
+    allowTemplate: vi.fn(),
+  });
+  const path = "/fixture/.ENV";
+  const action = {
+    ...tail,
+    resources: [file(path, "read")],
+    command: { ...tail.command, parameters: { lines: 10, path } },
+  };
+  const read = {
+    ...plan("unused"),
+    action,
+    effect: "read",
+    sshCommand: { text: `tail -n 10 -- '${path}'`, matches: [".env"] },
+  } as const;
+  const pending = approval.propose(read);
+  const prompt = await nextPrompt();
+  expect(prompt.reasons).toMatchObject({ toolId: "log-tail", matches: [".env"] });
+  expect(prompt.templateId).toBeUndefined();
+  approval.decide(prompt.id, { kind: "allow" });
+  const result = approved(await pending);
+  expect(approval.consume(result.ticket, read)).toBe(true);
+  expect(approval.consume(result.ticket, read)).toBe(false);
+  expect(await approval.propose({ ...read, action: redirectedAction("/closed/private") })).toEqual({
+    kind: "deny",
+  });
+  expect(prompts).toHaveLength(1);
+});
+
 test("admits an automatic read while the only approval slot is occupied", async () => {
   const { approval, plan, nextPrompt, prompts } = setup(undefined, {
     maxPending: 1,
@@ -688,6 +723,54 @@ test("old nginx decisions and issued tickets expire when the policy denies the o
     expect(await approval.propose(plan)).toEqual({ kind: "deny" });
   }
   await session.close();
+});
+
+test("checked prompt rejects edits and distinguishes operator decline from expiry and chat cancellation", async () => {
+  const { session, a, plan } = setup();
+  const workbench = createWorkbenchApproval(session);
+  workbench.bind(true);
+  const request = () =>
+    workbench.approval.propose(
+      {
+        ...plan("unused"),
+        effect: "read",
+        sshCommand: { text: "exec cat -- '/fixture/.env'", matches: [".env"] },
+        action: {
+          kind: "ssh",
+          targetIds: [stage.id],
+          resources: [],
+          command: { kind: "checked", toolId: "cat", identity: "fixed" },
+        },
+      },
+      { diagnostic: true, evaluate: () => "confirm", revise: async () => undefined },
+    );
+  const id = () => workbench.snapshot(session.snapshot().chats)[0]!.prompts![0]!.id;
+  vi.useFakeTimers();
+  try {
+    const first = request();
+    const original = id();
+    expect(() =>
+      workbench.replyPrompt(original, { kind: "edit", target: prod.alias, command: "hostname" }),
+    ).toThrow();
+    expect(() =>
+      workbench.replyPrompt(original, { kind: "decline", reason: "x".repeat(2049) }),
+    ).toThrow();
+    workbench.replyPrompt(original, { kind: "decline" });
+    expect(await first).toEqual({ kind: "decline" });
+    const second = request();
+    const expired = id();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(await second).toEqual({ kind: "deny" });
+    expect(() => workbench.replyPrompt(expired, { kind: "allow" })).toThrow();
+    const third = request();
+    const cancelled = id();
+    session.cancelApprovals(a);
+    expect(await third).toEqual({ kind: "deny" });
+    expect(() => workbench.replyPrompt(cancelled, { kind: "decline", reason: "draft" })).toThrow();
+  } finally {
+    vi.useRealTimers();
+    await session.close();
+  }
 });
 
 test("cancels the review itself during revision and rejects late decisions", async () => {

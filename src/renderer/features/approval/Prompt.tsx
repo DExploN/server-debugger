@@ -67,7 +67,7 @@ export function Prompt({ prompt, disabled, fallbackFocus }: PromptProps): ReactE
         if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
         event.stopPropagation();
         event.preventDefault();
-        if (kind === "command" && prompt.agentSshExec) {
+        if (kind === "command" && (prompt.agentSshExec || prompt.reasons?.agent)) {
           if (!disabled && !used.current && !event.repeat) setDeclining(!declining);
         } else {
           cancel();

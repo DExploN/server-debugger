@@ -984,6 +984,15 @@ svg {
   overflow-wrap: anywhere;
 }
 
+.approval-reasons {
+  margin: 15px 0;
+  padding: 12px 14px;
+  background: #fff7e8;
+  border: 1px solid #f2d49a;
+  color: #75430b;
+  border-radius: 10px;
+}
+
 .approval-card fieldset {
   border: 0;
   margin: 0;

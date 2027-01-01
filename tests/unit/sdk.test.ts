@@ -342,6 +342,28 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   expect(f.sshStarts).toHaveBeenCalledTimes(2);
 });
 
+test("sensitive SDK reads retain the plugin projection and require a live grant per call", async () => {
+  const f = await sdkFixture({ grants: ["files"] });
+  const read = () =>
+    f.sdk.handleSdk(f.root, { op: "readFile", target: prod.alias, path: "/fixture/.ENV" });
+  const result = read();
+  const first = await vi.waitUntil(() => f.actionPrompts[0]);
+  expect(first).toMatchObject({
+    text: "exec cat -- '/fixture/.ENV'",
+    reasons: { agent: false, toolId: "cat", matches: [".env"] },
+  });
+  expect(f.sshStarts).not.toHaveBeenCalled();
+  f.actionApproval.decide(first.id, { kind: "allow" });
+  expect(await result).toEqual({ ok: true, status: "ok", stdout: publicRow });
+  const pending = read();
+  const next = await vi.waitUntil(() => f.actionPrompts[1]);
+  expect(next.id).not.toBe(first.id);
+  f.replaceAccess([]);
+  expect(await pending).toEqual(denied);
+  expect(() => f.actionApproval.decide(next.id, { kind: "allow" })).toThrow();
+  expect(f.sshStarts).toHaveBeenCalledOnce();
+});
+
 test("revocation at final preparation prevents handoff", async () => {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

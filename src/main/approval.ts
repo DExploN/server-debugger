@@ -25,7 +25,7 @@ function commandPrompt(
   const proposal = command.kind === "text" ? command.proposal : undefined;
   const template = command.kind === "template" ? command.template : undefined;
   const restart = template?.utilityId === containerRestartId;
-  let text = prompt.text ?? "";
+  let text = "";
   const args: string[] = [];
   if (command.kind === "template") {
     const words = command.template.args.map((arg) => {
@@ -77,11 +77,15 @@ function commandPrompt(
     id,
     targetIds,
     containerId: containerId ?? "",
-    text,
+    text: prompt.text ?? text,
+    ...(prompt.reasons && { reasons: prompt.reasons }),
     stdin: command.kind === "text" ? (command.stdin ?? null) : null,
-    purpose: prompt.diagnostic
-      ? `${purpose}. Согласие разрешает передать разрешённый вывод агенту этого чата.`
-      : purpose,
+    purpose:
+      command.kind === "checked"
+        ? ""
+        : prompt.diagnostic
+          ? `${purpose}. Согласие разрешает передать разрешённый вывод агенту этого чата.`
+          : purpose,
     effect,
     warning: warning ?? "",
     edited: prompt.edited === true,
@@ -196,9 +200,10 @@ export function createWorkbenchApproval(
       if (!document || !view || view.kind === "fields" || !isPromptDecision(decision)) {
         throw new Error("Prompt unavailable");
       }
+      const agent = view.agentSshExec || view.reasons?.agent;
       if (
-        (decision.kind === "decline" && !view.agentSshExec) ||
-        (decision.kind === "deny" && view.agentSshExec) ||
+        (decision.kind === "decline" && !agent) ||
+        (decision.kind === "deny" && agent) ||
         (decision.kind === "allow" && view.targetIds.length !== 1) ||
         (decision.kind === "edit" &&
           (!view.editable || !view.sshExec?.targets.includes(decision.target)))

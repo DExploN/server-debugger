@@ -228,7 +228,14 @@ export interface Plan {
   readonly utilityVersion: string;
   readonly routeFingerprint?: string;
   readonly sshCommand?: { readonly text: string; readonly matches: readonly string[] };
-  readonly agentSshExec?: { readonly warning?: string };
+  readonly agentSshExec?: {
+    readonly warning?: string;
+    readonly sudo?: readonly {
+      readonly group: "system" | "docker";
+      readonly enabled: boolean;
+      readonly revision: number;
+    }[];
+  };
   readonly action: Action;
   readonly effect: Effect;
   readonly delivery: "agent" | "private" | "save";

@@ -9,7 +9,7 @@ import { containerRestartId } from "../../domain/container";
 import { isHostnameTemplate } from "../../domain/action";
 import { commandMatches } from "../../domain/command-filter";
 import { classify } from "../../domain/disclosure";
-import { agentSshWarning, evaluate } from "../../domain/policy";
+import { agentSshWarning, evaluate, explicitSudoGroups } from "../../domain/policy";
 import { prepareSshDiagnostics, type SshSpawn } from "./client";
 import { checkedCommand } from "./checked-command";
 import { remoteCommand, startCommand, startReadCommand } from "./command";
@@ -18,7 +18,13 @@ import { createTargetResolver } from "./target";
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
   readonly session: Pick<
     Session,
-    "current" | "snapshot" | "own" | "containerDecisions" | "terminal"
+    | "current"
+    | "snapshot"
+    | "own"
+    | "containerDecisions"
+    | "terminal"
+    | "sudoEnabled"
+    | "sudoRevision"
   >;
   readonly catalog: Parameters<typeof createToolPreparation>[0];
   readonly facts: Parameters<typeof createToolPreparation>[1]["facts"];
@@ -165,12 +171,24 @@ function createSshAdapter(
           ? checkedCommand(request.preparedCommand)
           : remoteCommand(target, prepared.plan)?.text;
         if (text === undefined) throw new Error("Unsupported SSH command");
+        const sudo = prepared.plan.agentSshExec
+          ? explicitSudoGroups(text).map((group) => ({
+              group,
+              enabled: ports.session.sudoEnabled(id, group),
+              revision: ports.session.sudoRevision(id, group),
+            }))
+          : [];
+        const sudoCurrent = () =>
+          sudo.every(({ group, revision }) => ports.session.sudoRevision(id, group) === revision);
         const plan = snapshotPlan({
           ...prepared.plan,
           sshCommand: { text, matches: commandMatches(text) },
           routeFingerprint: target.fingerprint,
           ...(prepared.plan.agentSshExec && {
-            agentSshExec: warning === undefined ? {} : { warning },
+            agentSshExec: {
+              ...(warning !== undefined && { warning }),
+              ...(sudo.length && { sudo }),
+            },
           }),
           ...(command.kind === "text" && {
             delivery: ports.classifyOutput ? "agent" : "private",
@@ -211,6 +229,7 @@ function createSshAdapter(
                 approvedText: text,
                 current: () =>
                   ports.session.current(scope) &&
+                  sudoCurrent() &&
                   (request.guard?.current() ?? true) &&
                   evaluate(plan, routeFacts()) !== "deny",
                 ...(channel && { diagnostics: channel }),

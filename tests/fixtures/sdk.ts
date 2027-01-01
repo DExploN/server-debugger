@@ -1,3 +1,5 @@
+import { commandMatches } from "../../src/domain/command-filter";
+import { checkedCommand } from "../../src/host/ssh/checked-command";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,7 +116,13 @@ export async function sdkFixture(
     executor: { start: sshStarts },
     async prepareAction(owner, request, final) {
       if (final) await options.finalPrepare?.();
-      return prepare(owner, request, final);
+      const result = await prepare(owner, request, final);
+      if (!request.preparedCommand) return result;
+      const text = checkedCommand(request.preparedCommand);
+      return {
+        ...result,
+        plan: { ...result.plan, sshCommand: { text, matches: commandMatches(text) } },
+      };
     },
   });
   const invokeTool = createToolInvoker(catalog, execute, { session });

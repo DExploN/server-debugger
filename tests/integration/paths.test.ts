@@ -129,7 +129,9 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
     revise: () => undefined,
     publish(prompt) {
       prompts.push(prompt);
-      approval.decide(prompt.id, { kind: "deny" });
+      assert.equal(prompt.text, `exec cat -- '${outsideFile}'`);
+      assert.deepEqual(prompt.reasons?.matches, [".env"]);
+      approval.decide(prompt.id, { kind: "allow" });
     },
     maxPending: 2,
     timeoutMs: 2000,
@@ -276,7 +278,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
         },
       },
     });
-    assert.equal(prompts.length, 0);
+    assert.equal(prompts.length, 1);
     const entries = await audit.entries({});
     assert.deepEqual(
       entries.slice(-4).map((entry) => {
@@ -328,7 +330,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
       (await request("refreshed", localList, "test-prod", ["-1", listing])).status,
       "ok",
     );
-    assert.equal(prompts.length, 0);
+    assert.equal(prompts.length, 1);
   } finally {
     await target.release();
   }

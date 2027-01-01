@@ -50,10 +50,10 @@ function makeScript() {
       typeof output === "string" ? output : (output as { text: string }[])[0]!.text,
     ) as {
       id?: string;
-      revision?: string;
       status?: string;
       code?: string;
       reason?: string;
+      revision?: unknown;
       output?: unknown;
     };
   }
@@ -101,7 +101,10 @@ function makeScript() {
         namespace = declared.tools && declared.name;
         next = (description) => {
           const { id, revision } = payload(description);
-          assert(id === toolId && revision, "Expected the current tool revision");
+          assert(
+            id === toolId && typeof revision === "string" && revision,
+            "Expected the current tool revision",
+          );
           next = (result) => {
             next = undefined;
             return reply(finish(payload(result)));
@@ -344,6 +347,8 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
           text,
         );
       }
+      const approve = page.getByRole("button", { name: "Выполнить один раз", exact: true });
+      const reasons = page.locator(".approval-reasons");
       async function read(
         prompt: string,
         tool: string,
@@ -365,8 +370,29 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
           },
         );
         await send(prompt);
+        if (path === envPath) {
+          await expect(reasons).toContainText("Почему нужно подтверждение");
+          await expect(reasons).toContainText(".env");
+          await expect(reasons).toContainText("cat");
+          await expect(
+            page.getByText("Результат получит агент. Он может содержать секреты."),
+          ).toBeVisible();
+          await expect(page.getByLabel("Проверенная команда")).toHaveText(
+            `exec cat -- '${envPath}'`,
+          );
+          await expect(page.locator(".approval-card textarea, .approval-card select")).toHaveCount(
+            0,
+          );
+          expect(sshCommands(await readFile(trace, "utf8"))).toHaveLength(1);
+          await approve.press("Escape");
+          const field = page.getByRole("textbox", { name: "Причина отказа (необязательно)" });
+          await expect(field).toBeFocused();
+          await field.press("Escape");
+          await expect(page.getByRole("button", { name: "Отмена", exact: true })).toBeFocused();
+          await approve.click();
+        }
         await answer(`Ответ ${tool} ${marker}`);
-        await expect(page.getByRole("button", { name: "Выполнить", exact: true })).toHaveCount(0);
+        await expect(approve).toHaveCount(0);
       }
       await select("test-prod", true);
       await read("Найди файл", "ls", "test-prod", dirname(envPath), ".env");
@@ -391,6 +417,8 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         },
       );
       await send("Проверь отсутствующую команду");
+      await expect(reasons).toContainText("head");
+      await approve.click();
       await answer("Команда head отсутствует");
       await expect(blocks).toHaveCount(3);
       await expect(commands.nth(2)).toHaveText(`exec head '-n' '1' -- '${envPath}'`);
@@ -403,7 +431,6 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       ]);
       await answer(`Ответ cat ${readMarker}`);
 
-      const approve = page.getByRole("button", { name: "Выполнить", exact: true });
       const cancel = page.getByRole("button", { name: "Отмена", exact: true });
       const reasonInput = page.getByRole("textbox", { name: "Причина отказа (необязательно)" });
       const reject = page.getByRole("button", { name: "Отклонить команду", exact: true });
@@ -418,7 +445,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         prompt: string,
         target: string,
         command: string,
-        outcome: "allow" | "deny" | "revoke",
+        outcome: "allow" | "deny" | "revoke" | "edit",
         stdin?: string,
         reason?: string,
         steer = false,
@@ -431,6 +458,10 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
             if (outcome === "revoke") assert.equal(result.code, "DENIED");
             else assert.equal(result.status, outcome === "allow" ? "ok" : "denied");
             if (outcome === "deny") assert.equal(result.code, "OPERATOR_DECLINED");
+            if (outcome === "edit") {
+              assert.equal(result.code, "EXPLANATION_REQUIRED");
+              assert.deepEqual(result.revision, { command: revised, target: "test-prod" });
+            }
             assert.equal(result.reason, reason);
             return `Решение ${prompt}`;
           },
@@ -438,6 +469,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         );
         await send(prompt);
         await expect(approve).toBeVisible();
+        await expect(reasons).toContainText("ssh-exec");
         await expect(page.getByText(purpose)).toBeVisible();
         await expect(page.getByLabel("Пояснения к командам")).toHaveText(details);
         await expect(page.getByRole("textbox", { name: "Команда", exact: true })).toHaveValue(
@@ -453,6 +485,23 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         return id;
       }
       const command = page.getByRole("textbox", { name: "Команда", exact: true });
+      const revised = "namei -l /home/deploy/.ssh/deploy.pem";
+      await proposal("Проверка конфигурации", "test-prod", "nginx -t", "edit");
+      await expect(reasons).not.toContainText(".pem");
+      await command.fill(revised);
+      await expect(approve).toHaveCount(0);
+      await page.getByRole("button", { name: "Проверить редакцию" }).click();
+      await answer("Решение Проверка конфигурации");
+      for (const [text, risks] of [
+        [revised, [".ssh", ".pem"]],
+        ["sudo -n -k -- nginx -t", ["для системы выключен"]],
+        ["sudo -n -k -- docker ps", ["для Docker выключен"]],
+      ] as const) {
+        await proposal(text, "test-prod", text, "deny");
+        for (const risk of risks) await expect(reasons).toContainText(risk);
+        await declineWithoutReason();
+        await answer(`Решение ${text}`);
+      }
       const listingPrompt = await proposal(
         "Список контейнеров",
         "test-stage",
@@ -501,13 +550,14 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         `docker compose restart | cat ${envPath} /home/tester/root-only`,
         "deny",
       );
+      await expect(reasons).toContainText(".env");
       await expect(warning).toContainText("Docker Compose перезапустит сервисы");
       await expect(warning).toContainText(`закрытый для этого чата файл ${envPath}`);
       await expect(warning).toContainText("закрытый для этого чата файл /home/tester/root-only");
       await declineWithoutReason();
       await answer("Решение Перезапуск сервисов");
 
-      const approved = `cat >> '${effectPath}';\n/usr/bin/id -u;\n# \x1b[31m \x7f \u0085`;
+      const approved = `cat >> '${effectPath}';\n/usr/bin/id -u;\n# .ssh/demo.pem \x1b[31m \x7f \u0085`;
       const stdin = effects.allow + "\n";
       await proposal("Отклоняем", "test-stage", approved, "deny", stdin);
       await declineWithoutReason();
@@ -525,6 +575,8 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await expect(page.locator("#messages").getByText(clarification, { exact: true })).toHaveCount(
         1,
       );
+      await expect(reasons).toContainText(".ssh");
+      await expect(reasons).toContainText(".pem");
       expect((await snapshot()).chats[0]?.prompts).toHaveLength(1);
       await expect(
         page.evaluate((id) => window.ide.replyPrompt(id, { kind: "allow" }), withdrawn),
@@ -837,6 +889,9 @@ test("project chat sends a checked cat call through OpenSSH", async ({ profile }
     await page.getByRole("textbox", { name: "Сообщение" }).fill("Прочитай файл");
     await page.getByRole("button", { name: "Отправить", exact: true }).click();
     const terminal = page.getByRole("region", { name: "Терминал", exact: true });
+    await expect(page.getByLabel("Проверенная команда")).toHaveText(`exec cat -- '${envPath}'`);
+    expect(sshCommands(await readFile(trace, "utf8"))).toEqual([]);
+    await page.getByRole("button", { name: "Выполнить один раз" }).click();
     await expect(terminal.getByLabel("Стандартный вывод")).toContainText(readMarker);
     await expect.poll(() => readFile(join(profile, "tool-reply"), "utf8")).toContain(readMarker);
     const command = await terminal.locator(".terminal-dispatch").textContent();

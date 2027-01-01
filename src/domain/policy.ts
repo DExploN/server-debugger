@@ -100,6 +100,26 @@ function* knownTextRisks(
   }
 }
 
+// shortcut: recognize literal sudo stages and common flags, extend for other shell forms as needed.
+export function explicitSudoGroups(text: string) {
+  const groups = new Set<"system" | "docker">();
+  for (const stage of text.split(/[|;&\n]+/)) {
+    const match = /^\s*(?:exec[ \t]+)?(?:[\w./-]*\/)?sudo[ \t]+(.+)$/.exec(stage);
+    if (!match?.[1]) continue;
+    const words = match[1].trim().split(/[ \t]+/);
+    let index = 0;
+    while (words[index]?.startsWith("-")) {
+      const flag = words[index++];
+      if (flag === "--") break;
+      if (flag === "-u" || flag === "-g" || flag === "--user" || flag === "--group") index++;
+    }
+    groups.add(
+      /^(?:[\w./-]*\/)?docker(?:-compose)?$/.test(words[index] ?? "") ? "docker" : "system",
+    );
+  }
+  return [...groups];
+}
+
 export function agentSshWarning({ action, agentSshExec }: Plan, facts: Facts) {
   if (agentSshExec && action.kind === "ssh" && action.command.kind === "text") {
     const risks = new Set(knownTextRisks(action.command.text.trim(), action.targetIds, facts));
@@ -392,5 +412,6 @@ export function evaluate(plan: Plan, facts: Facts): Verdict {
     if (risk === undefined) return "confirm";
     return risk === plan.agentSshExec.warning ? "warnOnce" : "deny";
   }
-  return assess(plan.action, plan.effect, facts);
+  const verdict = assess(plan.action, plan.effect, facts);
+  return plan.sshCommand?.matches.length ? stricter(verdict, "confirm") : verdict;
 }

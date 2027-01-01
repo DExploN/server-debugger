@@ -19,10 +19,11 @@ export function Command({
   onReply(this: void, decision: PromptDecision): void;
   onTemplate(this: void, allow: boolean): void;
 }) {
+  const { reasons } = prompt;
   const [text, setText] = useState(prompt.text);
   const [target, setTarget] = useState(prompt.sshExec?.target ?? "");
   const changed = text !== prompt.text || (prompt.sshExec && target !== prompt.sshExec.target);
-  const exceedsLimit = text.length > sshCommandMaxLength;
+  const exceedsLimit = prompt.editable && text.length > sshCommandMaxLength;
   const unambiguous = prompt.targetIds.length === 1;
   const cancel = useRef<HTMLButtonElement>(null);
   const reason = useRef<HTMLTextAreaElement>(null);
@@ -40,9 +41,44 @@ export function Command({
           Экземпляр: <code>{prompt.containerId}</code>
         </p>
       )}
-      <p>{prompt.purpose}</p>
+      {reasons && !changed && (
+        <div className="approval-reasons">
+          <strong>Почему нужно подтверждение</strong>
+          {prompt.agentSshExec && (
+            <div>
+              Агент не нашёл подходящего плагина и предложил прямой вызов <code>ssh-exec</code>.
+            </div>
+          )}
+          {reasons.matches.length > 0 && (
+            <div>
+              Фильтр обнаружил{" "}
+              {reasons.matches.map((match, index) => (
+                <span key={match}>
+                  {index > 0 && ", "}
+                  <code>{match}</code>
+                </span>
+              ))}{" "}
+              в команде
+              {!prompt.agentSshExec && (
+                <>
+                  {" "}
+                  плагина <code>{reasons.toolId}</code>
+                </>
+              )}
+              .
+            </div>
+          )}
+          {reasons.disabledSudo.map((group) => (
+            <div key={group}>
+              Автоматический <code>sudo</code> для {group === "docker" ? "Docker" : "системы"}{" "}
+              выключен. Разрешение действует только на этот запуск.
+            </div>
+          ))}
+        </div>
+      )}
+      {prompt.purpose && <p>{prompt.purpose}</p>}
       <p>{effects[prompt.effect]}</p>
-      {prompt.warning && <p role="alert">{prompt.warning}</p>}
+      {!changed && prompt.warning && <p role="alert">{prompt.warning}</p>}
       {prompt.edited && <p role="status">Проверьте новую редакцию команды.</p>}
       {prompt.editable && prompt.sshExec && prompt.sshExec.targets.length > 1 && (
         <label>
@@ -87,6 +123,9 @@ export function Command({
         </ul>
       )}
       {prompt.sshExec && <pre aria-label="Пояснения к командам">{prompt.sshExec.details}</pre>}
+      {reasons?.agent && reasons.matches.length > 0 && !changed && (
+        <p>Результат получит агент. Он может содержать секреты.</p>
+      )}
       {!declining && (changed || !unambiguous) && (
         <p>Для запуска сначала отправьте агенту новую редакцию для пояснения.</p>
       )}
@@ -97,7 +136,9 @@ export function Command({
           <button
             type="button"
             ref={cancel}
-            onClick={() => (prompt.agentSshExec ? onDeclining(true) : onReply({ kind: "deny" }))}
+            onClick={() =>
+              prompt.agentSshExec || reasons?.agent ? onDeclining(true) : onReply({ kind: "deny" })
+            }
           >
             Отмена
           </button>
@@ -116,7 +157,7 @@ export function Command({
               disabled={!unambiguous}
               onClick={() => onReply({ kind: "allow" })}
             >
-              {prompt.kind === "template" ? "Выполнить один раз" : "Выполнить"}
+              {prompt.kind === "template" || reasons ? "Выполнить один раз" : "Выполнить"}
             </button>
           )}
         </div>

@@ -114,12 +114,21 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   });
   const dispatched: string[] = [];
   let preparedCommand: Plan["sshCommand"];
+  const approvals: string[] = [];
   const approval = createApproval({
     current: (caller) => session.current(caller),
     binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
     evaluate: (plan) => evaluate(plan, facts(plan.scope)),
     revise: () => undefined,
-    publish: () => assert.fail("Trusted reading must not ask for permission"),
+    publish(prompt) {
+      assert.deepEqual(prompt.reasons?.matches, [".env"]);
+      assert.equal(prompt.text, preparedCommand?.text);
+      assert.ok(prompt.text && prompt.text.includes(".env"));
+      assert.equal(prompt.editable, undefined);
+      assert.equal(prompt.templateId, undefined);
+      approvals.push(prompt.text);
+      approval.decide(prompt.id, { kind: "allow" });
+    },
     maxPending: 1,
     timeoutMs: 5000,
   });
@@ -658,6 +667,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
         text: command,
         matches: name === "large" ? [".env"] : [],
       });
+      if (name === "large") assert.deepEqual(approvals, [command]);
       assert.equal(dispatched.length, before + 1);
       assert.equal(result.status, "ok", JSON.stringify(result));
       assert.equal(result.output?.code, code);
@@ -892,6 +902,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     }
   }
   const reply = privateRead ? await executeSdk(scope) : await executePublic(testCase, call);
+  assert.deepEqual(approvals, privateHead || testCase === "read" ? dispatched : []);
   assert.ok("status" in reply);
   assert.equal(reply.status, privateRead ? "withheld" : "ok");
   assert.equal(dispatched.length, 1);

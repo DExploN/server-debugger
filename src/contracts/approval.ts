@@ -21,7 +21,15 @@ type TemplateArgument =
     }
   | { readonly type: "path" | "variable"; readonly parameter: string };
 
+interface CommandReasons {
+  readonly toolId: string;
+  readonly matches: readonly string[];
+  readonly disabledSudo: readonly ("system" | "docker")[];
+  readonly agent: boolean;
+}
+
 type Command =
+  | { readonly kind: "checked"; readonly toolId: string }
   | {
       readonly kind: "text";
       readonly text: string;
@@ -84,6 +92,7 @@ export interface ApprovalPrompt {
   readonly templateId?: string;
   readonly diagnostic?: true;
   readonly agentSshExec?: true;
+  readonly reasons?: CommandReasons;
   readonly effect: "read" | "write" | "unknown";
   readonly delivery: "agent" | "private" | "save";
 }
@@ -134,6 +143,7 @@ export interface CommandPrompt {
   readonly templateId: string;
   readonly arguments: readonly string[];
   readonly agentSshExec?: true;
+  readonly reasons?: CommandReasons;
   readonly sshExec?: {
     readonly target: string;
     readonly targets: readonly string[];
@@ -221,6 +231,9 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
       "editable",
       "templateId",
       "arguments",
+      ...(value && typeof value === "object" && Object.hasOwn(value, "reasons")
+        ? (["reasons"] as const)
+        : []),
       ...(value && typeof value === "object" && Object.hasOwn(value, "agentSshExec")
         ? (["agentSshExec"] as const)
         : []),
@@ -232,7 +245,13 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
     bounded(value.id, 256) &&
     isArrayOf(value.targetIds, (id): id is string => bounded(id, 256), 256) &&
     bounded(value.containerId, 256) &&
-    bounded(value.text, sshCommandMaxLength) &&
+    // Quoting can expand a checked command up to the SSH argument limit.
+    bounded(
+      value.text,
+      "reasons" in value && !value.editable && !("sshExec" in value)
+        ? 131_071
+        : sshCommandMaxLength,
+    ) &&
     (value.stdin === null || bounded(value.stdin, sshCommandMaxLength)) &&
     bounded(value.purpose, 4096) &&
     bounded(value.warning, 4096) &&
@@ -241,6 +260,17 @@ export function isPublishedPrompt(value: unknown): value is PublishedPrompt {
     typeof value.editable === "boolean" &&
     bounded(value.templateId, 256) &&
     isArrayOf(value.arguments, (argument): argument is string => bounded(argument, 65536), 128) &&
+    (!("reasons" in value) ||
+      (value.kind === "command" &&
+        hasFields(value.reasons, "toolId", "matches", "disabledSudo", "agent") &&
+        bounded(value.reasons.toolId, 128) &&
+        typeof value.reasons.agent === "boolean" &&
+        isArrayOf(value.reasons.matches, (item): item is string => bounded(item, 64), 19) &&
+        isArrayOf(
+          value.reasons.disabledSudo,
+          (item): item is "system" | "docker" => item === "system" || item === "docker",
+          2,
+        ))) &&
     (!("agentSshExec" in value) ||
       (value.agentSshExec === true && value.kind === "command" && "sshExec" in value)) &&
     (!("sshExec" in value) ||

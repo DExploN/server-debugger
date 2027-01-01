@@ -929,6 +929,62 @@ test("two execution services sharing an audit serialize overlapping writes", asy
   }
 });
 
+test("checked SSH matches bind one decision to one call and keep decline feedback private", async ({
+  profile,
+}) => {
+  const journal = await openJournal(profile, "filtered");
+  const start = vi.fn(async (_plan: Plan) => output);
+  const run = fixture("filtered", journal, { start });
+  const call = (id: string) => run.execute(run.a, { ...request(run.a, id), diagnostic: true });
+  run.prepareAction.mockImplementation(async (scope, request) => {
+    const { plan, facts } = run.prepareWrite(scope, request);
+    return {
+      facts,
+      plan: {
+        ...plan,
+        effect: "read",
+        sshCommand: { text: "exec cat -- '/fixture/.env'", matches: [".env"] },
+        action: {
+          kind: "ssh",
+          targetIds: [prod.id],
+          resources: [],
+          command: { kind: "checked", toolId: "cat", identity: "fixed" },
+        },
+      },
+    };
+  });
+  try {
+    const first = call("first");
+    const duplicate = call("first");
+    const prompt = await run.firstPrompt;
+    expect(prompt.reasons?.agent).toBe(true);
+    expect(prompt.editable).toBeUndefined();
+    expect(start).not.toHaveBeenCalled();
+    run.approval.decide(prompt.id, { kind: "decline", reason: "fixture feedback" });
+    expect(await first).toEqual({
+      status: "denied",
+      code: "OPERATOR_DECLINED",
+      reason: "fixture feedback",
+    });
+    expect(await duplicate).toEqual({ status: "denied", code: "OPERATOR_DECLINED" });
+    expect(await journal.entries({})).toEqual([]);
+    const nextPrompt = Promise.withResolvers<ApprovalPrompt>();
+    run.publish.mockImplementationOnce(nextPrompt.resolve);
+    const second = call("second");
+    const repeated = call("second");
+    const next = await nextPrompt.promise;
+    expect(() => run.approval.decide(prompt.id, { kind: "allow" })).toThrow();
+    run.approval.decide(next.id, { kind: "allow" });
+    expect((await second).status).toBe("ok");
+    expect((await repeated).status).toBe("ok");
+    expect(await call("second")).toEqual({ status: "ok" });
+    expect(start).toHaveBeenCalledOnce();
+    expect(run.publish).toHaveBeenCalledTimes(2);
+  } finally {
+    await run.session.close();
+  }
+});
+
 test.for(["text", "matches"] as const)(
   "a change to prepared SSH %s invalidates approval before dispatch",
   async (field, { profile }) => {

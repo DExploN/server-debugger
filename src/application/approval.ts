@@ -183,7 +183,7 @@ function describeFile<Access extends "read" | "write">({
 function describeCommand(
   command: Extract<Action, { kind: "ssh" }>["command"],
 ): Extract<ApprovalAction, { kind: "ssh" }>["command"] {
-  if (command.kind === "checked") throw new Error("Checked reads do not require approval");
+  if (command.kind === "checked") return { kind: "checked", toolId: command.toolId };
   if (command.kind === "text") {
     return command;
   }
@@ -265,11 +265,27 @@ function describeAction(action: Action): ApprovalAction {
 
 function describe(
   id: string,
-  { scope, action, effect, delivery, agentSshExec }: Plan,
+  { scope, action, effect, delivery, agentSshExec, sshCommand }: Plan,
   verdict: Verdict,
+  diagnostic: boolean,
 ) {
-  const text =
-    action.kind === "ssh" && action.command.kind === "text" ? action.command.text : undefined;
+  const command = action.kind === "ssh" ? action.command : undefined;
+  const text = sshCommand?.text ?? (command?.kind === "text" ? command.text : undefined);
+  const reasons =
+    command && (agentSshExec || sshCommand?.matches.length)
+      ? {
+          agent: diagnostic,
+          toolId:
+            command.kind === "checked"
+              ? command.toolId
+              : command.kind === "template"
+                ? command.template.utilityId
+                : "ssh-exec",
+          matches: sshCommand?.matches ?? [],
+          disabledSudo:
+            agentSshExec?.sudo?.filter((item) => !item.enabled).map((item) => item.group) ?? [],
+        }
+      : undefined;
   const message = agentSshExec ? agentSshExec.warning : warning;
   return {
     id,
@@ -279,6 +295,7 @@ function describe(
     effect,
     delivery,
     ...(text === undefined ? {} : { text }),
+    ...(reasons && { reasons }),
     ...(agentSshExec && { agentSshExec: true as const }),
     ...(verdict === "warnOnce" && message !== undefined && { warning: message }),
   } satisfies ApprovalPrompt;
@@ -351,6 +368,7 @@ export function createApproval(ports: ApprovalPorts) {
     const { plan } = review;
     const templateId =
       ports.allowTemplate &&
+      !plan.sshCommand?.matches.length &&
       verdict === "confirm" &&
       plan.effect === "read" &&
       plan.action.kind === "ssh" &&
@@ -360,7 +378,7 @@ export function createApproval(ports: ApprovalPorts) {
         ? `template-${id}`
         : undefined;
     const prompt: ApprovalPrompt = {
-      ...describe(id, plan, verdict),
+      ...describe(id, plan, verdict, review.diagnostic === true),
       ...(edited && { edited: true }),
       ...(editable && { editable: true }),
       ...(templateId && { templateId }),
@@ -468,7 +486,11 @@ export function createApproval(ports: ApprovalPorts) {
         if (decision.kind === "allow") {
           return approve(review, verdict === "auto" ? "confirm" : verdict);
         }
-        if (decision.kind !== "edit") return deny;
+        if (
+          decision.kind !== "edit" ||
+          (review.plan.sshCommand?.matches.length && !review.plan.agentSshExec)
+        )
+          return deny;
 
         const revised = checks
           ? await reviseAsync(review, decision.input, checks)
@@ -509,8 +531,13 @@ export function createApproval(ports: ApprovalPorts) {
 
   function decide(id: string, decision: Decision): void {
     const waiting = pending.get(id);
-    if (decision.kind === "decline" && waiting && !waiting.review.plan.agentSshExec) {
-      throw new Error("Expected a direct agent SSH request");
+    if (
+      decision.kind === "decline" &&
+      waiting &&
+      !waiting.review.plan.agentSshExec &&
+      !(waiting.review.diagnostic && waiting.review.plan.sshCommand?.matches.length)
+    ) {
+      throw new Error("Expected an agent SSH request");
     }
     if (waiting && canDecide(waiting.review, waiting.templateId)) {
       try {
