@@ -162,9 +162,10 @@ function checkedFixture(
       subscribe: () => () => {},
     },
   );
-  const call = (toolId: string, args: readonly unknown[]) => ({
+  const call = (toolId: string, args: readonly unknown[], sudo = false) => ({
+    ...(sudo && { sudo }),
     toolId,
-    revision: toolId === "_pipeline" ? "4" : revisions.get(toolId)!,
+    revision: toolId === "_pipeline" ? "5" : revisions.get(toolId)!,
     args,
   });
   return {
@@ -172,10 +173,10 @@ function checkedFixture(
     scope,
     catalog,
     call,
-    prepareCall: ({ toolId, revision, args }: ReturnType<typeof call>, callId = "call") =>
+    prepareCall: ({ toolId, revision, args, sudo }: ReturnType<typeof call>, callId = "call") =>
       prepare(
         callId,
-        { toolId, revision, args: { target: target.alias, args } },
+        { toolId, revision, args: { target: target.alias, args, ...(sudo && { sudo }) } },
         { current: () => true, subscribe: () => () => {} },
       ),
     prepare: (args: readonly unknown[]) =>
@@ -540,17 +541,17 @@ test.each([
     );
     const elevated = (enabled: boolean) => (enabled ? "sudo -n -k -- " : "");
     const host = { _substitution: call("hostname", []) };
-    const container = call("docker-exec", ["same-name", call("cat", ["/fixture/content"])]);
+    const container = call("docker-exec", ["same-name", call("cat", ["/fixture/content"])], docker);
     for (const [request, expected] of [
-      [call("ps", ["-e"]), `exec ${elevated(system)}ps '-e'`],
-      [call("docker-ps", []), `exec ${elevated(docker)}docker ps`],
+      [call("ps", ["-e"], system), `exec ${elevated(system)}ps '-e'`],
+      [call("docker-ps", [], docker), `exec ${elevated(docker)}docker ps`],
       [
         call("_pipeline", [container, call("grep", ["-F", "marker"])]),
         `${elevated(docker)}docker exec -- 'same-name' cat -- '/fixture/content' 2>/dev/null | grep '-F' -- 'marker' 2>/dev/null`,
       ],
       [
         call("_pipeline", [
-          call("ls", [{ _concat: ["/fixture/", host] }]),
+          call("ls", [{ _concat: ["/fixture/", host] }], system),
           call("head", ["-n", "1"]),
         ]),
         `${elevated(system)}ls -- '/fixture/'"$(hostname 2>/dev/null)" 2>/dev/null | head '-n' '1' 2>/dev/null`,
@@ -562,10 +563,26 @@ test.each([
     }
 
     if (!docker || !system) return;
+    for (const [index, blocked] of [
+      call("hostname", [], true),
+      call("_pipeline", [call("ps", ["-e"]), call("head", ["-n", "1"], true)]),
+      call("ls", [{ _concat: ["/fixture/", { _substitution: call("hostname", [], true) }] }]),
+    ].entries())
+      expect(prepareCall(blocked, `blocked-${index}`)).toMatchObject({
+        code: "INVALID",
+        reason: expect.stringContaining("sudo"),
+      });
+    const plainFile = prepareCall(call("cat", ["/fixture/content"]), "plain-file");
+    assertPrepared(plainFile);
+    expect(checkedCommand(plainFile)).toBe("exec cat -- '/fixture/content'");
+
     const invoke = createToolInvoker(catalog, vi.fn(), { session });
     const tools = createDiagnosticCatalog({ session, catalog, invokeTool: invoke });
     const action = session.actionScope(scope, [target.alias])!;
     const oldDocker = tools.dockerContext!(scope);
+    expect(oldDocker.settings).toEqual([
+      { alias: target.alias, system: true, docker: true, dockerRevision: 0 },
+    ]);
     const added = session.openChat("Add server during turn");
     const addedScope = session.contextScope(added);
     const beforeSelection = tools.dockerContext!(addedScope);
@@ -623,7 +640,7 @@ test("sudo revocation in another chat cancels pending checked commands and prese
   const { prepare, prepareCall, call } = checkedFixture(session, ls, hostname, du);
   const other = session.openChat("Settings");
   const pending = prepare(["/fixture"]);
-  const active = prepareCall(call("ls", ["/fixture"]), "running");
+  const active = prepareCall(call("ls", ["/fixture"], true), "running");
   const ordinary = prepareCall(call("hostname", []), "ordinary");
   assertPrepared(pending);
   assertPrepared(active);
@@ -680,7 +697,8 @@ test("sudo revocation in another chat cancels pending checked commands and prese
     },
     () => true,
   );
-  const awaitingSend = prepareCall(call("du", ["-xs", "/fixture"]), "route-change");
+  expect(pending.claim()).toBe(false);
+  const awaitingSend = prepareCall(call("du", ["-xs", "/fixture"], true), "route-change");
   assertPrepared(awaitingSend);
   const changedRoute = {
     ...target,

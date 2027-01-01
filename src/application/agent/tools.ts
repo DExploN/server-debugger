@@ -8,7 +8,12 @@ export interface DiagnosticCatalog {
   commandModeCurrent?(scope: Scope, input: DiagnosticInput): (() => boolean) | undefined;
   commandInstructions?(scope: Scope): readonly string[];
   dockerContext?(scope: Scope): {
-    readonly settings: readonly { alias: string; sudo: boolean; revision: number }[];
+    readonly settings: readonly {
+      alias: string;
+      system: boolean;
+      docker: boolean;
+      dockerRevision: number;
+    }[];
     readonly current: (targetId: string) => boolean;
   };
   commandReplay?(scope: Scope, input: DiagnosticInput): (() => boolean) | undefined;

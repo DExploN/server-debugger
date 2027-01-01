@@ -1,7 +1,7 @@
 import type { CommandArgument, CommandCall, CommandInput, CommandPart } from "../contracts/command";
 import { hasFields } from "./fields";
 import { containerNamePattern, isContainerName } from "../domain/container";
-import { dockerExecUtilities, rawPathPattern } from "../domain/read-command";
+import { dockerExecUtilities, rawPathPattern, readSudoGroup } from "../domain/read-command";
 import { utf8Size } from "../domain/disclosure";
 
 const limits = {
@@ -23,6 +23,13 @@ function object(properties: Record<string, unknown>) {
     additionalProperties: false,
     required: Object.keys(properties),
     properties,
+  };
+}
+
+function utilityObject(properties: Record<string, unknown>) {
+  return {
+    ...object(properties),
+    properties: { ...properties, sudo: { type: "boolean", default: false } },
   };
 }
 
@@ -58,7 +65,7 @@ const dockerExecArgs = {
 const utility = { $ref: "#/$defs/utility" };
 const stages = { type: "array", minItems: 2, maxItems: 8, items: { $ref: "#/$defs/utility" } };
 const definitions = {
-  utility: object({
+  utility: utilityObject({
     toolId: { ...identifier, pattern: "^(?!docker-exec$)[^_]" },
     revision: identifier,
     args: words,
@@ -80,7 +87,7 @@ export function commandSchema(toolId: string) {
             {
               anyOf: [
                 utility,
-                object({
+                utilityObject({
                   toolId: { const: "docker-exec" },
                   revision: identifier,
                   args: dockerExecArgs,
@@ -93,7 +100,7 @@ export function commandSchema(toolId: string) {
         ? dockerExecArgs
         : words;
   return {
-    ...object({ target: identifier, args }),
+    ...(readSudoGroup(toolId, false, false) ? utilityObject : object)({ target: identifier, args }),
     type: "object" as const,
     $defs: definitions,
   };
@@ -102,7 +109,10 @@ export function commandSchema(toolId: string) {
 type CallPosition = "root" | "source" | "stage" | "substitution" | "container";
 
 export function parseCommandInput(input: unknown): CommandInput | undefined {
-  if (!hasFields(input, "toolId", "revision", "args") || !hasFields(input.args, "target", "args"))
+  if (
+    !hasFields(input, "toolId", "revision", "args") ||
+    !(hasFields(input.args, "target", "args") || hasFields(input.args, "target", "args", "sudo"))
+  )
     return;
 
   let calls = limits.calls;
@@ -146,8 +156,12 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
   }
 
   function nested(value: unknown, depth: number, position: CallPosition) {
-    if (!hasFields(value, "toolId", "revision", "args")) return;
-    return call(value.toolId, value.revision, value.args, depth, position);
+    if (
+      !hasFields(value, "toolId", "revision", "args") &&
+      !hasFields(value, "toolId", "revision", "args", "sudo")
+    )
+      return;
+    return call(value.toolId, value.revision, value, depth, position);
   }
 
   function argument(
@@ -188,7 +202,7 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
   function call(
     id: unknown,
     revision: unknown,
-    args: unknown,
+    fields: Record<"args", unknown>,
     depth: number,
     position: CallPosition,
   ): CommandCall | undefined {
@@ -201,6 +215,18 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
     )
       return;
 
+    const { args } = fields;
+    const options: { sudo?: boolean } = {};
+    if ("sudo" in fields) {
+      if (
+        !Object.hasOwn(fields, "sudo") ||
+        typeof fields.sudo !== "boolean" ||
+        id === "_pipeline" ||
+        position === "container"
+      )
+        return;
+      options.sudo = fields.sudo;
+    }
     if (position === "container" && !dockerExecUtilities.some((utilityId) => id === utilityId))
       return;
     if (id === "_pipeline") {
@@ -232,22 +258,24 @@ export function parseCommandInput(input: unknown): CommandInput | undefined {
         child.kind === "utility"
       ) {
         const args = Object.freeze([container, child] as const);
-        return Object.freeze({ kind: "dockerExec", toolId: id, revision, args });
+        return Object.freeze({ kind: "dockerExec", toolId: id, revision, args, ...options });
       }
     } else if (!id.startsWith("_")) {
       const words = parseArray(args, limits.items, (word) =>
         argument(word, depth, true, position !== "container"),
       );
-      if (words) return Object.freeze({ kind: "utility", toolId: id, revision, args: words });
+      if (words)
+        return Object.freeze({ kind: "utility", toolId: id, revision, args: words, ...options });
     }
   }
 
-  const { target, args } = input.args;
+  const { target } = input.args;
   if (!text(target, limits.identifierBytes)) return;
-  const command = call(input.toolId, input.revision, args, 1, "root");
+  const command = call(input.toolId, input.revision, input.args, 1, "root");
   if (!command) return;
-  const wireArgs = JSON.stringify({ target, args: command.args }, (key, value: unknown) =>
-    key === "kind" ? undefined : value,
+  const wireArgs = JSON.stringify(
+    { target, args: command.args, ...("sudo" in command && { sudo: command.sudo }) },
+    (key, value: unknown) => (key === "kind" ? undefined : value),
   );
   if (utf8Size(wireArgs) <= limits.inputBytes) return Object.freeze({ target, command });
 }

@@ -511,8 +511,8 @@ export async function openAgent(
         texts.push(
           selectedTargetsPrefix +
             JSON.stringify(aliases) +
-            (docker?.settings.some(({ sudo, revision }) => sudo || revision > 0)
-              ? `\nCurrent Docker sudo settings: ${JSON.stringify(docker.settings)}.`
+            (docker?.settings.length
+              ? `\nCurrent sudo permissions by SSH alias: ${JSON.stringify(docker.settings)}.`
               : ""),
         );
       }

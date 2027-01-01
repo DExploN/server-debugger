@@ -180,12 +180,17 @@ test("a route check clears both flags even after a concurrent partial revocation
     },
     () => true,
   );
+  expect(session.sudoRevision(target.id, "system")).toBe(0);
+  const dockerRevision = session.sudoRevision(target.id, "docker");
+  expect(dockerRevision).toBeGreaterThan(0);
   const unavailable = new Error("Registry unavailable");
   save.mockImplementationOnce(() => {
     throw unavailable;
   });
   checked.resolve({ ...endpoint, port: 2222 });
   await vi.waitFor(() => expect(report).toHaveBeenCalledWith(unavailable));
+  expect(session.sudoRevision(target.id, "system")).toBeGreaterThan(dockerRevision);
+  expect(session.sudoRevision(target.id, "docker")).toBe(dockerRevision);
   expect(session.snapshot().targetImport?.servers[0]).toMatchObject({
     system: false,
     docker: false,

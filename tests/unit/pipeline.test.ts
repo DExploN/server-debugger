@@ -1,5 +1,9 @@
 import { expect, test, vi } from "vitest";
-import { commandCalls, parseCommandInput } from "../../src/application/command-input";
+import {
+  commandCalls,
+  commandSchema,
+  parseCommandInput,
+} from "../../src/application/command-input";
 import { createToolInvoker } from "../../src/application/plugins/invoke";
 import { parseManifest } from "../../src/contracts/plugin";
 import { createCatalog } from "../../src/application/plugins/catalog";
@@ -65,7 +69,7 @@ test("pipeline rejects writes before execution", async ({ onTestFinished }) => {
         sink: { mode: "replace", target, path: "/fixture/destination" },
       },
     }),
-  ).toEqual({ status: "denied", code: "INVALID" });
+  ).toMatchObject({ status: "denied", code: "INVALID" });
   expect(execute).not.toHaveBeenCalled();
 });
 
@@ -197,7 +201,23 @@ test("Docker exec accepts one static utility only at the root or the start of an
   const cat = { toolId: "cat", revision: "1", args: ["/fixture"] };
   const tail = { toolId: "tail", revision: "2", args: ["-n", "1"] };
   const exec = { toolId: "docker-exec", revision: "3", args: ["nginx", cat] };
-  const pipeline = { toolId: "_pipeline", revision: "4", args: [exec, tail] };
+  const pipeline = { toolId: "_pipeline", revision: "5", args: [exec, tail] };
+  expect(commandSchema("docker-exec")).toMatchObject({
+    required: ["target", "args"],
+    properties: { sudo: { type: "boolean", default: false } },
+  });
+  expect(commandSchema("_pipeline").properties).not.toHaveProperty("sudo");
+  for (const sudo of [null, "true", 1, undefined]) {
+    expect(
+      parseCommandInput({ ...exec, args: { target: "production", args: exec.args, sudo } }),
+    ).toBeUndefined();
+  }
+  expect(
+    parseCommandInput({
+      ...pipeline,
+      args: { target: "production", args: pipeline.args, sudo: true },
+    }),
+  ).toBeUndefined();
   const parse = (call: typeof pipeline | { toolId: string; revision: string; args: unknown[] }) =>
     parseCommandInput({ ...call, args: { target: "production", args: call.args } });
   const parsed = parse(pipeline);
@@ -215,6 +235,8 @@ test("Docker exec accepts one static utility only at the root or the start of an
     { ...exec, args: ["--privileged", cat] },
     { ...exec, args: ["nginx", cat, "--user=root"] },
     { ...exec, args: ["nginx", "cat /fixture"] },
+    { ...exec, args: ["nginx", { ...cat, sudo: true }] },
+    { ...pipeline, args: [{ ...exec, sudo: "yes" }, tail] },
     { ...exec, args: ["nginx", { ...cat, target: "another-server" }] },
     ...[pipeline, exec, { ...cat, toolId: "ssh-exec" }, { ...cat, toolId: "sort" }].map(
       (child) => ({

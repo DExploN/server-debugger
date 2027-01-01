@@ -9,7 +9,7 @@ import { limitPipelineOutput } from "./pipeline-contract";
 import type { Scope } from "./session";
 import type { createCatalog } from "./plugins/catalog";
 
-export const commandPipelineRevision = "4";
+export const commandPipelineRevision = "5";
 
 export type ClassifyArgumentSource = (scope: Scope, source: CommandCall) => DataClass;
 type CheckedUtility = Extract<
@@ -84,7 +84,15 @@ export function planReadCommand(
     )
       return invalid("Hostname address lists are only supported in standalone commands");
     const group = readSudoGroup(checked.id, stdin, container);
-    const elevated = group !== undefined && sudo(group);
+    const elevated = call.sudo === true;
+    if (elevated && !group)
+      return invalid(`${checked.id}: sudo is unavailable for this command form`);
+    if (elevated && group && !sudo(group))
+      return {
+        status: "denied",
+        code: "DENIED",
+        reason: `${checked.id}: ${group} sudo is disabled for this server`,
+      } as const;
     if (elevated && ["cat", "head", "tail", "grep"].includes(checked.id))
       return invalid(
         `${checked.id}: sudo file reads on the SSH host require a guaranteed safe open of a regular file. This command cannot provide it.`,

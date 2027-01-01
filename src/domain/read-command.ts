@@ -227,7 +227,7 @@ export type ReadCommandWord = Part | { readonly _concat: readonly Part[] };
 type Position = "path" | "pattern" | "pid";
 
 // Bump when the semantic checks change, including limits and permitted positions.
-export const readCommandRevision = "9";
+export const readCommandRevision = "10";
 export const rawPathPattern = "^[A-Za-z0-9_./+-]+(?![\\s\\S])";
 const rawPathPart = new RegExp(rawPathPattern);
 

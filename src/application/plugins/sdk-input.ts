@@ -152,7 +152,8 @@ export function parseSdk(raw: unknown): SdkMessage | undefined {
         hasFields(data, "op", "toolId", "revision", "args") &&
         sdkIdentifier(data.toolId) &&
         typeof data.revision === "string" &&
-        hasFields(data.args, "target", "args") &&
+        (hasFields(data.args, "target", "args") ||
+          hasFields(data.args, "target", "args", "sudo")) &&
         parseCommandInput({ toolId: data.toolId, revision: data.revision, args: data.args })
       )
         return { op: data.op, toolId: data.toolId, revision: data.revision, args: data.args };

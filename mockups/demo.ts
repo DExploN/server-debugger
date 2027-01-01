@@ -381,12 +381,12 @@ function response(chat: DemoChat, text: string) {
         ["system", "ps '-e'"],
         ["docker", "docker ps"],
       ] as const) {
-        const prefix = sudoEnabled(server, group) ? "sudo -n -k -- " : "";
-        ssh(chat, server, "exec " + prefix + tool);
+        ssh(chat, server, "exec " + tool);
+        if (sudoEnabled(server, group)) ssh(chat, server, "exec sudo -n -k -- " + tool);
       }
     }
     answer =
-      "Проверил процессы и контейнеры. Команды видны в терминале каждого выбранного сервера.";
+      "Проверил процессы и контейнеры без sudo, затем с sudo для разрешённых групп. Команды видны в терминале каждого выбранного сервера.";
   } else if (/обоих/iu.test(text)) {
     answer = "Проверьте команды для выбранных серверов.";
     chat.prompts = [...chat.serverIds.map((target) => command(chat, target, "nginx -t"))];

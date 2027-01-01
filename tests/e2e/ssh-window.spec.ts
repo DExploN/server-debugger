@@ -98,6 +98,11 @@ function makeScript() {
             JSON.stringify(request),
             /submit docker exec CONTAINER_ID php -v through ssh-exec/,
           );
+        if (toolId === "ps" || toolId === "docker-ps") {
+          assert.match(JSON.stringify(request), /Current sudo permissions by SSH alias/);
+          assert.match(JSON.stringify(request), /Prefer ordinary checked reads/);
+          assert.match(JSON.stringify(request), /Only use the newly verified full Id/);
+        }
         namespace = declared.tools && declared.name;
         next = (description) => {
           const { id, revision } = payload(description);
@@ -230,7 +235,9 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         const stage = dialog.getByRole("checkbox", { name: "test-stage", exact: true });
         const system = dialog.getByRole("checkbox", { name: "test-stage, sudo · Система" });
         const docker = dialog.getByRole("checkbox", { name: "test-stage, sudo · Docker" });
-        const systemHint = dialog.getByText("Выполнять системную диагностику", { exact: false });
+        const systemHint = dialog.getByText("для системной диагностики во всех чатах", {
+          exact: false,
+        });
         const dockerHint = dialog.getByText("Может измениться Docker-контекст.", { exact: false });
         const apply = dialog.getByRole("button", { name: "Применить" });
         await openChat("Первый чат");
@@ -695,14 +702,14 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
             tool: "docker-ps",
             args: [],
             command: "exec sudo -n -k -- docker ps",
-            stdout: "synthetic docker uid=0",
+            stdout: "synthetic docker uid=0 nginx",
             count: 3,
           },
         ];
         for (const { alias, tool, args, command, stdout, count } of cases) {
           const prompt = `Проверь sudo на ${alias}`;
           const reply = `${alias}: ${stdout}`;
-          script.turn(prompt, tool, { target: alias, args }, (result) => {
+          script.turn(prompt, tool, { target: alias, args, sudo: true }, (result) => {
             assert.equal(result.status, "ok");
             const output = result.output as { stdout: { value: string } };
             assert.equal(output.stdout.value.trim(), stdout);

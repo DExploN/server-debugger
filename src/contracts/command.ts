@@ -3,6 +3,7 @@ export type CommandStage = UtilityCall | DockerExecCall;
 
 export interface UtilityCall {
   readonly kind: "utility";
+  readonly sudo?: boolean;
   readonly toolId: string;
   readonly revision: string;
   readonly args: readonly CommandArgument[];
@@ -17,6 +18,7 @@ export interface PipelineCall {
 
 export interface DockerExecCall {
   readonly kind: "dockerExec";
+  readonly sudo?: boolean;
   readonly toolId: "docker-exec";
   readonly revision: string;
   readonly args: readonly [container: string, command: UtilityCall];

@@ -747,7 +747,10 @@ test("checked reads disclose only permitted streams within the original turn's b
     });
     for (const elevated of [false, true]) {
       await expect(
-        run.execute(run.a, prepare(stage(processes, ["-e"]), `ps-${elevated}`, elevated)),
+        run.execute(
+          run.a,
+          prepare({ ...stage(processes, ["-e"]), sudo: elevated }, `ps-${elevated}`, elevated),
+        ),
       ).resolves.toEqual({
         status: "error",
         output: {

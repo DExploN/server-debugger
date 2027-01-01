@@ -15,23 +15,24 @@ interface ArgumentSourcePolicy {
 const maxCallsPerTurn = 256;
 const denied = { status: "denied", code: "DENIED" } as const;
 const reused = { status: "denied", code: "ID_REUSED" } as const;
-function sudoGroups(command: CommandCall) {
-  return new Set(
-    [...commandCalls(command)].map(({ call, stdin, container }) =>
-      readSudoGroup(call.toolId, stdin, container),
-    ),
-  );
+function commandModes(command: CommandCall) {
+  return [...commandCalls(command)].flatMap(({ call, stdin, container }) => {
+    const group = readSudoGroup(call.toolId, stdin, container);
+    if (!group || call.kind === "pipeline") return [];
+    return [{ group, elevated: call.sudo === true } as const];
+  });
 }
 
 export function commandMode(session: Session, targetId: string, command: CommandCall) {
-  const groups = sudoGroups(command);
+  const modes = commandModes(command);
   return () =>
     JSON.stringify(
-      [...groups].flatMap((group) =>
-        group
-          ? [[group, session.sudoEnabled(targetId, group), session.sudoRevision(targetId, group)]]
-          : [],
-      ),
+      modes.map(({ group, elevated }) => [
+        group,
+        elevated,
+        session.sudoEnabled(targetId, group),
+        session.sudoRevision(targetId, group),
+      ]),
     );
 }
 
@@ -57,7 +58,13 @@ export function createCommandTurn(
   ) {
     if (!parent.current() || !callId) return denied;
     const request = parseCommandInput(input);
-    if (!request) return { status: "denied", code: "INVALID" } as const;
+    if (!request)
+      return {
+        status: "denied",
+        code: "INVALID",
+        reason:
+          "Invalid checked command. Use boolean sudo only on host utilities, never on _pipeline or the command inside docker-exec.",
+      } as const;
     const identity = JSON.stringify(request);
     const previous = seen.get(callId);
     if (previous && previous.identity !== identity) return reused;
@@ -87,7 +94,11 @@ export function createCommandTurn(
     if (record.rules !== undefined && record.rules !== rules) return reused;
     record.rules = rules;
 
-    if (dockerCurrent && sudoGroups(request.command).has("docker") && !dockerCurrent(targetId))
+    if (
+      dockerCurrent &&
+      commandModes(request.command).some(({ group }) => group === "docker") &&
+      !dockerCurrent(targetId)
+    )
       return {
         status: "denied",
         code: "DENIED",

@@ -107,10 +107,11 @@ export function createDiagnosticCatalog({
         settings:
           snapshot.targetImport?.servers
             .filter(({ id }) => selected.has(id))
-            .map(({ id, label, docker }) => ({
+            .map(({ id, label, system, docker }) => ({
               alias: label,
-              sudo: docker,
-              revision: session.sudoRevision(id, "docker"),
+              system,
+              docker,
+              dockerRevision: session.sudoRevision(id, "docker"),
             })) ?? [],
         current(id) {
           const revision = session.sudoRevision(id, "docker");

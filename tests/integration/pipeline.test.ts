@@ -84,7 +84,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
   const tools = ["cat", "head", "grep", "sort", "tail"];
   if (testCase === "checked") tools.push("hostname", "ls", "ps", "printenv", "ssh-exec");
   if (symfony) tools.push("docker-ps", "docker-inspect", "docker-logs", "docker-exec", "ls");
-  if (sudo) tools.push("docker-ps", "ps");
+  if (sudo) tools.push("docker-ps", "docker-inspect", "docker-logs", "ps");
   for (const id of tools) {
     const raw: object = JSON.parse(
       await readFile(`src/main/stock-plugins/${id}/plugin.json`, "utf8"),
@@ -285,9 +285,14 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       revision: toolId === "_pipeline" ? pipelineRevision : revisions.get(toolId)!,
       args,
     });
-    const request = (toolId: string, args: readonly unknown[], alias: string) => ({
+    const request = (
+      toolId: string,
+      args: readonly unknown[],
+      alias: string,
+      elevated = false,
+    ) => ({
       ...stage(toolId, args),
-      args: { target: alias, args },
+      args: { target: alias, args, ...(elevated && { sudo: true }) },
     });
     const journal = (serverId: string, chatId = chat, after = 0) =>
       session.terminal.read({
@@ -308,33 +313,95 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     const ps = ["-C", "ps", "-o", "uid", "--no-headers"];
     const psCommand = "ps '-C' 'ps' '-o' 'uid' '--no-headers'";
     const docker = "sudo -n -k -- docker ps";
-    for (const [owner, alias, args, toolId, command, expected] of [
-      [scope, target.alias, ps, "ps", `exec sudo -n -k -- ${psCommand}`, "0"],
-      [stageScope, stageId, ps, "ps", `exec ${psCommand}`, String(uid)],
-      [scope, target.alias, [], "docker-ps", "exec docker ps", `synthetic docker uid=${uid}`],
-      [stageScope, stageId, [], "docker-ps", `exec ${docker}`, "synthetic docker uid=0"],
-      [
-        stageScope,
-        stageId,
-        [stage("docker-ps", []), stage("head", ["-n", "1"])],
-        "_pipeline",
-        `${docker} 2>/dev/null | head '-n' '1' 2>/dev/null`,
-        "synthetic docker uid=0",
-      ],
+    for (const [owner, alias, toolId, args] of [
+      [scope, target.alias, "docker-ps", []],
+      [stageScope, stageId, "ps", ps],
     ] as const) {
+      const blocked = await executePublic(
+        `disabled-${alias}`,
+        request(toolId, args, alias, true),
+        owner,
+      );
+      assert.equal(blocked.status, "denied");
+      assert.match(JSON.stringify(blocked), /sudo is disabled/);
+      assert.equal(journal(alias)?.latest ?? 0, 0);
+    }
+    assert.deepEqual(dispatched, []);
+    async function check(
+      owner: Scope,
+      alias: string,
+      toolId: string,
+      args: readonly unknown[],
+      command: string,
+      elevated = false,
+    ) {
       const before = journal(alias)?.latest ?? 0;
       const launches = dispatched.length;
-      const reply = await executePublic(`sudo-${launches}`, request(toolId, args, alias), owner);
+      const reply = await executePublic(
+        `sudo-${launches}`,
+        request(toolId, args, alias, elevated),
+        owner,
+      );
       assert.equal(reply.status, "ok", JSON.stringify(reply));
-      assert.equal(reply.output?.stdout?.value.trim(), expected);
       assert.deepEqual(dispatched.slice(launches), [command]);
       const events = journal(alias, chat, before)!;
       assert.deepEqual(sent(events), [{ kind: "ssh", command }]);
       assert.equal(stream(events, "stdout"), reply.output?.stdout?.value);
       assert.ok(events.entries.at(-1)?.event.kind === "finish");
+      return reply.output!.stdout!.value.trim();
     }
+    assert.equal(await check(scope, target.alias, "ps", ps, `exec ${psCommand}`), String(uid));
+    assert.equal(
+      await check(scope, target.alias, "ps", ps, `exec sudo -n -k -- ${psCommand}`, true),
+      "0",
+    );
+    assert.equal(await check(stageScope, stageId, "ps", ps, `exec ${psCommand}`), String(uid));
+    assert.equal(
+      await check(scope, target.alias, "docker-ps", [], "exec docker ps"),
+      `synthetic docker uid=${uid} nginx`,
+    );
+    for (const elevated of [false, true, false]) {
+      const prefix = elevated ? "exec sudo -n -k -- docker" : "exec docker";
+      const user: number = elevated ? 0 : uid;
+      const listing = await check(stageScope, stageId, "docker-ps", [], `${prefix} ps`, elevated);
+      assert.equal(listing, `synthetic docker uid=${user} nginx`);
+      const inspected = await check(
+        stageScope,
+        stageId,
+        "docker-inspect",
+        ["nginx"],
+        `${prefix} container inspect -- 'nginx'`,
+        elevated,
+      );
+      const [instance] = JSON.parse(inspected) as { Name: string; Id: string }[];
+      assert.ok(instance);
+      assert.equal(instance.Name, "/nginx");
+      assert.equal(instance.Id, String(user).padStart(64, "0"));
+      assert.equal(
+        await check(
+          stageScope,
+          stageId,
+          "docker-logs",
+          [instance.Id],
+          `${prefix} logs -- '${instance.Id}'`,
+          elevated,
+        ),
+        `nginx uid=${user}`,
+      );
+    }
+    assert.equal(
+      await check(
+        stageScope,
+        stageId,
+        "_pipeline",
+        [{ ...stage("docker-ps", []), sudo: true }, stage("head", ["-n", "1"])],
+        `${docker} 2>/dev/null | head '-n' '1' 2>/dev/null`,
+      ),
+      "synthetic docker uid=0 nginx",
+    );
 
-    const long = request("docker-ps", ["-a"], stageId);
+    const launches = dispatched.length;
+    const long = request("docker-ps", ["-a"], stageId, true);
     const longCommand = `exec ${docker} '-a'`;
     const before = journal(stageId)!;
     const startDocker = (id: string) => {
@@ -363,6 +430,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     const waiting = journal(stageId, chat, before.latest)!;
     try {
       await setDocker(false);
+      await setDocker(true);
     } finally {
       resumePending.resolve();
     }
@@ -389,7 +457,6 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     assert.ok(finish?.kind === "finish");
     assert.equal(finish.outcome.exitCode, 0);
 
-    await setDocker(true);
     const lost = startDocker("sudo-lost");
     const child = await lost.ready;
     assert.ok(child.kill("SIGKILL"));
@@ -404,7 +471,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     assert.equal(loss.outcome.delivery, "sent");
     assert.equal(loss.outcome.reason, "status-lost");
     assert.deepEqual(journal(stageId)?.entries.slice(0, before.entries.length), before.entries);
-    assert.deepEqual(dispatched.slice(5), [longCommand, longCommand]);
+    assert.deepEqual(dispatched.slice(launches), [longCommand, longCommand]);
     for (const alias of [target.alias, stageId]) {
       assert.equal(journal(alias, settings)?.entries.length ?? 0, 0);
       assert.ok(journal(alias)?.entries.every(({ event }) => event.kind !== "stdin"));
@@ -606,10 +673,15 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       revision: toolId === "_pipeline" ? pipelineRevision : revisions.get(toolId)!,
       args,
     });
-    const input = ({ toolId, revision, args }: ReturnType<typeof call>) => ({
+    const input = ({
       toolId,
       revision,
-      args: { target: target.alias, args },
+      args,
+      sudo,
+    }: ReturnType<typeof call> & { sudo?: boolean }) => ({
+      toolId,
+      revision,
+      args: { target: target.alias, args, ...(sudo && { sudo }) },
     });
     const read = (name: string) => call("cat", [`${fixtures}/${name}`]);
     const head = (count: string) => call("head", ["-n", count]);
@@ -761,10 +833,11 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       },
       () => true,
     );
+    const special = { ...read("special-file-link"), sudo: true };
     for (const [index, request] of [
-      read("special-file-link"),
-      call("_pipeline", [read("special-file-link"), head("1")]),
-      call("ls", [{ _concat: ["/fixture/", source("special-file-link")] }]),
+      special,
+      call("_pipeline", [special, head("1")]),
+      call("ls", [{ _concat: ["/fixture/", { _substitution: special }] }]),
     ].entries()) {
       const denied = await executePublic(`sudo-special-${index}`, input(request));
       assert.equal(denied.status, "denied");
@@ -774,7 +847,10 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     assert.equal(dispatched.length, commands.length);
     assert.equal((await audit.entries({})).length, commands.length);
 
-    const failed = await executePublic("sudo-failure", input(call("ps", ["-e"])));
+    const failed = await executePublic(
+      "sudo-failure",
+      input({ ...call("ps", ["-e"]), sudo: true }),
+    );
     assert.equal(failed.status, "error", JSON.stringify(failed));
     assert.equal(failed.output?.code, 1);
     const entries =
@@ -794,7 +870,10 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     assert.equal(stderr, "sudo: a password is required\n");
     assert.equal(failed.output?.stderr?.value, stderr);
     assert.ok(entries.every(({ event }) => event.kind !== "stdin"));
-    assert.equal((await executePublic("sudo-failure", input(call("ps", ["-e"])))).status, "error");
+    assert.equal(
+      (await executePublic("sudo-failure", input({ ...call("ps", ["-e"]), sudo: true }))).status,
+      "error",
+    );
     assert.equal(dispatched.length, commands.length + 1);
     const record = (await audit.entries({})).find(
       (entry) => entry.type === "SSH" && entry.code === 1,

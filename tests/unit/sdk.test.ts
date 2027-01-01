@@ -115,13 +115,20 @@ test("SDK uses current nested Docker exec revisions and preserves the direct pri
   expect(await handle(read)).toEqual({ ok: true, status: "ok", stdout: publicRow });
   const pipeline = {
     op: "runPipeline",
-    revision: "4",
+    revision: "5",
     args: {
       target: prod.alias,
       args: [exec, { toolId: tail.id, revision: tail.revision, args: ["-n", "1"] }],
     },
   };
   expect(await handle(pipeline)).toEqual({ ok: true, status: "ok", stdout: publicRow });
+  expect(await handle({ ...read, args: { ...read.args, sudo: true } })).toEqual(denied);
+  expect(
+    await handle({
+      ...pipeline,
+      args: { ...pipeline.args, args: [{ ...exec, sudo: true }, pipeline.args.args[1]] },
+    }),
+  ).toEqual(denied);
   expect(
     await handle({
       ...read,
@@ -322,7 +329,7 @@ test("routes file reads and a typed pipeline without cross-capability shortcuts"
   };
   const pipeline = {
     op: "runPipeline",
-    revision: "4",
+    revision: "5",
     args: { target: prod.alias, args: [readStage, tailStage] },
   };
   expect(await handle({ op: "commandRevision", toolId: "_pipeline" })).toEqual({

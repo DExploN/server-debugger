@@ -604,7 +604,7 @@ async function checkFilePlan(profile: string, manifest: typeof catManifest | typ
                   manifest.allowedArgs.toSorted(),
                 ]),
               ],
-              JSON.stringify([["system", false, 0]]),
+              JSON.stringify([["system", false, false, 0]]),
             ]),
           },
         });
@@ -648,7 +648,7 @@ test("internal command preparation binds target, revisions and the host repeat k
   const headRevision = catalog.describe(scope, "head")!.revision;
   const request = {
     toolId: "_pipeline",
-    revision: "4",
+    revision: "5",
     args: {
       target: prod.alias,
       args: [
@@ -672,7 +672,7 @@ test("internal command preparation binds target, revisions and the host repeat k
     input: {
       targetId: prod.id,
       target: prod.alias,
-      command: { kind: "pipeline", toolId: "_pipeline", revision: "4", args: request.args.args },
+      command: { kind: "pipeline", toolId: "_pipeline", revision: "5", args: request.args.args },
     },
   });
   if (prepared.status !== "prepared") throw new Error("Expected prepared command");
@@ -682,7 +682,7 @@ test("internal command preparation binds target, revisions and the host repeat k
     "head",
   ]);
   expect(prepare("call", structuredClone(request), guard)).toMatchObject({ status: "prepared" });
-  expect(prepare("new", { ...request, key: "model-key" }, guard)).toEqual({
+  expect(prepare("new", { ...request, key: "model-key" }, guard)).toMatchObject({
     status: "denied",
     code: "INVALID",
   });
@@ -717,7 +717,7 @@ test("internal command preparation binds target, revisions and the host repeat k
   expect(prepare("call", request, guard)).toEqual({ status: "denied", code: "STALE" });
   expect(diagnostic.describe(scope, "pipeline")).toBeUndefined();
   expect(diagnostic.describe(scope, "_pipeline")).toMatchObject({
-    revision: "4",
+    revision: "5",
     input: { required: ["target", "args"], additionalProperties: false },
   });
   const head = diagnostic.describe(scope, "head")!;
@@ -751,7 +751,7 @@ test("Codex checks repeats and preserves an in-flight command across unrelated t
   });
   const command = {
     toolId: "_pipeline",
-    revision: "4",
+    revision: "5",
     args: {
       target: prod.alias,
       args: [
@@ -1071,8 +1071,16 @@ test.each(snapshotSamples)("checks exact $id arguments and authority", async (sa
     revision: tool.revision,
     args,
   });
-  const request = (callId: string, { toolId, revision, args }: ReturnType<typeof nested>) =>
-    prepare(callId, { toolId, revision, args: { target: prod.alias, args } }, guard);
+  const request = (
+    callId: string,
+    { toolId, revision, args }: ReturnType<typeof nested>,
+    elevate = false,
+  ) =>
+    prepare(
+      callId,
+      { toolId, revision, args: { target: prod.alias, args, ...(elevate && { sudo: true }) } },
+      guard,
+    );
   try {
     const dockerSnapshot = sample.id.startsWith("docker-");
     for (const [system, docker] of [
@@ -1092,9 +1100,21 @@ test.each(snapshotSamples)("checks exact $id arguments and authority", async (sa
       );
       const elevated = dockerSnapshot ? docker : system;
       for (const [index, [args, command]] of sample.calls.entries()) {
-        const checked = request(`${system}-${docker}-${index}`, nested(tool, args));
+        const id = `${system}-${docker}-${index}`;
+        const plain = request(id, nested(tool, args));
+        if (plain.status !== "prepared") throw new Error(JSON.stringify(plain));
+        expect(checkedCommand(plain)).toBe(`exec ${command}`);
+        expect(request(id, nested(tool, args), true)).toMatchObject({ code: "ID_REUSED" });
+        const checked = request(id + "-sudo", nested(tool, args), true);
+        if (!elevated) {
+          expect(checked).toMatchObject({
+            code: "DENIED",
+            reason: expect.stringContaining("sudo is disabled"),
+          });
+          continue;
+        }
         if (checked.status !== "prepared") throw new Error(JSON.stringify(checked));
-        expect(checkedCommand(checked)).toBe(`exec ${elevated ? "sudo -n -k -- " : ""}${command}`);
+        expect(checkedCommand(checked)).toBe(`exec sudo -n -k -- ${command}`);
         expect(checked.composition.limits(checked.input.command)).toEqual({
           maxBytes: 131072,
           streams: ["stdout", "stderr"],
@@ -1135,7 +1155,7 @@ test.each(snapshotSamples)("checks exact $id arguments and authority", async (sa
       });
     }
 
-    const snapshot = nested(tool, sample.calls[0][0]);
+    const snapshot = { ...nested(tool, sample.calls[0][0]), sudo: true };
     const filter = nested(head, ["-n", "1"]);
     const revision = diagnostic.describe(scope, "_pipeline")?.revision;
     if (!revision) throw new Error("Expected a pipeline revision");
@@ -1489,7 +1509,7 @@ test("checked command catalog rejects widened declarations and validates every c
   const guard = { current: () => true, subscribe: () => () => {} };
   const command = (toolId: string, args: readonly unknown[]) => ({
     toolId,
-    revision: toolId === "_pipeline" ? "4" : catalog.describe(scope, toolId)!.revision,
+    revision: toolId === "_pipeline" ? "5" : catalog.describe(scope, toolId)!.revision,
     args,
   });
   const request = (id: string, { toolId, revision, args }: ReturnType<typeof command>) =>
