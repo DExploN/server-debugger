@@ -30,7 +30,7 @@ async function setup(atBarrier = false) {
   const toolId = "hostname.legacy";
   const raw: Record<string, unknown> = JSON.parse(
     await readFile(
-      new URL("../../workspace/plugins/hostname/plugin.json", import.meta.url),
+      new URL("../../src/main/stock-plugins/hostname/plugin.json", import.meta.url),
       "utf8",
     ),
   );

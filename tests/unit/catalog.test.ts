@@ -3,20 +3,19 @@ import { ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { expect, test as base, vi } from "vitest";
-import catManifest from "../../workspace/plugins/cat/plugin.json";
-import dfManifest from "../../workspace/plugins/df/plugin.json";
-import dockerExecManifest from "../../workspace/plugins/docker-exec/plugin.json";
-import dockerInspectManifest from "../../workspace/plugins/docker-inspect/plugin.json";
-import dockerLogsManifest from "../../workspace/plugins/docker-logs/plugin.json";
-import dockerPsManifest from "../../workspace/plugins/docker-ps/plugin.json";
-import grepManifest from "../../workspace/plugins/grep/plugin.json";
-import hostnameManifest from "../../workspace/plugins/hostname/plugin.json";
-import headManifest from "../../workspace/plugins/head/plugin.json";
-import listManifest from "../../workspace/plugins/ls/plugin.json";
-import printenvManifest from "../../workspace/plugins/printenv/plugin.json";
-import psManifest from "../../workspace/plugins/ps/plugin.json";
+import catManifest from "../../src/main/stock-plugins/cat/plugin.json";
+import dfManifest from "../../src/main/stock-plugins/df/plugin.json";
+import dockerExecManifest from "../../src/main/stock-plugins/docker-exec/plugin.json";
+import dockerInspectManifest from "../../src/main/stock-plugins/docker-inspect/plugin.json";
+import dockerLogsManifest from "../../src/main/stock-plugins/docker-logs/plugin.json";
+import dockerPsManifest from "../../src/main/stock-plugins/docker-ps/plugin.json";
+import grepManifest from "../../src/main/stock-plugins/grep/plugin.json";
+import hostnameManifest from "../../src/main/stock-plugins/hostname/plugin.json";
+import headManifest from "../../src/main/stock-plugins/head/plugin.json";
+import listManifest from "../../src/main/stock-plugins/ls/plugin.json";
+import printenvManifest from "../../src/main/stock-plugins/printenv/plugin.json";
+import psManifest from "../../src/main/stock-plugins/ps/plugin.json";
 import { createDiagnosticCatalog } from "../../src/application/agent/diagnostic-catalog";
 import { handleToolCall } from "../../src/application/agent/tools";
 import { createApproval } from "../../src/application/approval";
@@ -150,7 +149,10 @@ function call(scope: Scope, toolId: string, revision: string, callId: string, ar
 
 async function pluginManifest(id: string): Promise<unknown> {
   return JSON.parse(
-    await readFile(new URL(`../../workspace/plugins/${id}/plugin.json`, import.meta.url), "utf8"),
+    await readFile(
+      new URL(`../../src/main/stock-plugins/${id}/plugin.json`, import.meta.url),
+      "utf8",
+    ),
   ) as unknown;
 }
 
@@ -215,8 +217,7 @@ test("plugin reader is confined to regular manifests within plugins", async ({ p
 test("catalog is not authority", async ({ profile }) => {
   const { a, b, session, executor, audit, approval, catalog, execute, invokeTool, publish } =
     await openCatalogFixture(profile);
-  const projectRoot = fileURLToPath(new URL("../../workspace/", import.meta.url));
-  const raw = await readPluginManifest(projectRoot, "hostname");
+  const raw = hostnameManifest;
   const { allowedArgs: _allowedArgs, ...manifest } = parseManifest(raw);
   const validArgs = { target: prod.alias, args: [] };
   try {
@@ -363,8 +364,7 @@ test("ssh-exec validates input and warns before running approved text", async ({
   const { a, session, executor, audit, approval, catalog, invokeTool, publish } =
     await openCatalogFixture(profile);
   try {
-    const projectRoot = fileURLToPath(new URL("../../workspace/", import.meta.url));
-    const raw = await readPluginManifest(projectRoot, "ssh-exec");
+    const raw = await pluginManifest("ssh-exec");
     expect(catalog.register(raw)).toMatchObject({ code: "OK" });
     expect(catalog.register({ ...hostnameManifest, id: "ssh-command" })).toMatchObject({
       code: "INVALID",
@@ -480,8 +480,7 @@ for (const { streams, output } of [
     const { a, session, executor, approval, catalog, invokeTool, publish } =
       await openCatalogFixture(profile);
     try {
-      const projectRoot = fileURLToPath(new URL("../../workspace/", import.meta.url));
-      const manifest = parseManifest(await readPluginManifest(projectRoot, "hostname"));
+      const manifest = parseManifest(hostnameManifest);
       expect(
         catalog.register({ ...manifest, result: { ...manifest.result, maxBytes: 5 }, streams }),
       ).toMatchObject({ code: "OK" });
@@ -1295,9 +1294,13 @@ test("Docker read tools use the SSH account context and preserve argument and ch
   const guard = { current: () => true, subscribe: () => () => {} };
   const ps = catalog.registerStock(dockerPsManifest, "fixture");
   const inspect = catalog.registerStock(dockerInspectManifest, "fixture");
-  const logs = catalog.registerStock(dockerLogsManifest, "fixture");
+  const localLogs = catalog.register(dockerLogsManifest);
+  if (localLogs.code !== "OK") throw new Error("Expected Docker logs fixture");
+  const logs = localLogs.tool;
   const exec = catalog.registerStock(dockerExecManifest, "fixture");
-  const cat = catalog.registerStock(catManifest, "fixture");
+  const localCat = catalog.register(catManifest);
+  if (localCat.code !== "OK") throw new Error("Expected cat fixture");
+  const cat = localCat.tool;
   const grep = catalog.registerStock(grepManifest, "fixture");
   const head = catalog.registerStock(headManifest, "fixture");
   const request = (
@@ -1364,10 +1367,10 @@ test("Docker read tools use the SSH account context and preserve argument and ch
   const nestedRevoked = vi.fn();
   onTestFinished(external.guard.subscribe(nestedRevoked));
   expect(external.guard.current()).toBe(true);
-  catalog.observe(cat.id);
+  catalog.remove(cat.id);
   expect(nestedRevoked).toHaveBeenCalled();
   expect(external.claim()).toBe(false);
-  catalog.remove(cat.id);
+  expect(catalog.register(catManifest).code).toBe("OK");
   expect(external.claim()).toBe(false);
   expect(request("after-nested-republish", exec, dockerRead.args)).toEqual({
     status: "denied",
@@ -1412,10 +1415,10 @@ test("Docker read tools use the SSH account context and preserve argument and ch
   const pending = request("pending", logs, ["worker"]);
   if (pending.status !== "prepared") throw new Error("Expected prepared Docker command");
   expect(pending.guard.current()).toBe(true);
-  catalog.observe(logs.id);
+  catalog.remove(logs.id);
   expect(pending.guard.current()).toBe(false);
   expect(pending.claim()).toBe(false);
-  catalog.remove(logs.id);
+  expect(catalog.register(dockerLogsManifest).code).toBe("OK");
   expect(pending.guard.current()).toBe(false);
   expect(request("old-publication", logs, [containerId])).toEqual({
     status: "denied",

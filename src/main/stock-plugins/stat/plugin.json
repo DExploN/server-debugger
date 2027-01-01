@@ -1,7 +1,7 @@
 {
-  "id": "dmesg",
-  "name": "Read kernel messages",
-  "description": "Read the current kernel message buffer.",
+  "id": "stat",
+  "name": "Read file metadata",
+  "description": "Inspect metadata of one absolute host path.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": [],
@@ -13,23 +13,18 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
-      "id": "dmesg",
+      "id": "stat",
       "target": "target",
-      "executable": "dmesg",
-      "args": ["--color=never"]
+      "executable": "stat",
+      "args": ["--"]
     }
   ],
   "result": {
     "type": "text",
     "maxBytes": 131072
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }

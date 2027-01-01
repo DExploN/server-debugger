@@ -1,11 +1,11 @@
 import { expect, test, vi } from "vitest";
-import dockerExec from "../../workspace/plugins/docker-exec/plugin.json";
-import dockerLogs from "../../workspace/plugins/docker-logs/plugin.json";
-import dockerNetworkInspect from "../../workspace/plugins/docker-network-inspect/plugin.json";
-import dockerStats from "../../workspace/plugins/docker-stats/plugin.json";
-import printenv from "../../workspace/plugins/printenv/plugin.json";
-import journalctl from "../../workspace/plugins/journalctl/plugin.json";
-import stat from "../../workspace/plugins/stat/plugin.json";
+import dockerExec from "../../src/main/stock-plugins/docker-exec/plugin.json";
+import dockerLogs from "../../src/main/stock-plugins/docker-logs/plugin.json";
+import dockerNetworkInspect from "../../src/main/stock-plugins/docker-network-inspect/plugin.json";
+import dockerStats from "../../src/main/stock-plugins/docker-stats/plugin.json";
+import printenv from "../../src/main/stock-plugins/printenv/plugin.json";
+import journalctl from "../../src/main/stock-plugins/journalctl/plugin.json";
+import stat from "../../src/main/stock-plugins/stat/plugin.json";
 import { readCommandRevision } from "../../src/domain/read-command";
 import { privateOutput, publicRow, sdkFixture, secretOutput, source } from "../fixtures/sdk";
 import { prod, stage } from "../fixtures/session";

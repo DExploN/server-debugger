@@ -82,7 +82,10 @@ export function watchPlugins({
         catalog.remove(id);
       }
       for (const id of ids) {
-        catalog.observe(id);
+        if (catalog.isStock(id)) {
+          reportOnce(id, "CONFLICT");
+          continue;
+        }
         const previous = observed.get(id);
         if (!observed.has(id)) observed.set(id, undefined);
         let snapshot: Snapshot;

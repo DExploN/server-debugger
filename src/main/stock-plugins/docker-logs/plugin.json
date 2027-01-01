@@ -4,10 +4,7 @@
   "description": "Read a finite log snapshot from one container by name or ID.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
-  "allowedArgs": [
-    "--since",
-    "--tail"
-  ],
+  "allowedArgs": ["--since", "--tail"],
   "input": {
     "target": {
       "type": "string",
@@ -16,25 +13,18 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
       "id": "docker-logs",
       "target": "target",
       "executable": "docker",
-      "args": [
-        "logs"
-      ]
+      "args": ["logs"]
     }
   ],
   "result": {
     "type": "text",
     "maxBytes": 131072
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }

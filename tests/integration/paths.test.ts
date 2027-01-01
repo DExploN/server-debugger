@@ -83,7 +83,10 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const scope = session.scope(chat);
   const catalog = createCatalog(parseManifest);
   const manifest: unknown = JSON.parse(
-    await readFile(new URL("../../workspace/plugins/cat/plugin.json", import.meta.url), "utf8"),
+    await readFile(
+      new URL("../../src/main/stock-plugins/cat/plugin.json", import.meta.url),
+      "utf8",
+    ),
   );
   const registered = catalog.register(manifest);
   if (registered.code !== "OK") assert.fail(registered.message);
@@ -92,13 +95,21 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   assert.ok(tool && template);
   const lsManifest = parseManifest(
     JSON.parse(
-      await readFile(new URL("../../workspace/plugins/ls/plugin.json", import.meta.url), "utf8"),
+      await readFile(
+        new URL("../../src/main/stock-plugins/ls/plugin.json", import.meta.url),
+        "utf8",
+      ),
     ),
   );
   const digest = (value: unknown) =>
     createHash("sha256").update(JSON.stringify(value)).digest("hex");
-  const listTool = catalog.registerStock(lsManifest, digest(lsManifest));
-  assert.ok(listTool.templates[0]);
+  await catalog.refresh(
+    lsManifest.id,
+    async () => ({ raw: lsManifest, fingerprint: digest(lsManifest) }),
+    async () => true,
+  );
+  const listTool = catalog.describe(scope, lsManifest.id);
+  assert.ok(listTool?.templates[0]);
 
   const targetIds = new Set<string>(targets.map(({ id }) => id));
   const facts = (): Facts => ({
@@ -151,7 +162,7 @@ await test("same name is not the same file", { skip: !live, timeout: 58_000 }, a
   const binding = { profileId: "paths", scope, threadId: "paths", turnId: "turn-1" };
   async function request(
     callId: string,
-    selected: typeof listTool,
+    selected: NonNullable<typeof listTool>,
     target: string,
     args: readonly CommandArgument[],
   ) {

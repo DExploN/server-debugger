@@ -82,7 +82,7 @@ export async function fixture(
   const catalog = createCatalog(parseManifest);
   const manifest: unknown = JSON.parse(
     await readFile(
-      new URL("../../workspace/plugins/ssh-exec/plugin.json", import.meta.url),
+      new URL("../../src/main/stock-plugins/ssh-exec/plugin.json", import.meta.url),
       "utf8",
     ),
   );

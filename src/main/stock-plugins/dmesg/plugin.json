@@ -1,10 +1,10 @@
 {
-  "id": "lsblk",
-  "name": "List block devices",
-  "description": "Inspect block devices and optional filesystem metadata.",
+  "id": "dmesg",
+  "name": "Read kernel messages",
+  "description": "Read the current kernel message buffer.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
-  "allowedArgs": ["-f"],
+  "allowedArgs": [],
   "input": {
     "target": {
       "type": "string",
@@ -13,23 +13,18 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
-      "id": "lsblk",
+      "id": "dmesg",
       "target": "target",
-      "executable": "lsblk",
-      "args": []
+      "executable": "dmesg",
+      "args": ["--color=never"]
     }
   ],
   "result": {
     "type": "text",
     "maxBytes": 131072
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }

@@ -1,0 +1,30 @@
+{
+  "id": "systemctl-show",
+  "name": "Read systemd service properties",
+  "description": "Inspect the properties of one service.",
+  "version": "1.0.0",
+  "sdkVersion": "1.0.0",
+  "allowedArgs": [],
+  "input": {
+    "target": {
+      "type": "string",
+      "required": true,
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "capabilities": ["ssh"],
+  "templates": [
+    {
+      "id": "systemctl-show",
+      "target": "target",
+      "executable": "systemctl",
+      "args": ["--no-pager", "show"]
+    }
+  ],
+  "result": {
+    "type": "text",
+    "maxBytes": 131072
+  },
+  "streams": ["stdout", "stderr"]
+}

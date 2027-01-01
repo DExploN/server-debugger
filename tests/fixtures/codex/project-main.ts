@@ -182,14 +182,14 @@ startDesktop(prepare, (catalog, session) => {
   catRevision = () =>
     catalog.describe(session.scope(session.snapshot().chats[0]!.id), "cat")?.revision;
   Object.assign(globalThis, {
-    inspectHostname(previous?: string) {
+    inspectPlugin(id: string, previous?: string) {
       const scope = session.scope(session.snapshot().chats[0]!.id);
-      const tool = catalog.describe(scope, "hostname");
+      const tool = catalog.describe(scope, id);
       return (
         tool && {
           name: tool.name,
           revision: tool.revision,
-          current: catalog.actionGuard("hostname", previous ?? tool.revision).current(),
+          current: catalog.actionGuard(id, previous ?? tool.revision).current(),
         }
       );
     },

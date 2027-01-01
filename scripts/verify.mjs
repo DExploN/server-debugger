@@ -808,7 +808,7 @@ async function runArtifact(target, payload) {
       const { readWorkspaceInput } = await import("../tests/environment/inputs.mjs");
       writeFileSync(
         join(pkg, "hostname.json"),
-        readWorkspaceInput("workspace/plugins/hostname/plugin.json"),
+        readWorkspaceInput("src/main/stock-plugins/hostname/plugin.json"),
         {
           flag: "wx",
         },

@@ -13,38 +13,45 @@ import type { ActionReply } from "../../src/application/ports";
 import type { Scope, Session } from "../../src/application/session";
 import { parseManifest } from "../../src/contracts/plugin";
 import { openAudit } from "../../src/host/audit/jsonl";
-import { readPluginManifest } from "../../src/host/plugins/read";
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { openTemplateGrants } from "../../src/host/storage/template-grants";
 import { createWorkbenchApproval } from "../../src/main/approval";
+import hostnameDeclaration from "../../src/main/stock-plugins/hostname/plugin.json";
+import sshExecDeclaration from "../../src/main/stock-plugins/ssh-exec/plugin.json";
 import { createContainerEngine, nginx } from "./container-engine";
 import { investigationCommand, investigationOutput } from "./investigation";
 import { stage, targets } from "./session";
 
 export async function desktopApproval(session: Session, directory: string, now: () => number) {
   const catalog = createCatalog(parseManifest);
-  const result = catalog.register(
-    await readPluginManifest(join(process.cwd(), "workspace"), sshExecId),
-  );
+  const result = catalog.register(sshExecDeclaration);
   if (result.code !== "OK") throw new Error(result.code);
   const fixture = createContainerEngine();
   fixture.put("prod", { ...nginx, id: "3".repeat(64) });
   const grants = await openTemplateGrants(join(directory, "template-grants.json"));
   const editions = await openTemplateGrants(join(directory, "plugin-grants.json"));
   const hostnameId = "hostname.legacy";
-  const { allowedArgs: _allowedArgs, ...shippedHostname } = parseManifest(
-    await readPluginManifest(join(process.cwd(), "workspace"), "hostname"),
-  );
+  const { allowedArgs: _allowedArgs, ...shippedHostname } = parseManifest(hostnameDeclaration);
   const hostnameManifest = {
     ...shippedHostname,
     id: hostnameId,
   };
   const digest = (value: unknown) =>
     createHash("sha256").update(JSON.stringify(value)).digest("hex");
-  const stock = catalog.registerStock(hostnameManifest, digest(hostnameManifest));
-  const hostname = stock.templates[0];
+  const initial = digest(hostnameManifest);
+  await catalog.refresh(
+    hostnameId,
+    async () => ({ raw: hostnameManifest, fingerprint: initial }),
+    async () => true,
+  );
+  const hostname = hostnameManifest.templates[0];
   if (!hostname) throw new Error("Missing hostname template");
-  editions.seed(readTemplate(stock, hostname));
+  editions.seed(
+    readTemplate(
+      { ...hostnameManifest, revision: "fixture", edition: `local/${initial}` },
+      hostname,
+    ),
+  );
   let grantCount = 0;
   const executedTexts: string[] = [];
   const executedInputs: (string | undefined)[] = [];
@@ -285,7 +292,6 @@ export async function desktopApproval(session: Session, directory: string, now: 
     controls: {
       async replaceHostname(description: string) {
         const manifest = { ...hostnameManifest, description };
-        catalog.observe(hostnameId);
         return catalog.refresh(
           hostnameId,
           async () => ({ raw: manifest, fingerprint: digest(manifest) }),

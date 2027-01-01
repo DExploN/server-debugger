@@ -38,13 +38,6 @@ const dependencyFile = (path) => /(?:^|\/)node_modules\//.test(path);
 const feature = (path) => /^renderer\/features\/([^/]+)\//.exec(path)?.[1];
 
 function layerOf(path) {
-  // Only the declarations compiled into the desktop package are trusted from this directory.
-  if (
-    /^workspace\/plugins\/(?:cat|df|dmesg|docker-(?:exec|inspect|logs|network-inspect|ps|stats)|du|findmnt|getfacl|grep|head|hostname|journalctl|ls|lsblk|lsof|printenv|ps|sort|ss|ssh-exec|stat|systemctl-(?:show|status)|tail)\/plugin\.json$/.test(
-      path,
-    )
-  )
-    return "main";
   const layer = path.split("/")[0];
   return Object.hasOwn(allowed, layer) ? layer : undefined;
 }

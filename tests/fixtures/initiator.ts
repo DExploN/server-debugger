@@ -14,7 +14,7 @@ import { createSession, type Scope } from "../../src/application/session";
 import { parseManifest, type ToolCall } from "../../src/contracts/plugin";
 import { evaluate, type Facts } from "../../src/domain/policy";
 import { openAudit } from "../../src/host/audit/jsonl";
-import { readPluginManifest } from "../../src/host/plugins/read";
+import sshExecDeclaration from "../../src/main/stock-plugins/ssh-exec/plugin.json" with { type: "json" };
 import { createSshCommands } from "../../src/host/ssh/hostname";
 import { createOperator } from "./operator";
 
@@ -70,10 +70,7 @@ export async function initiate(directory: string, sessionId: string) {
     }),
   });
   const catalog = createCatalog(parseManifest);
-  assert.equal(
-    catalog.register(await readPluginManifest(join(process.cwd(), "workspace"), sshExecId)).code,
-    "OK",
-  );
+  assert.equal(catalog.register(sshExecDeclaration).code, "OK");
   const sshPath = "/usr/bin/ssh";
   const starts = { ssh: 0 };
   const remoteStderr: Buffer[] = [];

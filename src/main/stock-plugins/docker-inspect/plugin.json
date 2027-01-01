@@ -1,7 +1,7 @@
 {
-  "id": "docker-stats",
-  "name": "Read Docker resource usage",
-  "description": "Read one resource usage snapshot for all running containers or one container.",
+  "id": "docker-inspect",
+  "name": "Inspect a Docker container",
+  "description": "Read metadata for one container by name or ID.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": [],
@@ -13,26 +13,18 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
-      "id": "docker-stats",
+      "id": "docker-inspect",
       "target": "target",
       "executable": "docker",
-      "args": [
-        "stats",
-        "--no-stream"
-      ]
+      "args": ["container", "inspect"]
     }
   ],
   "result": {
     "type": "text",
     "maxBytes": 131072
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }

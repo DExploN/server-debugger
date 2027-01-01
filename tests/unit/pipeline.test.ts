@@ -5,8 +5,8 @@ import { parseManifest } from "../../src/contracts/plugin";
 import { createCatalog } from "../../src/application/plugins/catalog";
 import { createResults } from "../../src/application/results";
 import { createSession } from "../../src/application/session";
-import headManifest from "../../workspace/plugins/head/plugin.json";
-import tailManifest from "../../workspace/plugins/tail/plugin.json";
+import headManifest from "../../src/main/stock-plugins/head/plugin.json";
+import tailManifest from "../../src/main/stock-plugins/tail/plugin.json";
 
 test("pipeline tools cannot declare stage arguments the caller cannot supply", () => {
   const catalog = createCatalog(parseManifest);

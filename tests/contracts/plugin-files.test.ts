@@ -1,7 +1,7 @@
 import { rename, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import stockHostname from "../../workspace/plugins/hostname/plugin.json";
+import stockHostname from "../../src/main/stock-plugins/hostname/plugin.json";
 import { createApproval } from "../../src/application/approval";
 import { createExecution } from "../../src/application/execute";
 import { createToolInvoker, createToolPreparation } from "../../src/application/plugins/invoke";

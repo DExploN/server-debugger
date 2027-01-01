@@ -57,7 +57,7 @@ async function withFileRead(
     async function register(plugin: "cat" | "ssh-exec") {
       const manifest: unknown = JSON.parse(
         await readFile(
-          new URL(`../../workspace/plugins/${plugin}/plugin.json`, import.meta.url),
+          new URL(`../../src/main/stock-plugins/${plugin}/plugin.json`, import.meta.url),
           "utf8",
         ),
       );

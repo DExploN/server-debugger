@@ -380,7 +380,9 @@ if (process.env.SD_PROJECT_CASE)
     }
     const manifest = JSON.parse(
       await readFile(
-        packaged ? join(packagePath, "hostname.json") : "workspace/plugins/hostname/plugin.json",
+        packaged
+          ? join(packagePath, "hostname.json")
+          : "src/main/stock-plugins/hostname/plugin.json",
         "utf8",
       ),
     );
@@ -404,9 +406,14 @@ if (process.env.SD_PROJECT_CASE)
       .join("\n");
     await writeFile(join(codex, "config.toml"), trust);
     const plugins = join(workspace, "plugins");
-    const bundle = join(plugins, "hostname");
+    const externalId = "fixture.hostname";
+    const bundle = join(plugins, externalId);
+    const { allowedArgs: _allowedArgs, ...fixedHostname } = manifest;
     const write = (name: string) =>
-      writeFile(join(bundle, "plugin.json"), JSON.stringify({ ...manifest, name }));
+      writeFile(
+        join(bundle, "plugin.json"),
+        JSON.stringify({ ...fixedHostname, id: externalId, name }),
+      );
     for (const configured of [true, false]) {
       await writeFile(
         join(workspace, ".codex/config.toml"),
@@ -463,36 +470,49 @@ if (process.env.SD_PROJECT_CASE)
             name: "Модель чата: " + expected.id + ", " + expected.effort,
           }),
         ).toBeVisible();
-        const inspect = (previous?: string) =>
+        const inspect = (id: string, previous?: string) =>
           desktop.evaluate(
-            (_electron, revision) =>
+            (_electron, [id, revision]) =>
               (
                 globalThis as unknown as {
-                  inspectHostname(previous?: string): {
-                    name: string;
-                    revision: string;
-                    current: boolean;
-                  };
+                  inspectPlugin(
+                    id: string,
+                    previous?: string,
+                  ):
+                    | {
+                        name: string;
+                        revision: string;
+                        current: boolean;
+                      }
+                    | undefined;
                 }
-              ).inspectHostname(revision),
-            previous,
+              ).inspectPlugin(id, revision),
+            [id, previous] as const,
           );
-        expect((await inspect()).name).toBe("Hostname");
+        const stock = await inspect("hostname");
+        expect(stock).toMatchObject({ name: "Hostname", current: true });
+        const inspectExternal = () => inspect(externalId);
         if (configured) {
           await mkdir(bundle, { recursive: true });
+          const collision = join(plugins, "hostname");
+          await mkdir(collision);
+          await writeFile(
+            join(collision, "plugin.json"),
+            JSON.stringify({ ...manifest, name: "Workspace replacement" }),
+          );
           await write("Diagnostic");
-          await expect.poll(inspect).toMatchObject({ name: "Diagnostic" });
-          const first = await inspect();
+          await expect.poll(inspectExternal).toMatchObject({ name: "Diagnostic" });
+          expect(await inspect("hostname")).toEqual(stock);
+          const first = (await inspectExternal())!;
           await write("Updated");
-          await expect.poll(inspect).toMatchObject({ name: "Updated" });
+          await expect.poll(inspectExternal).toMatchObject({ name: "Updated" });
           expect(first.current).toBe(true);
-          const updated = await inspect(first.revision);
-          expect(updated.revision).not.toBe(first.revision);
-          expect(updated.current).toBe(false);
+          const updated = await inspect(externalId, first.revision);
+          expect(updated).toMatchObject({ current: false });
+          expect(updated?.revision).not.toBe(first.revision);
           await rm(plugins, { recursive: true });
-          await expect
-            .poll(() => inspect(updated.revision))
-            .toMatchObject({ name: "Hostname", current: false });
+          await expect.poll(inspectExternal).toBeUndefined();
+          expect(await inspect("hostname")).toEqual(stock);
         }
         await page.getByRole("button", { name: "Серверы", exact: true }).click();
         await page.getByRole("checkbox", { name: "probe", exact: true }).check();
@@ -501,8 +521,7 @@ if (process.env.SD_PROJECT_CASE)
         if (configured) {
           await mkdir(bundle, { recursive: true });
           await write("Original");
-          await expect.poll(inspect).toMatchObject({ name: "Original" });
-          const original = await inspect();
+          await expect.poll(inspectExternal).toMatchObject({ name: "Original" });
           const saved = join(project, "original");
           await rename(workspace, saved);
           await writeFile(workspace, "ordinary file");
@@ -530,9 +549,8 @@ if (process.env.SD_PROJECT_CASE)
           await mkdir(join(workspace, ".codex"));
           await writeFile(join(workspace, ".codex/config.toml"), "");
           await write("Replacement");
-          await expect
-            .poll(() => inspect(original.revision))
-            .toMatchObject({ name: "Hostname", current: false });
+          await expect.poll(inspectExternal).toBeUndefined();
+          expect(await inspect("hostname")).toEqual(stock);
           await input.fill("workspace changed");
           await retry.click();
           await input.press("Enter");

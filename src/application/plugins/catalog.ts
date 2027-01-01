@@ -40,12 +40,8 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
     (left, right) => left.contents === right.contents,
   );
   const stock = new Map<string, Publication>();
-  const local = new Set<string>();
-  const get = (id: string) => tools.get(id) ?? (local.has(id) ? undefined : stock.get(id));
-  const values = () => [
-    ...tools.values(),
-    ...[...stock.values()].filter(({ tool }) => get(tool.id) === stock.get(tool.id)),
-  ];
+  const get = (id: string) => stock.get(id) ?? tools.get(id);
+  const values = () => [...tools.values(), ...stock.values()];
   let generation = 0;
   const nextRevision = (spec: ToolSpec) =>
     `${spec.templates.length ? `${readCommandRevision}-` : ""}${++generation}`;
@@ -121,15 +117,20 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       const prepared = prepare(raw, undefined, `stock/${fingerprint}`);
       if (prepared.code !== "OK") throw new Error(prepared.code);
       const { value } = prepared;
+      if (get(value.tool.id)) throw new Error("CONFLICT");
+      tools.invalidate(value.tool.id);
       stock.set(value.tool.id, value);
       return value.tool;
+    },
+    isStock(id: string) {
+      return stock.has(id);
     },
     register(raw: unknown) {
       const prepared = prepare(raw);
       if (prepared.code !== "OK") return prepared;
       const { value } = prepared;
       const { id } = value.tool;
-      if (tools.get(id))
+      if (get(id))
         return { code: "CONFLICT", message: `Plugin ID already registered: ${id}` } as const;
       tools.publish(id, value);
       return { code: "OK", tool: summary(value.tool) } as const;
@@ -143,6 +144,7 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
       }>,
       stillPresent: (current: () => boolean) => Promise<boolean>,
     ) {
+      if (stock.has(id)) return Promise.reject(new Error("CONFLICT"));
       return tools.refresh(
         id,
         async () => {
@@ -155,27 +157,12 @@ export function createCatalog(parseManifest: (raw: unknown) => ToolSpec) {
         stillPresent,
       );
     },
-    observe(id: string) {
-      const hadStock = !local.has(id) && stock.has(id) && !tools.get(id);
-      local.add(id);
-      if (hadStock) tools.changed();
-    },
     retireRead(id: string) {
       const tool = tools.get(id)?.tool;
       if (tool?.edition && tool.templates.length && !tool.program) tools.remove(id);
     },
     invalidate: tools.invalidate,
-    remove(id: string) {
-      const obscured = local.delete(id);
-      const published = tools.get(id);
-      const fallback = stock.get(id);
-      if (fallback && (obscured || published)) {
-        const revision = nextRevision(fallback.tool);
-        stock.set(id, { ...fallback, revision, tool: { ...fallback.tool, revision } });
-      }
-      tools.remove(id);
-      if (fallback && obscured && !published) tools.changed();
-    },
+    remove: tools.remove,
     subscribe: tools.subscribe,
     acquire(this: void, id: string, revision: string) {
       const lease = tools.acquire(id, revision);

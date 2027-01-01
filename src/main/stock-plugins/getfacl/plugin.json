@@ -1,7 +1,7 @@
 {
-  "id": "stat",
-  "name": "Read file metadata",
-  "description": "Inspect metadata of one absolute host path.",
+  "id": "getfacl",
+  "name": "Read file permissions and ACLs",
+  "description": "Inspect permissions and ACLs of one absolute host path.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": [],
@@ -13,14 +13,12 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
-      "id": "stat",
+      "id": "getfacl",
       "target": "target",
-      "executable": "stat",
+      "executable": "getfacl",
       "args": ["--"]
     }
   ],
@@ -28,8 +26,5 @@
     "type": "text",
     "maxBytes": 131072
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }

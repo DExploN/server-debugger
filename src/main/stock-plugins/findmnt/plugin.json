@@ -1,7 +1,7 @@
 {
-  "id": "getfacl",
-  "name": "Read file permissions and ACLs",
-  "description": "Inspect permissions and ACLs of one absolute host path.",
+  "id": "findmnt",
+  "name": "List mounts",
+  "description": "Inspect current mounts.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
   "allowedArgs": [],
@@ -13,23 +13,18 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
-      "id": "getfacl",
+      "id": "findmnt",
       "target": "target",
-      "executable": "getfacl",
-      "args": ["--"]
+      "executable": "findmnt",
+      "args": []
     }
   ],
   "result": {
     "type": "text",
     "maxBytes": 131072
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }

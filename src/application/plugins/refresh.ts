@@ -46,7 +46,6 @@ export function createRefresh<T extends Revision>(
 
   return {
     get: (id: string) => active.get(id)?.value,
-    changed,
     values: () => [...active.values()].map(({ value }) => value),
     publish,
     subscribe(this: void, notify: () => void) {

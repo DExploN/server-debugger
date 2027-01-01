@@ -200,7 +200,7 @@ await test("hostname honors the enrolled server and leaves trust files unchanged
     const catalog = createCatalog(parseManifest);
     const raw: unknown = JSON.parse(
       await readFile(
-        new URL("../../workspace/plugins/hostname/plugin.json", import.meta.url),
+        new URL("../../src/main/stock-plugins/hostname/plugin.json", import.meta.url),
         "utf8",
       ),
     );

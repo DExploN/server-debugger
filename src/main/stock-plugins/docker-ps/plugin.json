@@ -4,9 +4,7 @@
   "description": "List running containers or include stopped containers with -a.",
   "version": "1.0.0",
   "sdkVersion": "1.0.0",
-  "allowedArgs": [
-    "-a"
-  ],
+  "allowedArgs": ["-a"],
   "input": {
     "target": {
       "type": "string",
@@ -15,25 +13,18 @@
       "maxLength": 128
     }
   },
-  "capabilities": [
-    "ssh"
-  ],
+  "capabilities": ["ssh"],
   "templates": [
     {
       "id": "docker-ps",
       "target": "target",
       "executable": "docker",
-      "args": [
-        "ps"
-      ]
+      "args": ["ps"]
     }
   ],
   "result": {
     "type": "text",
     "maxBytes": 131072
   },
-  "streams": [
-    "stdout",
-    "stderr"
-  ]
+  "streams": ["stdout", "stderr"]
 }
