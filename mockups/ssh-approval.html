@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Согласование команды · Server Debugger</title>
+  <link rel="stylesheet" href="../src/renderer/ui/theme.css" />
+  <style>
+    body {
+      overflow: auto;
+    }
+    header {
+      background: var(--soft);
+      border-bottom: 1px solid var(--line);
+    }
+    nav,
+    main {
+      width: min(740px, 94%);
+      margin: auto;
+    }
+    nav,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    nav {
+      padding: 14px 0;
+      justify-content: space-between;
+    }
+    select {
+      font: inherit;
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      padding: 7px;
+      background: white;
+      max-width: 100%;
+    }
+    main {
+      padding: 24px 0;
+    }
+    small,
+    .caption {
+      color: var(--secondary);
+      font-size: 13px;
+    }
+    .question {
+      background: var(--soft);
+      border-radius: 17px 17px 3px 17px;
+      width: fit-content;
+      max-width: 90%;
+      padding: 10px 15px;
+      margin: 0 0 17px auto;
+    }
+    .approval-card {
+      padding: 20px;
+    }
+    h1 {
+      font-size: 18px;
+      margin: 0;
+      letter-spacing: -0.4px;
+    }
+    .row {
+      justify-content: space-between;
+    }
+    .server {
+      font: 13px var(--mono);
+      background: #f3f5f8;
+      padding: 5px 9px;
+      border-radius: 6px;
+    }
+    #why {
+      margin: 15px 0;
+      padding: 12px 14px;
+      background: #fff7e8;
+      border: 1px solid #f2d49a;
+      color: #75430b;
+      border-radius: 10px;
+    }
+    #why b {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    #why b:before {
+      content: "!";
+      border: 1.6px solid;
+      border-radius: 50%;
+      width: 15px;
+      text-align: center;
+      line-height: 15px;
+      font-size: 12px;
+    }
+    code {
+      font: 600 13px var(--mono);
+      background: #efb64d36;
+      border-radius: 4px;
+      padding: 1px 4px;
+    }
+    p {
+      margin: 12px 0;
+    }
+    #cmd,
+    #edit {
+      font: 14px/1.6 var(--mono);
+      margin: 6px 0 10px;
+    }
+    #cmd {
+      padding: 13px 14px;
+    }
+    .approval-actions {
+      justify-content: flex-end;
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
+      margin-top: 17px;
+    }
+    footer {
+      text-align: center;
+      margin: 16px 0;
+      color: var(--secondary);
+      font-size: 13px;
+    }
+    #risk div + div {
+      margin-top: 6px;
+    }
+    #details {
+      font: inherit;
+      line-height: 1.5;
+    }
+    #answer {
+      white-space: pre-wrap;
+    }
+    @media (max-width: 540px) {
+      .approval-card {
+        padding: 14px;
+      }
+      nav {
+        justify-content: center;
+      }
+      .approval-actions button {
+        white-space: normal;
+      }
+      main {
+        padding: 15px 0;
+      }
+    }
+  </style>
+  <header>
+    <nav aria-label="Настройки макета">
+      <strong>Макет согласования</strong>
+      <select aria-label="Сценарий" id="scene">
+        <option>Плагин · .env</option>
+        <option>ssh-exec · нет плагина</option>
+        <option>ssh-exec · .ssh и .pem</option>
+        <option>ssh-exec · sudo выключен</option>
+      </select>
+    </nav>
+  </header>
+  <main>
+    <p class="question" id="question"></p>
+    <section class="approval-card" aria-label="Согласование команды">
+      <div class="row">
+        <h1>Согласование команды</h1>
+        <span class="server">prod-web</span>
+      </div>
+      <div id="request">
+        <div id="why">
+          <b>Почему нужно подтверждение</b>
+          <div id="risk"></div>
+        </div>
+        <p id="purpose"></p>
+        <div class="caption" id="label"></div>
+        <pre id="cmd"></pre>
+        <textarea id="edit" aria-labelledby="label" rows="2" hidden></textarea>
+        <pre id="details" aria-label="Пояснения к командам"></pre>
+        <p id="delivery" class="caption">Результат получит агент. Он может содержать секреты.</p>
+        <div id="buttons" class="approval-actions">
+          <button id="cancel">Отмена</button
+          ><button id="ok" class="primary-action">Выполнить один раз</button>
+        </div>
+        <div id="decline" hidden>
+          <label
+            >Причина отказа (необязательно)<textarea
+              id="reason"
+              aria-describedby="reason-error"
+              rows="2"
+              placeholder="Что агенту стоит учесть?"
+            ></textarea>
+          </label>
+          <p role="alert" id="reason-error" hidden>Сократите причину до 2048 символов.</p>
+          <div class="approval-actions">
+            <button id="back">Назад</button><button id="deny">Отклонить команду</button>
+          </div>
+        </div>
+      </div>
+      <div id="done" hidden>
+        <p role="status" id="answer"></p>
+        <button id="again" class="primary-action">Повторить сценарий</button>
+      </div>
+    </section>
+    <footer>
+      Демонстрация без подключения к серверу. Команды и сообщения никуда не отправляются.
+      <a href="../docs/specs/operations/approval.md#command-filter">К&nbsp;спецификации</a>
+    </footer>
+  </main>
+  <script>
+    const el = (id) => document.getElementById(id);
+    const scenes = [
+      [
+        "Проверь, в каком окружении запущено приложение.",
+        "Фильтр обнаружил <code>.env</code> в команде разрешённого плагина <code>cat</code>.",
+        "",
+        "exec sudo -n -k -- cat -- '/var/www/app/.env'",
+      ],
+      [
+        "Проверь конфигурацию nginx.",
+        "Для этой команды нет подходящего плагина. Агент предлагает выполнить её через <code>ssh-exec</code>.",
+        "Хочу выяснить, есть ли ошибки в конфигурации nginx.",
+        "nginx -t",
+      ],
+      [
+        "Проверь права на файл ключа.",
+        "<div>Агент выбрал <code>ssh-exec</code>, поскольку не нашёл подходящего плагина.</div><div>Фильтр обнаружил <code>.ssh</code> и <code>.pem</code> в команде.</div>",
+        "Хочу проверить владельца ключа и права доступа к нему.",
+        "namei -l /home/deploy/.ssh/deploy.pem",
+      ],
+      [
+        "Проверь конфигурацию nginx с повышенными правами.",
+        "<div>Агент выбрал <code>ssh-exec</code>, поскольку не нашёл подходящего плагина.</div><div>Автоматический <code>sudo</code> для системы выключен. Разрешение действует только на этот запуск.</div>",
+        "Хочу проверить конфигурацию nginx с доступом к закрытым файлам.",
+        "sudo -n -k -- nginx -t",
+      ],
+    ];
+    const details = [
+      "",
+      "Флаг -t указывает nginx проверить синтаксис конфигурации и попробовать открыть указанные в ней файлы. Сервис не перезапустится.",
+      "namei разберёт путь /home/deploy/.ssh/deploy.pem по компонентам. Флаг -l покажет права, владельца и группу каждого из них. Содержимое ключа команда не читает.",
+      "sudo запустит nginx с повышенными правами. Флаг -n запрещает запрос пароля, -k игнорирует сохранённое подтверждение, а -- завершает параметры sudo. Флаг -t проверяет синтаксис конфигурации и доступность файлов без перезапуска nginx.",
+    ];
+    function show() {
+      const i = el("scene").selectedIndex,
+        [question, risk, purpose, cmd] = scenes[i];
+      el("question").textContent = question;
+      el("risk").innerHTML = risk;
+      el("purpose").textContent = purpose;
+      el("label").textContent = i ? "Команда · ssh-exec" : "Команда · без редактирования";
+      el("cmd").hidden = el("delivery").hidden = !!i;
+      el("edit").hidden = !i;
+      el("cmd").textContent = el("edit").value = cmd;
+      el("purpose").hidden = el("details").hidden = !i;
+      el("reason").value = "";
+      checkReason();
+      el("request").hidden = false;
+      el("done").hidden = true;
+      decline(false);
+      update();
+    }
+    function checkReason() {
+      const invalid = el("reason").value.length > 2048;
+      el("deny").disabled = invalid;
+      el("reason-error").hidden = !invalid;
+      el("reason").setAttribute("aria-invalid", String(invalid));
+    }
+    el("reason").oninput = checkReason;
+    function decline(on) {
+      el("decline").hidden = !on;
+      el("buttons").hidden = on;
+      el("edit").readOnly = on;
+      if (on) el("reason").focus();
+    }
+    function changed() {
+      return el("edit").value !== scenes[el("scene").selectedIndex][3];
+    }
+    function update() {
+      el("ok").disabled = !el("edit").value.trim();
+      el("ok").textContent = changed() ? "Проверить редакцию" : "Выполнить один раз";
+      el("details").textContent = changed()
+        ? "После правки агент должен заново пояснить команду. Для запуска понадобится новое согласование."
+        : details[el("scene").selectedIndex];
+      el("risk").innerHTML = changed()
+        ? "Команда изменена. Предыдущая проверка больше не действует."
+        : scenes[el("scene").selectedIndex][1];
+    }
+    function finish(text) {
+      el("request").hidden = true;
+      el("done").hidden = false;
+      el("answer").textContent = text;
+      el("again").focus();
+    }
+    el("scene").onchange = show;
+    el("again").onclick = show;
+    el("edit").oninput = update;
+    el("cancel").onclick = () => decline(true);
+    el("back").onclick = () => {
+      decline(false);
+      el("cancel").focus();
+    };
+    el("deny").onclick = () =>
+      finish(
+        "Команда отклонена." +
+          (el("reason").value.trim() ? "\nПояснение агенту — " + el("reason").value : ""),
+      );
+    el("ok").onclick = () =>
+      finish(
+        changed()
+          ? "Редакция требует нового пояснения агента. Запуск не разрешён."
+          : "Разрешён один запуск на prod-web. Настройки сервера не изменились.",
+      );
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.repeat && !el("request").hidden)
+        (el("decline").hidden ? el("cancel") : el("back")).click();
+    });
+    show();
+  </script>
+</html>

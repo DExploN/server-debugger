@@ -6,6 +6,8 @@
 
 [Единый вызов SSH-команд и нативный ls](operations/commands.md) · [Привязка и применение настроек sudo](operations/ssh.md#sudo-binding)
 
+**Согласовано, ожидает реализации.** [Выбор sudo агентом](operations/ssh.md#sudo-choice) · [Фильтр команд и разовое согласование](operations/approval.md#command-filter) · [OS05](../plans/27-01-01_14-01_optional-sudo.md#os05)
+
 `server-debugger` задуман как настольное приложение для диагностики нескольких серверов в одном чате. Codex предлагает действия. Приложение проверяет полномочия, запрашивает решение оператора, выполняет допустимые операции и показывает команды и ответы в терминале чата.
 
 Для [проектной диагностики](application/codex.md#project-diagnostics) реализованы единый запуск локального Codex и [самодиагностика перед первым ходом](application/codex.md#self-check). [Результаты стенда и критерии перехода](tests/scenarios/sessions.md#codex-boundary) описаны отдельно.
