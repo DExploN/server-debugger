@@ -51,6 +51,7 @@ export interface AgentConnection {
     authorized: () => boolean,
     selection?: Pick<SelectedModel, "id" | "effort">,
   ): Promise<AgentTurn & { partial?: boolean }>;
+  // Check authorization only before writing. A veto proves the interrupt was not sent.
   interrupt(threadId: string, turnId: TurnId, authorized: () => boolean): Promise<void>;
   // The host must verify profile, isolation and catalog compatibility before restoring.
   restore?(authorized: () => boolean): Promise<{ turns: readonly AgentTurn[]; partial: boolean }>;
@@ -499,13 +500,25 @@ export function createAgentSessions(
   }
 
   function interrupt(chat: Chat, link: Link, turnId: string, authorized = () => true) {
+    const { stop, queue } = chat;
+    const { turn } = queue.snapshot();
     const current = () =>
-      authorized() &&
       !chat.context.signal.revoked &&
       chat.link === link &&
-      chat.queue.snapshot().turn?.turnId === turnId;
-    return link.port.interrupt(link.port.threadId, turnId, current).catch(() => {
-      if (current()) {
+      chat.stop === stop &&
+      turn?.turnId === turnId &&
+      queue.snapshot().turn === turn;
+    let revokedBeforeWrite = false;
+    const beforeWrite = () => {
+      if (!authorized()) revokedBeforeWrite = true;
+      return !revokedBeforeWrite && current();
+    };
+    return link.port.interrupt(link.port.threadId, turnId, beforeWrite).catch(() => {
+      if (!current()) return;
+      if (revokedBeforeWrite && stop && turn && queue.stopped(stop, turn)) {
+        chat.stop = undefined;
+        desktop.invalidate();
+      } else if (authorized()) {
         link.lose();
         link.port.close().catch(() => {});
       }

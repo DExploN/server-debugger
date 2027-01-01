@@ -388,7 +388,7 @@ test("server settings validate their document and reject a stale async edit", as
   expect(await invoke("applyServers", { ...second, settings })).toEqual(accepted);
 });
 
-test("queue receipts survive reload and stale operations cannot affect another attempt", async () => {
+async function queueSession(interrupt: AgentConnection["interrupt"] = async () => {}) {
   const session = createSession(targets, "local");
   const chatId = session.openChat("Новый чат");
   const other = session.openChat("Новый чат");
@@ -415,7 +415,7 @@ test("queue receipts survive reload and stale operations cannot affect another a
       startTurn: async () => {
         throw new Error("Unexpected legacy send");
       },
-      interrupt: async () => {},
+      interrupt,
     }),
     () => true,
     { workspace: "/test/workspace", version: "0.180.0", refusal: () => undefined },
@@ -435,6 +435,71 @@ test("queue receipts survive reload and stale operations cannot affect another a
       })),
     };
   });
+  return {
+    session,
+    chatId,
+    other,
+    first,
+    second,
+    deliver,
+    bind,
+    invoke,
+    startNavigation,
+    commitNavigation,
+    contents,
+    agent,
+    queue,
+  };
+}
+
+test("a replacement document can stop the same turn after revocation before write", async () => {
+  const drain = Promise.withResolvers<void>();
+  const writes = vi.fn();
+  const interrupt = vi.fn<AgentConnection["interrupt"]>(async (thread, turn, current) => {
+    await drain.promise;
+    if (!current()) throw new Error("Revoked before write");
+    writes(thread, turn);
+  });
+  const { session, chatId, first, bind, invoke, startNavigation, commitNavigation, queue } =
+    await queueSession(interrupt);
+  queue.enqueue("run");
+  first.resolve({ status: "accepted", turn: { id: "T", status: "inProgress", messages: [] } });
+  await first.promise;
+  const old = await bind("old");
+  const address = { chatId, turnId: "T" };
+  const pending = invoke("interrupt", { ...old, ...address });
+  expect(interrupt).toHaveBeenCalledOnce();
+  expect(queue.view().stopping).toBe(true);
+  startNavigation();
+  commitNavigation();
+  const fresh = await bind("fresh");
+  drain.resolve();
+  expect(await pending).toEqual(denied);
+  expect(writes).not.toHaveBeenCalled();
+  expect(queue.view()).toMatchObject({ stopping: false, canStop: true });
+  expect(await invoke("interrupt", { ...old, ...address })).toEqual(denied);
+  expect(await invoke("interrupt", { ...fresh, ...address })).toEqual(accepted);
+  expect(writes).toHaveBeenCalledExactlyOnceWith("private-thread", "T");
+  expect(queue.view()).toMatchObject({ stopping: true, canStop: false });
+  await session.close();
+});
+
+test("queue receipts survive reload and stale operations cannot affect another attempt", async () => {
+  const {
+    session,
+    chatId,
+    other,
+    first,
+    second,
+    deliver,
+    bind,
+    invoke,
+    startNavigation,
+    commitNavigation,
+    contents,
+    agent,
+    queue,
+  } = await queueSession();
   const old = await bind("old");
   const send = (command: object, grant = old) =>
     invoke("queueCommand", { ...grant, chatId, command });

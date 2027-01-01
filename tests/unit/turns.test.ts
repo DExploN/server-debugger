@@ -17,7 +17,7 @@ function peer(threadId = "thread", ephemeral = false) {
   const start = Promise.withResolvers<AgentTurn>();
   const restoring = Promise.withResolvers<{ turns: readonly AgentTurn[]; partial: boolean }>();
   let emit = (_event: AgentEvent) => {};
-  const interrupt = vi.fn(async (_thread: string, _turn: string) => {});
+  const interrupt = vi.fn<AgentConnection["interrupt"]>(async () => {});
   const port = {
     threadId,
     ephemeral,
@@ -559,4 +559,23 @@ it("reserves history for an in-flight packet and marks eviction of older turns",
   expect(history.partial).toBe(true);
   expect(history.turns).toHaveLength(32);
   expect(history.turns[0]?.id).toBe("0");
+});
+
+it("does not retry an interrupt whose reply was lost after document revocation", async () => {
+  const { sessions, id, queue, start, interrupt } = await queuedChat();
+  await start();
+  let bound = true;
+  const reply = Promise.withResolvers<void>();
+  interrupt.mockImplementationOnce((_thread, _turn, current) => {
+    expect(current()).toBe(true);
+    return reply.promise;
+  });
+  const pending = sessions.interrupt(id, "turn", () => bound);
+  bound = false;
+  reply.reject(new Error("Lost reply"));
+  await pending;
+  expect(queue.view()).toMatchObject({ stopping: true, canStop: false });
+  await sessions.interrupt(id, "turn");
+  expect(queue.stop()).toBe(false);
+  expect(interrupt).toHaveBeenCalledOnce();
 });

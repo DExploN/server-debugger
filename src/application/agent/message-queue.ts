@@ -250,8 +250,9 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
       return stopping;
     },
 
-    stopped(stopToken: object) {
-      if (stopToken !== stopping || attempt || turn) return false;
+    stopped(stopToken: object, unsentFor?: Turn) {
+      if (stopToken !== stopping) return false;
+      if (unsentFor ? unsentFor !== turn : attempt || turn) return false;
       token = nextId();
       stopping = undefined;
       if (!entries.length) manual = false;
