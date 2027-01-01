@@ -47,6 +47,9 @@ COPY --chown=0:0 --chmod=0755 docker/ssh/test-docker.sh /usr/bin/docker
 RUN visudo -c \
     && install -d -o root -g root -m 0755 /opt/server-debugger-test/window-bin \
     && ln -s /usr/bin/ls /usr/bin/cat /usr/bin/sudo /opt/server-debugger-test/window-bin/ \
+    && printf 'synthetic first\nsynthetic second\n' > /opt/server-debugger-test/protected.env \
+    && chmod 0400 /opt/server-debugger-test/protected.env \
+    && ln -s protected.env /opt/server-debugger-test/read-link \
     && mkfifo -m 0620 /opt/server-debugger-test/docker-release \
     && chgrp tester /opt/server-debugger-test/docker-release
 

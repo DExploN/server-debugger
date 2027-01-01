@@ -126,6 +126,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       assert.ok(prompt.text && prompt.text.includes(".env"));
       assert.equal(prompt.editable, undefined);
       assert.equal(prompt.templateId, undefined);
+      assert.ok(!dispatched.includes(prompt.text));
       approvals.push(prompt.text);
       approval.decide(prompt.id, { kind: "allow" });
     },
@@ -687,7 +688,68 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     const head = (count: string) => call("head", ["-n", count]);
     const source = (name: string) => ({ _substitution: read(name) });
     const host = { _substitution: call("hostname", []) };
+    const { revision, targetImport } = session.snapshot();
+    const readTerminal = () =>
+      session.terminal.read({
+        sessionId: scope.sessionId,
+        chatId: chat,
+        serverId: target.id,
+        operationId: null,
+        after: 0,
+      })?.latest;
+    const path = "/opt/server-debugger-test/protected.env";
+    const plain = call("cat", [path]);
+    const elevated = { ...plain, sudo: true };
+    const initial = readTerminal();
+    const blocked = await executePublic(
+      "disabled",
+      input(call("_pipeline", [elevated, head("1")])),
+    );
+    assert.equal(blocked.code, "DENIED");
+    assert.match(JSON.stringify(blocked), /system sudo is disabled/);
+    assert.equal(readTerminal(), initial);
+    assert.equal(dispatched.length, 0);
+    assert.equal(approvals.length, 0);
+    await session.applyServers(
+      {
+        chatId: other,
+        serverIds: [target.id],
+        sudo: [{ id: target.id, system: true, docker: false }],
+        revision,
+        importRevision: targetImport!.revision,
+      },
+      () => true,
+    );
     const commands = [
+      {
+        name: "permission",
+        request: plain,
+        command: `exec cat -- '${path}'`,
+        stdout: "",
+        stderr: `cat: ${path}: Permission denied\n`,
+        code: 1,
+      },
+      {
+        name: "retry",
+        request: elevated,
+        command: `exec sudo -n -k -- cat -- '${path}'`,
+        stdout: "synthetic first\nsynthetic second\n",
+        code: 0,
+      },
+      {
+        name: "nested",
+        request: call("_pipeline", [elevated, head("1")]),
+        command: `sudo -n -k -- cat -- '${path}' 2>/dev/null | head '-n' '1' 2>/dev/null`,
+        stdout: "synthetic first\n",
+        code: 0,
+      },
+      {
+        name: "link",
+        request: { ...call("cat", ["/opt/server-debugger-test/read-link"]), sudo: true },
+        command: "exec sudo -n -k -- cat -- '/opt/server-debugger-test/read-link'",
+        stdout: "synthetic first\nsynthetic second\n",
+        code: 0,
+      },
       {
         name: "large",
         request: call("_pipeline", [call("cat", [`${fixtures}/input ' ;.env`]), head("10")]),
@@ -732,16 +794,17 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
         code: 1,
       },
     ];
-    for (const { name, request, command, stdout, code } of commands) {
-      const before = dispatched.length;
+    for (const { name, request, command, stdout, stderr = "", code } of commands) {
+      const before: number = dispatched.length;
+      const prior: number = approvals.length;
       const result = await executePublic(name, input(request));
       assert.deepEqual(preparedCommand, {
         text: command,
-        matches: name === "large" ? [".env"] : [],
+        matches: command.includes(".env") ? [".env"] : [],
       });
-      if (name === "large") assert.deepEqual(approvals, [command]);
+      assert.deepEqual(approvals.slice(prior), command.includes(".env") ? [command] : []);
       assert.equal(dispatched.length, before + 1);
-      assert.equal(result.status, "ok", JSON.stringify(result));
+      assert.equal(result.status, stderr ? "error" : "ok", JSON.stringify(result));
       assert.equal(result.output?.code, code);
       assert.equal(result.output?.stdout?.value ?? "", stdout);
       assert.equal(dispatched.at(-1), command);
@@ -764,9 +827,23 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
           .map(({ event }) => (event.kind === "output" && event.stream === name ? event.text : ""))
           .join("");
       assert.equal(stream("stdout"), stdout);
-      assert.equal(stream("stderr"), "");
+      assert.equal(stream("stderr"), stderr);
+      assert.equal(result.output?.stderr?.value ?? "", stderr);
     }
+    const before = readTerminal();
     for (const [name, request, code, reason] of [
+      [
+        "private-sudo",
+        call("ls", [{ _concat: ["/fixture/", { _substitution: elevated }] }]),
+        "INVALID",
+        /process arguments/,
+      ],
+      [
+        "stdin-sudo",
+        call("_pipeline", [elevated, { ...head("1"), sudo: true }]),
+        "INVALID",
+        /sudo is unavailable/,
+      ],
       [
         "private",
         call("grep", ["-F", source("secret-input"), log]),
@@ -812,36 +889,6 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
       if (name !== "stale-pipeline") assert.equal(denied.status, "denied", name);
       assert.equal(denied.code, code, name);
       if (reason) assert.match(JSON.stringify(denied), reason);
-    }
-    const { revision, targetImport } = session.snapshot();
-    const readTerminal = () =>
-      session.terminal.read({
-        sessionId: scope.sessionId,
-        chatId: chat,
-        serverId: target.id,
-        operationId: null,
-        after: 0,
-      })?.latest;
-    const before = readTerminal();
-    await session.applyServers(
-      {
-        chatId: other,
-        serverIds: [target.id],
-        sudo: [{ id: target.id, system: true, docker: false }],
-        revision,
-        importRevision: targetImport!.revision,
-      },
-      () => true,
-    );
-    const special = { ...read("special-file-link"), sudo: true };
-    for (const [index, request] of [
-      special,
-      call("_pipeline", [special, head("1")]),
-      call("ls", [{ _concat: ["/fixture/", { _substitution: special }] }]),
-    ].entries()) {
-      const denied = await executePublic(`sudo-special-${index}`, input(request));
-      assert.equal(denied.status, "denied");
-      assert.match(JSON.stringify(denied), /guaranteed safe open of a regular file/);
     }
     assert.equal(readTerminal(), before);
     assert.equal(dispatched.length, commands.length);

@@ -1,3 +1,4 @@
 Defaults:tester secure_path="/usr/bin:/bin"
 tester ALL=(root) PASSWD: /usr/bin/ps -e
 tester ALL=(root) NOPASSWD: /usr/bin/ps -C ps -o uid --no-headers, /usr/bin/docker ps, /usr/bin/docker ps -a, /usr/bin/docker container inspect -- nginx, /usr/bin/docker logs -- 0000000000000000000000000000000000000000000000000000000000000000
+tester ALL=(root) NOPASSWD: /usr/bin/cat -- /opt/server-debugger-test/protected.env, /usr/bin/cat -- /opt/server-debugger-test/read-link

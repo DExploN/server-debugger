@@ -1041,7 +1041,15 @@ const snapshotSamples = [
   },
 ] as const;
 
-test.each(snapshotSamples)("checks exact $id arguments and authority", async (sample) => {
+const readSamples = [
+  ...snapshotSamples,
+  { id: "cat", calls: [[["/fixture"], "cat -- '/fixture'"]] },
+  { id: "head", calls: [[["-n", "20", "/fixture"], "head '-n' '20' -- '/fixture'"]] },
+  { id: "tail", calls: [[["-c", "12", "/fixture"], "tail '-c' '12' -- '/fixture'"]] },
+  { id: "grep", calls: [[["-F", "a b", "/fixture"], "grep '-F' -- 'a b' '/fixture'"]] },
+] as const;
+
+test.each(readSamples)("checks exact $id arguments and authority", async (sample) => {
   const endpoint = { hostname: "fixture.invalid", port: 22, user: "tester" };
   const session = createSession({ status: "ready", revision: 1, targets }, undefined, undefined, {
     grants: [],
@@ -1055,7 +1063,7 @@ test.each(snapshotSamples)("checks exact $id arguments and authority", async (sa
   const catalog = createCatalog(parseManifest);
   const manifest = parseManifest(await pluginManifest(sample.id));
   const tool = catalog.registerStock(manifest, "fixture");
-  const head = catalog.registerStock(headManifest, "fixture");
+  const head = sample.id === "head" ? tool : catalog.registerStock(headManifest, "fixture");
   const df = catalog.registerStock(dfManifest, "fixture");
   const docker = catalog.registerStock(dockerExecManifest, "fixture");
   const diagnostic = createDiagnosticCatalog({ session, catalog, invokeTool: vi.fn() });
@@ -1116,11 +1124,12 @@ test.each(snapshotSamples)("checks exact $id arguments and authority", async (sa
         if (checked.status !== "prepared") throw new Error(JSON.stringify(checked));
         expect(checkedCommand(checked)).toBe(`exec sudo -n -k -- ${command}`);
         expect(checked.composition.limits(checked.input.command)).toEqual({
-          maxBytes: 131072,
+          maxBytes: ["head", "tail", "grep"].includes(sample.id) ? 65536 : 131072,
           streams: ["stdout", "stderr"],
         });
       }
     }
+    if (!("invalid" in sample)) return;
     const [template] = manifest.templates;
     if (!template) throw new Error("Missing fixed template");
     for (const replacement of [

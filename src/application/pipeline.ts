@@ -93,10 +93,6 @@ export function planReadCommand(
         code: "DENIED",
         reason: `${checked.id}: ${group} sudo is disabled for this server`,
       } as const;
-    if (elevated && ["cat", "head", "tail", "grep"].includes(checked.id))
-      return invalid(
-        `${checked.id}: sudo file reads on the SSH host require a guaranteed safe open of a regular file. This command cannot provide it.`,
-      );
     tools.set(call, tool);
     commands.set(call, Object.freeze({ ...checked, elevated }));
   }

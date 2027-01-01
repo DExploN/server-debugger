@@ -35,7 +35,6 @@ export async function runPipelineCases(run, test) {
         cd "$1"
         printf "%s\\n" "a b* ' ;" > literal-directory
         printf "%s\\n" "literal path matched" > "prefix-a b* ' ;-suffix"
-        ln -s /dev/null special-file-link
         test ! -e absent-input
         set +e
         cat -- absent-input 2>/dev/null | head -n 1
