@@ -369,6 +369,7 @@ test("preserves access requests in one document and revokes them on reload", asy
     (async () => {
       const snapshot = () => page.evaluate(() => window.ide.snapshot());
       await expect.poll(async () => (await snapshot()).chats[0]?.containerRequests).toHaveLength(1);
+      await expect(page.locator(".chat-dot")).toHaveCSS("background-color", "rgb(221, 138, 30)");
       const pending = await snapshot();
       const request = pending.chats[0]?.containerRequests[0];
       if (!request) throw new Error("Missing container request");
@@ -742,6 +743,7 @@ test("guards queues through cancel, reload and application quit", async ({ deskt
     await row.locator(".close-chat").click();
     await expect(dialog).toHaveCount(1);
   };
+  const count = (id: string) => page.locator(`.chat-row[data-chat-id="${id}"] .chat-count`);
   const a = await start("А");
   await close(a);
   await expect(dialog).toContainText("агенты будут остановлены (1)");
@@ -749,11 +751,14 @@ test("guards queues through cancel, reload and application quit", async ({ deskt
   await enqueue(a);
   const b = await start("Б");
   await enqueue(b);
+  await expect(count(b)).toHaveText("1");
+  await expect(page.locator("#messages")).toHaveAttribute("data-chat-id", a);
   await close(a);
   expect((await queue(a)).closing).toBe(true);
   await finish(a);
   await finish(b);
   await expect.poll(async () => (await queue(b)).entries).toHaveLength(0);
+  await expect(count(b)).toHaveCount(0);
   expect((await queue(a)).entries).toHaveLength(1);
   await dialog.getByText("Отмена").click();
   await expect.poll(async () => (await queue(a)).entries).toHaveLength(0);
@@ -785,6 +790,7 @@ test("guards queues through cancel, reload and application quit", async ({ deskt
     BrowserWindow.getAllWindows()[0]!.setContentSize(1220, 850),
   );
   await finish(c);
+  await expect(count(c)).toHaveText("Ⅱ 1");
   await close(c);
   await expect(dialog).toContainText("из очереди (1)");
   await expect(dialog).not.toContainText("агенты");
@@ -830,4 +836,121 @@ test("guards queues through cancel, reload and application quit", async ({ deskt
     released: ["active"],
   });
   expect(desktop.windows()).toHaveLength(0);
+});
+
+test("keeps chat reading positions and marks replies read only at the focused end", async ({
+  desktop,
+}) => {
+  const page = await desktop.firstWindow();
+  await desktop.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1200, 800),
+  );
+  const a = await page.evaluate(async () => {
+    const id = await window.ide.openChat("A");
+    await window.ide.setServers(id, ["stage", "prod"]);
+    return id;
+  });
+  const row = page.locator(`.chat-row[data-chat-id="${a}"]`);
+  const dot = row.locator(".chat-dot");
+  const thread = page.locator("#thread");
+  const jump = page.getByRole("button", { name: "↓ Новые сообщения" });
+  const gap = () => thread.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  const scrollUp = () =>
+    thread.evaluate(async (el) => {
+      const scrolled = new Promise<void>((resolve) =>
+        el.addEventListener("scroll", () => resolve(), { once: true }),
+      );
+      el.scrollTop = 150;
+      await scrolled;
+    });
+  const start = async () => {
+    await desktop.evaluate((_, id) => desktopTest.holdTurn(id), a);
+    await page.locator("#draft").fill("Задача");
+    await page.locator("#draft").press("Enter");
+    await expect(dot).toHaveAttribute("title", "Агент работает");
+    await expect(page.locator("#draft")).toHaveValue("");
+  };
+  await start();
+  await expect(dot).toHaveCSS("background-color", "rgb(52, 106, 231)");
+  await expect(dot).toHaveCSS("animation-name", "chat-pulse");
+  await desktop.evaluate((_, id) => desktopTest.appendReply(id, "Строка\n\n".repeat(80)), a);
+  await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBeGreaterThan(500);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await page.locator("#draft").fill("много строк\n".repeat(8));
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await page.locator("#draft").fill("");
+  await scrollUp();
+  await expect(jump).toBeHidden();
+  await desktop.evaluate((_, id) => desktopTest.appendReply(id, "Продолжение"), a);
+  await expect(jump).toBeInViewport();
+  await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBe(150);
+  await jump.click();
+  await expect(jump).toBeHidden();
+  await scrollUp();
+  const b = await page.evaluate(() => window.ide.openChat("Б"));
+  const other = page.locator(`.chat-row[data-chat-id="${b}"] .sidebar-item`);
+  await other.click();
+  await desktop.evaluate((_, id) => {
+    desktopTest.appendReply(id, "Ответ в фоне");
+    desktopTest.finishTurn(id);
+  }, a);
+  await expect(dot).toHaveAttribute("title", "Непрочитанный ответ");
+  await expect(dot).toHaveCSS("background-color", "rgb(32, 150, 91)");
+  await expect(other).toHaveAttribute("aria-current", "true");
+  await expect(page.locator(".chat-row .clip")).toHaveText(["Б", "A"]);
+  await row.locator(".sidebar-item").click();
+  await expect(jump).toBeInViewport();
+  await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBe(150);
+  await desktop.evaluate((_, id) => desktopTest.terminal(id, "stage"), a);
+  await expect(page.locator("#terminal nav button").first()).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await desktop.evaluate((_, id) => desktopTest.terminal(id, "prod"), a);
+  const output = page.getByRole("img", { name: "Новый вывод" });
+  await expect(output).toBeVisible();
+  await expect(dot).toHaveAttribute("title", "Непрочитанный ответ");
+  await jump.click();
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await expect(dot).toHaveAttribute("title", "Свободен");
+  await expect(output).toBeVisible();
+  await output.click();
+  await expect(output).toBeHidden();
+
+  await scrollUp();
+  await start();
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  // Playwright keeps document.hasFocus() true even when Electron hides the window.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.hide());
+  await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
+  expect(
+    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isVisible()),
+  ).toBe(false);
+  await desktop.evaluate((_, id) => {
+    desktopTest.appendReply(id, "Пока окно скрыто");
+    desktopTest.finishTurn(id);
+  }, a);
+  await expect(dot).toHaveAttribute("title", "Непрочитанный ответ");
+  await desktop.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]!;
+    win.show();
+    win.focus();
+  });
+  await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
+  await expect(dot).toHaveAttribute("title", "Свободен");
+  await start();
+  await page.getByRole("button", { name: "Серверы", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await desktop.evaluate((_, id) => {
+    desktopTest.appendReply(id, "Ответ за диалогом");
+    desktopTest.finishTurn(id);
+  }, a);
+  await expect(dot).toHaveAttribute("title", "Непрочитанный ответ");
+  await page.keyboard.press("Escape");
+  await expect(dot).toHaveAttribute("title", "Свободен");
+  await start();
+  await desktop.evaluate((_, id) => desktopTest.finishTurn(id, "failed"), a);
+  await expect(dot).toHaveCSS("background-color", "rgb(210, 59, 57)");
 });

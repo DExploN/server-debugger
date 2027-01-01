@@ -521,9 +521,9 @@ test("a disconnected historical turn does not indicate waiting", async () => {
     });
   show(2, "connected");
   await act(async () => root.render(<Shell />));
-  expect(mount.querySelector(".chat-waiting")).not.toBeNull();
+  expect(mount.querySelector('.chat-dot[data-state="running"]')).not.toBeNull();
   await act(async () => show(3, "unavailable"));
-  expect(mount.querySelector(".chat-waiting")).toBeNull();
+  expect(mount.querySelector('.chat-dot[data-state="running"]')).toBeNull();
   expect(mount.textContent).toContain("Диагностика недоступна.");
 });
 
@@ -763,6 +763,8 @@ test("Escape respects layers and stops only the current attempt while Enter can 
   showQueue(start);
   await act(async () => root.render(<Shell />));
   act(() => type("черновик"));
+  expect(button("A").querySelector(".chat-count")?.textContent).toBe("1");
+  expect(button("A").querySelector(".chat-dot")?.getAttribute("title")).toBe("Агент работает");
   expect(mount.textContent).toContain("Отправляется");
   expect(mount.querySelector('[aria-label="Изменить сообщение"]')).toBeNull();
   const escape = () => {
@@ -834,6 +836,7 @@ test("queue edit survives refusal and tab changes alongside unknown delivery and
   act(() => mount.querySelector<HTMLButtonElement>(".message-queue header button")!.click());
   expect(mount.querySelector(".queue-list")).toBeNull();
   await act(async () => showQueue({ ...paused, changedTargets: true }));
+  expect(button("A").querySelector(".chat-count")?.textContent).toBe("Ⅱ 2");
   expect(mount.textContent).toContain("Выбор серверов изменился");
   expect(mount.textContent).toContain("Доставка не подтверждена");
   expect(button("Продолжить").disabled).toBe(true);

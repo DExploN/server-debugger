@@ -14,9 +14,9 @@
 
 ## Рабочее окно и диагностика
 
-[Уточнения во время работы и очередь сообщений](application/message-queue.md) · [Управление чатами и закрытие](application/chats.md#chat-management)
+[Уточнения во время работы и очередь сообщений](application/message-queue.md) · [Управление чатами и закрытие](application/chats.md#chat-management) · [Статусы и чтение ответов](application/chats.md#chat-status)
 
-**Согласовано, ожидает реализации.** [Статусы и чтение ответов](application/chats.md#chat-status) · [Общие компоненты макета и сквозная проверка SSH](../plans/27-01-01_13-24_chat-queue/02-window.md#mq08)
+**Согласовано, ожидает реализации.** [Общие компоненты макета и сквозная проверка SSH](../plans/27-01-01_13-24_chat-queue/02-window.md#mq08)
 
 [Поле сообщения и Markdown в ответах агента](application/chats.md#chat-formatting) · [Модель и effort в чате](application/chats.md#chat-effort) · [Начальная модель и параметры хода](application/codex.md#turn-effort) · [Сценарии макета](application/chats.md#в-макете)
 

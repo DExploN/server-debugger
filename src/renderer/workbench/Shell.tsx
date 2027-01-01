@@ -7,6 +7,7 @@ import {
   SelfCheck,
   Servers,
   createChatStore,
+  queuePaused,
   useChatStore,
   useSession,
 } from "../features/chat/public";
@@ -14,6 +15,7 @@ import { Terminal, type TerminalView } from "../features/terminal/public";
 import { diagnosticMessage, ide } from "../platform/ide";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
+import { chatStatus, labels, useReading } from "./reading";
 
 const narrowViewport = "(max-width: 800px)";
 const initialTerminal: TerminalView = { collapsed: false, positions: new Map(), seen: new Map() };
@@ -217,8 +219,19 @@ function Workbench() {
     }
   }
 
+  const reading = useReading(
+    session,
+    active?.id,
+    active?.agent?.turns.at(-1),
+    active && drafts.get(active.id)?.sent,
+    drawerOpen,
+  );
+
   function chatButton(chat: SessionView["chats"][number]) {
     const current = chat.id === active?.id;
+    const state = chatStatus(chat, reading.seen.get(chat.id));
+    const count = chat.queue?.entries.length;
+    const paused = chat.queue && queuePaused(chat.queue);
     return (
       <button
         key={chat.id}
@@ -235,13 +248,22 @@ function Workbench() {
           focusedChat.current = event.currentTarget;
         }}
       >
-        <Icon name="chat" />
+        <span
+          className="chat-dot"
+          data-state={state}
+          role={state ? "img" : undefined}
+          title={state ? labels[state] : "Свободен"}
+          aria-label={state && labels[state]}
+        />
         <span className="clip">{chat.title}</span>
-        {((ready && (chat.containerRequests.length > 0 || Boolean(chat.prompts?.length))) ||
-          (chat.agent?.availability === "connected" &&
-            chat.agent.turns.some(({ status }) => status === "inProgress"))) && (
-          <span className="chat-waiting" role="img" aria-label="Ожидание">
-            ●
+        {!!count && (
+          <span
+            className="chat-count"
+            role="img"
+            aria-label={`${paused ? "Очередь приостановлена" : "В очереди"}: ${count}`}
+          >
+            {paused && "Ⅱ "}
+            {count}
           </span>
         )}
       </button>
@@ -350,7 +372,7 @@ function Workbench() {
           {terminalToggle}
         </header>
         {!sidebarVisible && createFeedback}
-        <div id="thread">
+        <div id="thread" ref={reading.thread}>
           <div id="messages" data-chat-id={active?.id} className="thread-width">
             {!sidebarVisible && !active && !opening && newChat}
             {status && <p role="status">{status}</p>}
@@ -365,6 +387,11 @@ function Workbench() {
           </div>
         </div>
         <footer className="thread-footer thread-width">
+          {active && reading.newText && (
+            <button type="button" className="jump-chat" onClick={reading.jump}>
+              ↓ Новые сообщения
+            </button>
+          )}
           <Composer key={active?.id} chatId={active?.id ?? ""} />
         </footer>
       </>

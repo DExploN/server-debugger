@@ -343,6 +343,7 @@ svg {
 }
 
 #thread {
+  overflow-anchor: none;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -366,6 +367,7 @@ svg {
 }
 
 .thread-footer {
+  position: relative;
   padding: 7px 0 clamp(18px, 4vh, 48px);
 }
 
@@ -761,10 +763,57 @@ svg {
   gap: 8px;
 }
 
-.chat-waiting {
+.chat-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.chat-dot[data-state="running"] {
+  background: #346ae7;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-dot[data-state="running"] {
+    animation: chat-pulse 1.6s infinite;
+  }
+}
+
+@keyframes chat-pulse {
+  50% {
+    box-shadow: 0 0 0 4px #346ae71c;
+  }
+}
+
+.chat-dot[data-state="approval"] {
+  background: #dd8a1e;
+}
+
+.chat-dot[data-state="failed"] {
+  background: #d23b39;
+}
+
+.chat-dot[data-state="unread"] {
+  background: #20965b;
+}
+
+.chat-count {
+  flex: none;
   margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.jump-chat {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 20px;
   color: #194abb;
-  font-size: 10px;
+  background: #fff;
+  box-shadow: 0 1px 8px #17274826;
 }
 
 .chat-message {

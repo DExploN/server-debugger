@@ -12,6 +12,7 @@ export type QueueAction = Exclude<QueueCommand, { kind: "enqueue" }>;
 interface Draft {
   readonly text: string;
   readonly pending?: object | undefined;
+  readonly sent?: object | undefined;
   readonly revision?: object;
   readonly recovery?:
     | {
@@ -297,7 +298,14 @@ export function createChatStore(api: Ide = ide) {
         : error && text !== sent
           ? { text: sent }
           : undefined;
-      save(chatId, { ...current, text, pending: undefined, error, recovery });
+      save(chatId, {
+        ...current,
+        text,
+        pending: undefined,
+        error,
+        recovery,
+        sent: error ? current.sent : pending.pending,
+      });
     },
   };
 }

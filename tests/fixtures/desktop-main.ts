@@ -88,12 +88,21 @@ const controls = {
   holdTurn(id: string) {
     holdTurns.add(id);
   },
-  finishTurn(chatId: string) {
+  appendReply(chatId: string, text: string) {
+    const turn = agent.snapshot(chatId)!.turns.at(-1)!;
+    listeners.get(chatId)!({
+      threadId: "thread-" + chatId,
+      kind: "item",
+      turnId: turn.id,
+      item: { id: crypto.randomUUID(), role: "assistant", text, complete: true },
+    });
+  },
+  finishTurn(chatId: string, status: "completed" | "failed" = "completed") {
     const turn = agent.snapshot(chatId)!.turns.at(-1)!;
     listeners.get(chatId)!({
       threadId: "thread-" + chatId,
       kind: "turn",
-      turn: { ...turn, status: "completed" },
+      turn: { ...turn, status },
     });
   },
   terminal(chatId: string, serverId: string) {

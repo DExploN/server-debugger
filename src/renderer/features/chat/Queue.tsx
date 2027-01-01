@@ -4,6 +4,16 @@ import type { QueueView } from "../../../contracts/queue";
 import { Icon } from "../../ui/Icon";
 import { useChat, useChatStore, type QueueAction } from "./store";
 
+export function queuePaused(queue: QueueView) {
+  return (
+    queue.manual ||
+    queue.stopping ||
+    queue.changedTargets ||
+    queue.failed ||
+    queue.entries.some((entry) => entry.status === "unknown")
+  );
+}
+
 interface Props {
   chatId: string;
   queue: QueueView;
@@ -19,7 +29,7 @@ export function Queue({ chatId, queue, disabled, error, run }: Props) {
   const [expanded, setExpanded] = useState<string>();
   const [folded, setFolded] = useState(false);
   const unknown = entries.some((entry) => entry.status === "unknown");
-  const paused = manual || stopping || changedTargets || failed || unknown;
+  const paused = queuePaused(queue);
   const list = useRef<HTMLDivElement>(null);
   const warning = JSON.stringify([
     error,
