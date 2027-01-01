@@ -1,77 +1,62 @@
 import { demo } from "./demo";
-import { createElement as h, type ReactNode } from "react";
+import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
-import { createPortal, flushSync } from "react-dom";
-import { ChatStoreContext, createChatStore, SelfCheck, Servers } from "../src/renderer/features/chat/public";
-import { Terminal, type TerminalView } from "../src/renderer/features/terminal/public";
-import { Prompt } from "../src/renderer/features/approval/public";
+import { ChatStoreContext, createChatStore } from "../src/renderer/features/chat/public";
+import { Workbench } from "../src/renderer/workbench/Shell";
 
 const store = createChatStore();
-const element = (id: string) => document.getElementById(id)!;
-const root = createRoot(element("root"));
-const panel = element("chat-panel");
-const views = new Map<string, TerminalView>();
+const button = (id: string) => document.getElementById(id) as HTMLButtonElement;
+const scenarios = document.getElementById("scenarios") as HTMLDialogElement;
+const selected = () => document.getElementById("messages")?.dataset.chatId;
+const restored = demo.restore();
+if (restored) {
+  let loaded = false;
+  store.subscribe(() => {
+    if (loaded || !store.getSnapshot().ready) return;
+    loaded = true;
+    for (const [id, text] of restored.drafts) store.setDraft(id, text);
+  });
+}
 
-function display(id?: string, busy = false) {
-  const chat = id ? demo.chats.get(id) : undefined;
-  if (!chat) {
-    flushSync(() => root.render(null));
-    element("diagnostics").prepend(panel);
-    return;
+createRoot(document.getElementById("root")!).render(
+  h(
+    ChatStoreContext.Provider,
+    { value: store },
+    h(Workbench, {
+      initialChatId: restored?.selected,
+      initiallyCollapsed: demo.initiallyCollapsed,
+    }),
+  ),
+);
+
+function save() {
+  const drafts = Array.from(store.getSnapshot().drafts, ([id, draft]): [string, string] => [
+    id,
+    draft.text,
+  ]);
+  demo.save(selected(), drafts);
+}
+addEventListener("pagehide", save);
+button("restart").onclick = () => {
+  removeEventListener("pagehide", save);
+  demo.reset();
+  location.reload();
+};
+button("quit").onclick = () => demo.close(null);
+button("events").onclick = () => {
+  const chat = demo.chats.get(selected() ?? "");
+  const state = chat?.queue.snapshot();
+  for (const [id, action] of Object.entries(demo.actions)) {
+    const control = button(id);
+    control.disabled =
+      !chat?.serverIds.length || chat.check.status !== "ready" || !!state?.stopping;
+    control.onclick = () => {
+      if (chat) action(chat);
+    };
   }
-  const chatId = chat.id;
-  const view = views.get(chatId) ?? {
-    collapsed: chat !== demo.queueChat || window.innerWidth < 1100,
-    positions: new Map(),
-    seen: new Map(),
-  };
-  const remember = (update: Partial<TerminalView>) => {
-    views.set(chatId, { ...(views.get(chatId) ?? view), ...update });
-  };
-  const content = (toggle: ReactNode) => [
-    h("div", { key: "slot", className: "chat-slot", ref: mount }),
-    createPortal(toggle, element("terminalButton")),
-    createPortal(h(SelfCheck, { chatId, busy }), element("check-slot")),
-    createPortal(h(Servers, { chatId }), element("servers")),
-    createPortal(
-      chat.prompts.map((prompt) =>
-        h(Prompt, {
-          key: prompt.id,
-          prompt,
-          fallbackFocus: () => element("draft").focus(),
-        }),
-      ),
-      element("prompts"),
-    ),
-  ];
-  flushSync(() =>
-    root.render(
-      h(
-        ChatStoreContext.Provider,
-        { value: store },
-        h(Terminal, {
-          key: chatId,
-          chat: { sessionId: "mockup", chatId },
-          view,
-          remember,
-          children: content,
-        }),
-      ),
-    ),
-  );
-}
-
-function mount(slot: HTMLDivElement | null) {
-  if (slot) slot.append(panel);
-}
-
-Object.assign(window, {
-  demo: {
-    ...demo,
-    display,
-    close(id: string) {
-      views.delete(id);
-      return window.ide.closeChat(id);
-    },
-  },
-});
+  button("hold").textContent = chat?.hold ? "Снять задержку" : "Задержать подтверждение";
+  button("confirm").disabled ||= !state?.attempt;
+  button("ask").disabled ||= !!state?.entries.length;
+  button("finish").disabled ||= !state?.turn && !state?.attempt;
+  scenarios.showModal();
+};

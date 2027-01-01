@@ -29,7 +29,13 @@ export function Shell() {
   );
 }
 
-function Workbench() {
+export function Workbench({
+  initialChatId,
+  initiallyCollapsed,
+}: {
+  initialChatId?: string | undefined;
+  initiallyCollapsed?: (chatId: string) => boolean;
+}) {
   const { session, ready, failed, drafts } = useSession();
   const { retry } = useChatStore();
   const imported = session?.targetImport;
@@ -50,7 +56,7 @@ function Workbench() {
   const [terminalViews] = useState(() => new Map<string, TerminalView>());
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedId, setSelectedId] = useState(initialChatId);
   const [rename, setRename] = useState<{ id: string; title: string }>();
   const [renameError, setRenameError] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -295,10 +301,16 @@ function Workbench() {
   const address =
     session && active ? { sessionId: session.sessionId, chatId: active.id } : undefined;
   const viewId = address && JSON.stringify([address.sessionId, address.chatId]);
-  const terminalView = viewId ? (terminalViews.get(viewId) ?? initialTerminal) : undefined;
+  const terminalView =
+    viewId && active
+      ? (terminalViews.get(viewId) ?? {
+          ...initialTerminal,
+          collapsed: initiallyCollapsed?.(active.id) ?? false,
+        })
+      : undefined;
   function rememberTerminal(update: Partial<TerminalView>) {
-    if (viewId) {
-      terminalViews.set(viewId, { ...(terminalViews.get(viewId) ?? initialTerminal), ...update });
+    if (viewId && terminalView) {
+      terminalViews.set(viewId, { ...(terminalViews.get(viewId) ?? terminalView), ...update });
     }
   }
 

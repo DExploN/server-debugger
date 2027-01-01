@@ -6,7 +6,7 @@ import type {
   AgentTurn,
   TurnId,
 } from "../../contracts/agent.js";
-import type { QueueCommand, QueueReply, QueueView } from "../../contracts/queue.js";
+import type { QueueCommand, QueueReply } from "../../contracts/queue.js";
 import type { SelectedModel } from "../../contracts/session.js";
 import type { ResultDisclosure } from "../../contracts/results.js";
 import { createMessageQueue } from "./message-queue.js";
@@ -649,48 +649,7 @@ export function createAgentSessions(
       return result;
     }
     return {
-      view(): QueueView {
-        const {
-          entries,
-          token,
-          attempt,
-          turn,
-          editing,
-          awaitingEnd,
-          stopping,
-          manual,
-          changedTargets,
-          failed,
-          closing,
-        } = model.snapshot();
-        const available = ready(chat);
-        return {
-          entries,
-          token,
-          requestId: chat.requestId,
-          attempt: attempt
-            ? { id: attempt.attemptId, kind: attempt.turn ? "steer" : "start" }
-            : null,
-          editing: editing ?? null,
-          error: chat.error ?? null,
-          ready: available,
-          awaitingEnd,
-          stopping,
-          manual,
-          changedTargets,
-          failed,
-          closing,
-          canStop: !stopping && !!(turn || attempt),
-          canResume:
-            available &&
-            (manual || changedTargets || failed) &&
-            !stopping &&
-            !closing &&
-            !editing &&
-            entries.length > 0 &&
-            !entries.some((entry) => entry.status === "unknown"),
-        };
-      },
+      view: () => model.view(chat.requestId, ready(chat), chat.error),
       snapshot: () => ({ ...model.snapshot(), error: chat.error, ready: ready(chat) }),
       enqueue(text: string): ReturnType<Queue["enqueue"]> {
         if (!ready(chat) || typeof text !== "string") return { error: "Чат не готов к отправке." };

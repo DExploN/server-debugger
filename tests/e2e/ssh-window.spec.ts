@@ -77,6 +77,7 @@ function makeScript() {
       toolId: string,
       args: object,
       finish: (value: ReturnType<typeof payload>) => string,
+      steer = false,
     ) {
       next = (request) => {
         assert(
@@ -85,6 +86,7 @@ function makeScript() {
           ),
           "Unexpected operator prompt",
         );
+        if (steer) assert.equal(payload(request).status, "denied");
         const tools = request.tools ?? request.input.flatMap((item) => item.tools ?? []);
         const declared = tools.find(
           ({ name, tools }) =>
@@ -218,7 +220,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         const sidebar = page.getByRole("button", { name: "Список чатов", exact: true });
         async function openChat(name: string) {
           if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
-          await page.getByRole("button", { name, exact: true }).click();
+          await page.locator("#chats").getByTitle(name, { exact: true }).click();
         }
         const opener = page.getByRole("button", { name: "Серверы", exact: true });
         const dialog = page.getByRole("dialog", { name: "Серверы" });
@@ -419,6 +421,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         outcome: "allow" | "deny" | "revoke",
         stdin?: string,
         reason?: string,
+        steer = false,
       ) {
         script.turn(
           prompt,
@@ -431,6 +434,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
             assert.equal(result.reason, reason);
             return `Решение ${prompt}`;
           },
+          steer,
         );
         await send(prompt);
         await expect(approve).toBeVisible();
@@ -509,13 +513,30 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       await declineWithoutReason();
       await answer("Решение Отклоняем");
       await expect(tab("test-stage")).toHaveCount(0);
-      await proposal("Подтверждаем", "test-stage", approved, "allow", stdin);
+      const neighbor = await page.evaluate(() => window.ide.openChat("Соседний чат"));
+      const withdrawn = await proposal(
+        "Предложи запись",
+        "test-stage",
+        `printf '%s\\n' '${effects.deny}' >> '${effectPath}'`,
+        "revoke",
+      );
+      const clarification = "Вместо этого используй стандартный ввод";
+      await proposal(clarification, "test-stage", approved, "allow", stdin, undefined, true);
+      await expect(page.locator("#messages").getByText(clarification, { exact: true })).toHaveCount(
+        1,
+      );
+      expect((await snapshot()).chats[0]?.prompts).toHaveLength(1);
+      await expect(
+        page.evaluate((id) => window.ide.replyPrompt(id, { kind: "allow" }), withdrawn),
+      ).rejects.toThrow();
+      const beforeConsent: { alias: string }[] = sshCommands(await readFile(trace, "utf8"));
+      expect(beforeConsent.some(({ alias }) => alias === "test-stage")).toBe(false);
       await expect(tab("test-stage")).toHaveCount(0);
       await approve.evaluate((button: HTMLButtonElement) => {
         button.click();
         button.click();
       });
-      await answer("Решение Подтверждаем");
+      await answer(`Решение ${clarification}`);
       await proposal("Отклоняем повтор", "test-stage", approved, "deny", stdin);
       await declineWithoutReason();
       await answer("Решение Отклоняем повтор");
@@ -540,6 +561,15 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       expect(launched.filter(({ alias }) => alias === "test-prod")).toEqual(
         prodCommands.map((command) => ({ alias: "test-prod", command })),
       );
+      const other = (await snapshot()).chats.find(({ id }) => id === neighbor);
+      expect(other?.serverIds).toEqual([]);
+      expect(other?.prompts ?? []).toEqual([]);
+      expect(other?.agent?.turns ?? []).toEqual([]);
+      const otherJournal = await page.evaluate((address) => window.ide.terminalServers(address), {
+        sessionId: initial.sessionId,
+        chatId: neighbor,
+      });
+      expect(otherJournal.serverIds).toEqual([]);
       await commands.first().evaluate((node) => {
         const selection = window.getSelection()!;
         const range = document.createRange();

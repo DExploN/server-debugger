@@ -22,6 +22,7 @@ async function prepare(...args: Parameters<typeof prepareProject>) {
     let sequence = 0;
     let active = turn;
     let thread = {};
+    const clarifications: unknown[] = [];
     async function respond(input: unknown[]) {
       assert(peer && provider && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(provider));
       const response = await fetch(provider + "/responses", {
@@ -65,9 +66,10 @@ async function prepare(...args: Parameters<typeof prepareProject>) {
             const reply = peer.replies.at(-1);
             assert(reply && "result" in reply);
             const { contentItems } = reply.result as { contentItems: unknown[] };
-            respond([{ type: "function_call_output", output: contentItems }]).catch(() =>
-              transport.close(),
-            );
+            respond([
+              { type: "function_call_output", output: contentItems },
+              ...clarifications.splice(0),
+            ]).catch(() => transport.close());
             return;
           }
           writeFileSync(join(profile, "tool-reply"), JSON.stringify(peer.replies));
@@ -147,7 +149,16 @@ async function prepare(...args: Parameters<typeof prepareProject>) {
             },
           };
         }
+        if (frame.method === "turn/steer" && provider) {
+          assert.equal(frame.params.threadId, "thread");
+          assert.equal(frame.params.expectedTurnId, active.id);
+          assert(valid?.());
+          // The pending tool reply carries the clarification to the next provider request.
+          clarifications.push({ role: "user", content: frame.params.input });
+          return { id, result: { turnId: active.id } };
+        }
         if (frame.method === "turn/start") {
+          assert(valid?.());
           writeFileSync(
             join(profile, "selection"),
             JSON.stringify([frame.params.model, frame.params.effort]),

@@ -1,3 +1,5 @@
+import type { QueueView } from "../../contracts/queue.js";
+
 type Message = Readonly<{ id: string; position: number; text: string }>;
 type Entry = Message & { readonly status: "waiting" | "sending" | "unknown" };
 type Address = Readonly<{ connection: object; threadId: string }>;
@@ -79,6 +81,33 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
   }
 
   return {
+    view(requestId: string, ready: boolean, error?: string): QueueView {
+      return {
+        entries,
+        token,
+        requestId,
+        attempt: attempt ? { id: attempt.attemptId, kind: attempt.turn ? "steer" : "start" } : null,
+        editing: edit?.id ?? null,
+        error: error ?? null,
+        ready,
+        awaitingEnd,
+        stopping: !!stopping,
+        manual,
+        changedTargets,
+        failed,
+        closing,
+        canStop: !stopping && !!(turn || attempt),
+        canResume:
+          ready &&
+          (manual || changedTargets || failed) &&
+          !stopping &&
+          !closing &&
+          !edit &&
+          entries.length > 0 &&
+          !unresolved(),
+      };
+    },
+
     snapshot() {
       return {
         entries,

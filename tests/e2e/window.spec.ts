@@ -954,3 +954,64 @@ test("keeps chat reading positions and marks replies read only at the focused en
   await desktop.evaluate((_, id) => desktopTest.finishTurn(id, "failed"), a);
   await expect(dot).toHaveCSS("background-color", "rgb(210, 59, 57)");
 });
+
+test("mockup uses the workbench for independent queues, reload and draft confirmation", async ({
+  desktop,
+  profile,
+}) => {
+  await promisify(execFile)("pnpm", ["exec", "vite", "build", "--mode", "mockup"], {
+    env: { ...process.env, SD_OUT: profile },
+  });
+  const html = await readFile("mockups/chat.html", "utf8");
+  const file = join(profile, "chat.html");
+  await writeFile(
+    file,
+    html
+      .replace("../.local/mockup/", "./mockup/")
+      .replace("../src/", pathToFileURL("src").href + "/"),
+  );
+  const opened = desktop.waitForEvent("window");
+  await desktop.evaluate(async ({ BrowserWindow }, path) => {
+    const window = new BrowserWindow({
+      width: 1300,
+      height: 900,
+      webPreferences: { partition: "mockup" },
+    });
+    await window.loadFile(path);
+  }, file);
+  const page = await opened;
+  const queue = page.getByRole("region", { name: "Очередь" });
+  const events = page.getByRole("button", { name: "Сценарии макета" });
+  const draft = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  await expect(queue).toContainText("В очереди · 3");
+  await expect(page.locator(".terminal-dispatch").first()).toHaveText("hostname");
+  await queue.getByLabel("Изменить сообщение").first().click();
+  await events.click();
+  await page.getByText("Подтвердить доставку").click();
+  await expect(queue).toContainText("В очереди · 2");
+  await expect(page.locator("#messages")).toContainText("Проверь логи nginx");
+  await events.click();
+  await page.getByText("Задержать подтверждение").click();
+  await page.getByLabel("Правка сообщения").fill("Сверить интервал");
+  await page.getByLabel("Сохранить правку").click();
+  await page.locator("#chats").getByText("Диагностика Redis").click();
+  await expect(queue.getByText("Отправить повторно")).toBeVisible();
+  await draft.fill("Черновик Redis");
+  await page.reload();
+  await expect(draft).toHaveValue("Черновик Redis");
+  await expect(queue.getByText("Отправить повторно")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 720 });
+  await events.click();
+  await page.getByText("Закрыть приложение", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("черновики (1)");
+  await dialog.getByText("Отмена").click();
+  await expect(draft).toHaveValue("Черновик Redis");
+  await page.getByRole("button", { name: "Список чатов", exact: true }).click();
+  await page.locator("#chats").getByText("Ошибка 502 на /api/orders").click();
+  await expect(queue).toContainText("Сверить интервал");
+  await events.click();
+  await page.getByText("Потерять соединение").click();
+  await expect(queue.getByText("Отправить повторно")).toHaveCount(2);
+  await expect(draft).toHaveValue("");
+});

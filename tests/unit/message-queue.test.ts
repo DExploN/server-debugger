@@ -200,3 +200,19 @@ it("keeps the edited suffix separate across acceptance and a connection failure"
   expect(q.resume(true)).toBe(true);
   expect(q.take().messages).toEqual([{ id, position: 2, text: " B " }]);
 });
+
+it("requires a decision and explicit resume after stop with unknown delivery", () => {
+  const q = chat();
+  const id = q.send("A");
+  const start = q.take();
+  const stop = q.stop()!;
+  q.send("B");
+  q.settle(start, { status: "unknown" });
+  expect(q.stopped(stop)).toBe(true);
+  q.send("C");
+  expect(q.begin(address)).toBeUndefined();
+  expect(q.retry(id)).toBe(true);
+  expect(q.begin(address)).toBeUndefined();
+  expect(q.resume(true)).toBe(true);
+  expect(q.take().messages.map((m) => m.text)).toEqual(["A", "B", "C"]);
+});
