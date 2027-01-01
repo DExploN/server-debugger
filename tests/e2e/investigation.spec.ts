@@ -16,6 +16,9 @@ test("private log lookup follows the original operation and living chat", async 
     for (const id of [chat, other]) await window.ide.setServers(id, ["stage"]);
     return [chat, other];
   });
+  const select = (name: string) => page.locator("#chats").getByTitle(name, { exact: true });
+  await select("Утилита").click();
+  await expect(page.locator("#messages")).toHaveAttribute("data-chat-id", chatId);
   const report = () => desktop.evaluate(() => desktopTest.approval().report());
   const terminal = page.getByRole("region", { name: "Терминал", exact: true });
   const blocks = terminal.getByRole("article");
@@ -56,8 +59,6 @@ test("private log lookup follows the original operation and living chat", async 
     chatId,
   );
   await expect(blocks.filter({ hasText: "fixture-host" })).toHaveCount(1);
-  const select = (name: string) =>
-    page.locator("#chats").getByRole("button", { name, exact: true });
   await select("Другой чат").click();
   await expect(blocks).toHaveCount(0);
   await select("Утилита").click();

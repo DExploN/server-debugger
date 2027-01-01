@@ -36,7 +36,8 @@ test("legacy hostname alias editions require a fresh approval through the window
       await expect(prompt).toHaveCount(0);
       await replace("Local diagnostic edition");
       if (!restart) {
-        await page.getByRole("button", { name: "Edition A", exact: true }).click();
+        await page.locator("#chats").getByTitle("Edition A", { exact: true }).click();
+        await expect(page.locator("#messages")).toHaveAttribute("data-chat-id", a);
         const pending = run(a, "hostname-pending", "stage");
         await expect(prompt).toBeVisible();
         const templateId = await page.evaluate(async (chatId) => {
