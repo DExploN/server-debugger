@@ -1,8 +1,5 @@
-import { createElement } from "react";
-import { createRoot } from "react-dom/client";
-import { Shell } from "../src/renderer/workbench/Shell";
 import { createTerminalJournal } from "../src/application/terminal";
-import { maxAgentTurns, type AgentTurn } from "../src/contracts/agent";
+import { maxAgentTurns, type AgentTurn, type DiagnosticCheck } from "../src/contracts/agent";
 import type { CommandPrompt } from "../src/contracts/approval";
 import type { Ide, ModelView, SessionView, SudoGroup } from "../src/contracts/session";
 
@@ -14,6 +11,7 @@ type DemoChat = {
   serverIds: readonly string[];
   turns: AgentTurn[];
   prompts: CommandPrompt[];
+  check: DiagnosticCheck;
 };
 
 const sessionId = "mockup";
@@ -40,7 +38,6 @@ try {
 function sudoEnabled(server: string, group: SudoGroup) {
   return sudo.has(server + ":" + group);
 }
-const path = "/etc/nginx/nginx.conf";
 const terminal = createTerminalJournal<{ chatId: string }>(
   sessionId,
   (chatId) => chats.get(chatId)?.title,
@@ -62,16 +59,22 @@ function notify() {
 function createChat(title: string, model = initialModel): DemoChat {
   const configured = settings.get("model_reasoning_effort");
   const effort = configured && model.levels.includes(configured) ? configured : model.levels.includes("medium") ? "medium" : model.recommended;
-  return { id: id(), title, model, effort, serverIds: [], turns: [], prompts: [] };
+  const check = { version: "0.180.0", workspace: "/demo/workspace", status: "ready" } as const;
+  return { id: id(), title, model, effort, serverIds: [], turns: [], prompts: [], check };
 }
 
-function addTurn(chat: DemoChat, question: string, answer: string) {
+function addTurn(
+  chat: DemoChat,
+  question: string,
+  answer: string,
+  status: AgentTurn["status"] = "completed",
+) {
   const turnId = id();
   chat.turns = [
     ...chat.turns.slice(1 - maxAgentTurns),
     {
       id: turnId,
-      status: "completed",
+      status,
       messages: [
         { id: id(), role: "user", text: question, complete: true },
         { id: id(), role: "assistant", text: answer, complete: true },
@@ -79,6 +82,23 @@ function addTurn(chat: DemoChat, question: string, answer: string) {
     },
   ];
   return turnId;
+}
+
+function finishTurn(chat: DemoChat, status: "completed" | "interrupted") {
+  const turn = chat.turns.at(-1);
+  if (turn?.status !== "inProgress") return;
+  chat.turns[chat.turns.length - 1] = { ...turn, status };
+}
+
+function checkChat(chat: DemoChat) {
+  if (chat.check.status === "pending" || chat.turns.at(-1)?.status === "inProgress") return;
+  chat.check = { ...chat.check, status: "pending" };
+  notify();
+  setTimeout(() => {
+    if (!chats.has(chat.id)) return;
+    chat.check = { ...chat.check, status: "ready" };
+    notify();
+  }, 400);
 }
 
 const openingChat = createChat("502 на /api/orders");
@@ -91,6 +111,7 @@ function agent(chat: DemoChat) {
     availability: "connected" as const,
     partial: false,
     turns: chat.turns,
+    check: chat.check,
   };
 }
 
@@ -151,7 +172,8 @@ function command(chat: DemoChat, target: string, text: string, edited = false): 
 addTurn(
   openingChat,
   "На prod-web снова 502 при оформлении заказа. Проверь nginx на обоих серверах.",
-  "В журнале nginx виден тайм-аут при обращении к upstream. На обоих серверах nginx прошёл проверку синтаксиса. Предлагаю сравнить тайм-ауты.",
+  "В журнале nginx виден тайм-аут при обращении к upstream. Подготовил команду для повторной проверки конфигурации на prod-web.",
+  "inProgress",
 );
 ssh(openingChat, "prod-web", "docker compose -p shop logs --since=2m --tail=50 nginx");
 ssh(openingChat, "prod-web", "nginx -t");
@@ -160,17 +182,13 @@ ssh(openingChat, "prod-web", "bash -s", "hostname\nuptime");
 openingChat.prompts.push(command(openingChat, "prod-web", "nginx -t"));
 const ping = terminal.begin({ chatId: openingChat.id }, "prod-web", "ssh");
 ping?.sent({ kind: "ssh", command: "ping -c 20 localhost" });
-const transfer = terminal.begin({ chatId: openingChat.id }, "stage-web", "sftp");
-transfer?.sent({ kind: "sftp", direction: "read", path, peerPath: null });
 let tick = 0;
 const timer = setInterval(() => {
   tick++;
   ping?.output("stdout", `64 bytes from localhost: icmp_seq=${tick} ttl=64 time=0.03 ms\n`);
-  transfer?.progress(tick * 5120, 102400);
   if (tick < 20) return;
   const outcome = { status: "ok", delivery: "sent", reason: null, exitCode: 0, durationMs: 20000 } as const;
   ping?.finish(outcome);
-  transfer?.finish(outcome);
   clearInterval(timer);
 }, 1000);
 ssh(openingChat, "prod-web", "nginx -t");
@@ -201,7 +219,7 @@ window.ide = {
       model: { ...chat.model, effort: chat.effort },
       serverIds: chat.serverIds,
       containerRequests: [],
-      ...(chat.turns.length && { agent: agent(chat) }),
+      agent: agent(chat),
       prompts: [...chat.prompts],
     }));
     return {
@@ -230,7 +248,7 @@ window.ide = {
   async openChat(title) {
     const chat = createChat(title);
     chats.set(chat.id, chat);
-    notify();
+    checkChat(chat);
     return chat.id;
   },
   async setModel(chatId, modelId, effort) {
@@ -278,6 +296,7 @@ window.ide = {
     chat.serverIds = [...serverIds];
     terminal.retireInvalid(chatId);
     chat.prompts = [];
+    finishTurn(chat, "interrupted");
     notify();
   },
   async sendMessage(chatId, text) {
@@ -301,7 +320,7 @@ window.ide = {
     } else {
       chat.prompts = [command(chat, target, exec?.[1] ?? "nginx -t")];
     }
-    const turn = addTurn(chat, text, answer);
+    const turn = addTurn(chat, text, answer, chat.prompts.length ? "inProgress" : "completed");
     notify();
     return turn;
   },
@@ -315,16 +334,19 @@ window.ide = {
         notify();
       } else {
         if (decision.kind === "allow") ssh(chat, prompt.targetIds[0]!, prompt.text);
+        const turn = chat.turns.at(-1);
         if (decision.kind === "decline") {
-          const turn = chat.turns.at(-1)!;
           const reason = decision.reason?.trim() ? " Причина: " + decision.reason : "";
           const text = "Команда на " + prompt.targetIds[0] + " отклонена." + reason;
-          chat.turns[chat.turns.length - 1] = {
-            ...turn,
-            messages: [...turn.messages, { id: id(), role: "assistant", text, complete: true }],
-          };
+          if (turn) {
+            chat.turns[chat.turns.length - 1] = {
+              ...turn,
+              messages: [...turn.messages, { id: id(), role: "assistant", text, complete: true }],
+            };
+          }
         }
         chat.prompts.splice(index, 1);
+        if (!chat.prompts.length) finishTurn(chat, "completed");
         notify();
       }
       return;
@@ -333,10 +355,18 @@ window.ide = {
   async resume(chatId) {
     return agent(chats.get(chatId)!);
   },
-  async interrupt() {},
+  async checkChat(chatId) {
+    const chat = chats.get(chatId);
+    if (chat) checkChat(chat);
+  },
+  async interrupt(chatId, turnId) {
+    const chat = chats.get(chatId);
+    if (chat?.turns.at(-1)?.id !== turnId) return;
+    chat.prompts = [];
+    finishTurn(chat, "interrupted");
+    notify();
+  },
   async decideContainer() {},
   async decideTemplate() {},
   async replyFields() {},
 } satisfies Ide;
-
-createRoot(document.getElementById("root")!).render(createElement(Shell));

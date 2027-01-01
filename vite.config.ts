@@ -61,7 +61,7 @@ export default defineConfig(({ mode }) => {
     "project-test": "tests/fixtures/codex/project-main.ts",
     preload: "src/preload/index.ts",
     renderer: "index.html",
-    mockup: "mockups/demo.ts",
+    mockup: "mockups/bootstrap.ts",
     workers: "src/workers/plugin.ts",
     "desktop-test": "tests/fixtures/desktop-main.ts",
   };

@@ -182,7 +182,7 @@ check:
 	selected="$(or $(RUNNER_IMAGE),$$selected)"; \
 	$(check_image); \
 	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" package.json pnpm-lock.yaml playwright.config.ts tests/e2e/artifact.spec.ts tests/e2e/desktop-fixture.ts tests/fixtures/codex/diagnostic.ts; mkdir "$$cli_home/workspace/node_modules",stage "$$cli_home/workspace"); \
-	$(if $(CHECK_ARTIFACT),,stage "$$cli_home/workspace" mockups/demo.ts;) \
+	$(if $(CHECK_ARTIFACT),,stage "$$cli_home/workspace" mockups/bootstrap.ts mockups/demo.ts;) \
 	$(if $(filter 1,$(CHECK_DESKTOP) $(CHECK_DOCS)),stage "$$cli_home/workspace" mockups/chat.html;) \
 	$(if $(filter 1,$(CHECK_DOCS)),git ls-files -z --cached --others --exclude-standard -- README.md AGENTS.md problems.md ':(glob)docs/**/*.md' ':(glob).agents/**/*.md' .env.example | xargs -0 -r env -u NODE_OPTIONS -u NODE_PATH node scripts/prepare-inputs.mjs "$$cli_home/workspace"; stage "$$cli_home/workspace" Makefile; stage "$$cli_home/workspace" --docker;) \
 	$(if $(CHECK_ARTIFACT),stage "$$cli_home/workspace" scripts/test-e2e.mjs scripts/verify.mjs scripts/local-settings.mjs scripts/check-selection.mjs scripts/build-outputs.mjs;) \
