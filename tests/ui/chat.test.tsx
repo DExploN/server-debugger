@@ -1,3 +1,4 @@
+import { createChatStore } from "../../src/renderer/features/chat/store";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -42,6 +43,7 @@ const setModel = vi.fn(async (chatId: string, modelId: string, effort: string) =
     ),
   });
 });
+const queueCommand = vi.fn(async () => ({ messageId: "message" }));
 const sendMessage = vi.fn(async () => "turn");
 
 function change(value: SessionView) {
@@ -67,6 +69,7 @@ beforeEach(() => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    queueCommand,
     sendMessage,
     openChat,
     listModels,
@@ -596,4 +599,51 @@ test("self-check follows the active chat through retries and late replies", asyn
   await act(async () => change({ ...session, revision: session.revision + 1, chats: [] }));
   expect(details()).toBeNull();
   expect(mount.querySelector("[data-check]")).toBeNull();
+});
+
+test("reads legacy and queue snapshots and keeps a retried enqueue addressed to its original chat", async () => {
+  const store = createChatStore();
+  const unsubscribe = store.subscribe(() => {});
+  await vi.waitFor(() => expect(store.getSnapshot().ready).toBe(true));
+  const queue = {
+    requestId: "slot",
+    token: "current",
+    entries: [],
+    attempt: null,
+    editing: null,
+    error: null,
+    ready: true,
+    awaitingEnd: false,
+    stopping: false,
+    manual: false,
+    changedTargets: false,
+    failed: false,
+    closing: false,
+    canStop: false,
+    canResume: false,
+  };
+  change({
+    ...session,
+    revision: 2,
+    chats: session.chats.map((chat) => (chat.id === "A" ? { ...chat, queue } : chat)),
+  });
+  await vi.waitFor(() => expect(store.getSnapshot().session?.chats[0]?.queue).toEqual(queue));
+  const command = { kind: "enqueue", requestId: queue.requestId, text: "one" } as const;
+  queueCommand.mockRejectedValueOnce(new Error("lost"));
+  await expect(store.queueCommand("A", command)).rejects.toThrow("lost");
+  change({
+    ...session,
+    revision: 3,
+    chats: session.chats.map((chat) =>
+      chat.id === "A" ? { ...chat, queue: { ...queue, requestId: "next" } } : chat,
+    ),
+  });
+  await vi.waitFor(() => expect(store.getSnapshot().session?.revision).toBe(3));
+  await expect(store.queueCommand("A", command)).resolves.toEqual({ messageId: "message" });
+  expect(queueCommand.mock.calls).toEqual([
+    ["A", command],
+    ["A", command],
+  ]);
+  expect(sendMessage).not.toHaveBeenCalled();
+  unsubscribe();
 });

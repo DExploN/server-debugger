@@ -1,3 +1,4 @@
+import { isQueueReply } from "../../contracts/queue";
 import { isModelCatalog, isSessionIdentifier, isSessionView } from "../../contracts/session";
 import { isDiagnosticRefusal, isAgentSessionView, isChatList } from "../../contracts/agent";
 import type { Ide } from "../../contracts/session";
@@ -63,6 +64,11 @@ export const ide: Ide = {
   async checkChat(chatId) {
     if (!window.ide.checkChat) throw new Error("Missing self-check");
     await window.ide.checkChat(chatId);
+  },
+  async queueCommand(chatId, command) {
+    const reply = await window.ide.queueCommand(chatId, command);
+    if (!isQueueReply(reply, command)) throw new Error("Invalid queue reply");
+    return reply;
   },
   async sendMessage(chatId, text) {
     const id = await window.ide.sendMessage(chatId, text);

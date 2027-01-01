@@ -1,3 +1,4 @@
+import type { QueueCommand } from "../../../contracts/queue";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { Ide, SelectedModel, SessionView } from "../../../contracts/session";
 import { diagnosticMessage, ide } from "../../platform/ide";
@@ -180,6 +181,16 @@ export function createChatStore(api: Ide = ide) {
           return;
         }
         next = pending;
+      }
+    },
+    async queueCommand(chatId: string, command: QueueCommand) {
+      const sessionId = latest?.sessionId;
+      if (!latest?.chats.find((chat) => chat.id === chatId)?.queue)
+        throw new Error("Queue unavailable");
+      try {
+        return await api.queueCommand(chatId, command);
+      } finally {
+        if (latest?.sessionId === sessionId) await retry?.();
       }
     },
     async send(chatId: string) {

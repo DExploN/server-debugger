@@ -1,3 +1,4 @@
+import { isQueueCommand, isQueueReply } from "../contracts/queue";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
 import { randomUUID } from "node:crypto";
@@ -34,12 +35,15 @@ import type { ModelView, SessionView } from "../contracts/session";
 import { isTerminalAddress, isTerminalChat, isTerminalRead } from "../contracts/terminal";
 import { createTerminalExport } from "./terminal-export";
 
+type Agent = ReturnType<typeof createAgentSessions>;
+
 interface Services {
   webContents: WebContents;
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
   listModels?(this: void, signal: AbortSignal): Promise<readonly ModelView[]>;
-  agent?: Omit<ReturnType<typeof createAgentSessions>, "snapshot" | "sendSelection" | "queue">;
+  agent?: Pick<Agent, "checkChat" | "sendMessage" | "interrupt" | "resume" | "listChats"> &
+    Partial<Pick<Agent, "queueCommand" | "revokeDocument">>;
   approval?: ReturnType<typeof createWorkbenchApproval>;
   terminal?: Pick<Session["terminal"], "servers" | "read" | "subscribe">;
   exportTerminal?: ReturnType<typeof createTerminalExport>;
@@ -141,6 +145,7 @@ export function registerIpc({
     if (previous?.confirmed) {
       approval?.bind(false);
       actions.cancelContainerRequests?.();
+      agent?.revokeDocument?.(previous);
     }
     unsubscribe();
     unsubscribeTerminal();
@@ -552,6 +557,16 @@ export function registerIpc({
         return accepted;
       },
       "chatId",
+    ),
+    [sessionChannels.queueCommand]: serviceAction(
+      agent,
+      (service, { chatId, command }, _current, grant) => {
+        if (!isSessionIdentifier(chatId) || !isQueueCommand(command)) return denied;
+        const value = service.queueCommand?.(chatId, command, grant);
+        return isQueueReply(value, command) ? { ok: true, value } : denied;
+      },
+      "chatId",
+      "command",
     ),
     [sessionChannels.sendMessage]: serviceAction(
       agent,

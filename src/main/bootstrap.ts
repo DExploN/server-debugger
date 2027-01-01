@@ -267,7 +267,7 @@ export async function startDesktop(
             const current = agent.snapshot(chat.id);
             return {
               ...chat,
-              ...(current && { agent: current }),
+              ...(current && { agent: current, queue: agent.queue(chat.id).view() }),
             };
           }),
         };

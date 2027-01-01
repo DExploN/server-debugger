@@ -2,6 +2,8 @@ import { isPublishedPrompt } from "./approval.js";
 import type { ApprovalActions, WorkbenchPrompt } from "./approval.js";
 import { hasFields, isArrayOf, isSessionIdentifier, isSessionRevision } from "./shape.js";
 export { hasFields, isSessionIdentifier, isSessionRevision } from "./shape.js";
+import { isQueueView } from "./queue.js";
+import type { QueueCommand, QueueReply, QueueView } from "./queue.js";
 import { isAgentSessionView } from "./agent.js";
 import type { AgentActions, AgentSessionView } from "./agent.js";
 import type { TerminalActions } from "./terminal";
@@ -31,6 +33,7 @@ export const sessionChannels = {
   unsubscribeTerminal: "session:unsubscribeTerminal:v1",
   terminalChange: "session:terminalChange:v1",
   checkChat: "session:checkChat:v1",
+  queueCommand: "session:queueCommand:v1",
   sendMessage: "session:sendMessage:v1",
   interrupt: "session:interrupt:v1",
   resume: "session:resume:v1",
@@ -54,6 +57,7 @@ interface ChatView {
   readonly model?: SelectedModel;
   readonly serverIds: readonly string[];
   readonly containerRequests: readonly ContainerRequestView[];
+  readonly queue?: QueueView;
   readonly agent?: AgentSessionView;
   readonly prompts?: readonly Exclude<WorkbenchPrompt, { kind: "container" }>[];
 }
@@ -149,6 +153,7 @@ export interface SessionView {
 }
 
 export interface Ide extends AgentActions, ApprovalActions, TerminalActions {
+  queueCommand(chatId: string, command: QueueCommand): Promise<QueueReply>;
   snapshot(): Promise<SessionView>;
   onChange(cb: () => void): () => void;
   listModels(requestId: string): Promise<readonly ModelView[]>;
@@ -184,10 +189,11 @@ function isChat(value: unknown): value is ChatView {
     "title",
     "serverIds",
     "containerRequests",
-    ...(["agent", "prompts", "model"] as const).filter((key) => Object.hasOwn(value, key)),
+    ...(["agent", "prompts", "model", "queue"] as const).filter((key) => Object.hasOwn(value, key)),
   ] as const;
   return (
     hasFields(value, ...keys) &&
+    (!("queue" in value) || isQueueView(value.queue)) &&
     (!("agent" in value) || (isAgentSessionView(value.agent) && value.agent.chatId === value.id)) &&
     (!("prompts" in value) || isArrayOf(value.prompts, isPublishedPrompt, 64)) &&
     (!("model" in value) ||

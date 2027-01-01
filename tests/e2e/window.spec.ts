@@ -294,6 +294,7 @@ test("preserves access requests in one document and revokes them on reload", asy
       "onChange",
       "onTerminalChange",
       "openChat",
+      "queueCommand",
       "readTerminal",
       "replyFields",
       "replyPrompt",
@@ -399,6 +400,24 @@ test("preserves access requests in one document and revokes them on reload", asy
   ]);
   expect(next).toBe(true);
   expect((await page.evaluate(() => window.ide.snapshot())).chats).toEqual([assigned]);
+
+  await page.evaluate((chatId) => window.ide.sendMessage(chatId, "first"), id);
+  const requestId = (await page.evaluate(() => window.ide.snapshot())).chats[0]!.queue!.requestId;
+  const enqueue = () =>
+    page.evaluate(
+      ({ id, requestId }) =>
+        window.ide.queueCommand(id, { kind: "enqueue", requestId, text: "second" }),
+      { id, requestId },
+    );
+  const receipt = await enqueue();
+  expect(receipt).toEqual({ messageId: expect.any(String) });
+  await page.reload();
+  expect(await enqueue()).toEqual(receipt);
+  const history = (await page.evaluate(() => window.ide.snapshot())).chats[0]!.agent!.turns;
+  expect(history.map((turn) => turn.messages.map((message) => message.text))).toEqual([
+    ["first"],
+    ["second"],
+  ]);
 
   await page.evaluate((chatId) => window.ide.closeChat(chatId), id);
   expect((await page.evaluate(() => window.ide.snapshot())).chats).toEqual([]);

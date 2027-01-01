@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { expect, onTestFinished, vi } from "vitest";
-import { sessionChannels } from "../../src/contracts/session";
+import { sessionChannels, type SessionView } from "../../src/contracts/session";
 import { registerIpc } from "../../src/main/ipc";
 
 type Handler = (event: IpcMainInvokeEvent, payload: unknown, ...extra: unknown[]) => unknown;
@@ -67,7 +67,7 @@ export function setup(
     actions,
     ...(agent && { agent }),
     ...(listModels && { listModels }),
-    readSession: vi.fn(async () => view),
+    readSession: vi.fn(async (): Promise<SessionView> => view),
     onSessionChange(callback: () => void) {
       changes.on("change", callback);
       return () => {

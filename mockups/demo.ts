@@ -309,6 +309,9 @@ window.ide = {
     finishTurn(chat, "interrupted");
     notify();
   },
+  async queueCommand() {
+    return { error: "Очередь макета управляется на странице." };
+  },
   async sendMessage(chatId, text) {
     const chat = chats.get(chatId)!;
     const target = chat.serverIds.find((id) => text.includes(id)) ?? chat.serverIds[0]!;

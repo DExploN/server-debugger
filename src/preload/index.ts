@@ -1,3 +1,4 @@
+import { isQueueCommand, isQueueReply, type QueueReply } from "../contracts/queue";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import {
   isDiagnosticRefusal,
@@ -110,6 +111,7 @@ type BoundChannel =
       | "snapshot"
       | "openChat"
       | "listModels"
+      | "queueCommand"
       | "sendMessage"
       | "resume"
       | "listChats"
@@ -278,6 +280,15 @@ const ide: Ide = {
   async checkChat(chatId) {
     if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat ID");
     await mutate(sessionChannels.checkChat, { chatId });
+  },
+  async queueCommand(chatId, command) {
+    if (!isSessionIdentifier(chatId) || !isQueueCommand(command))
+      throw new TypeError("Invalid queue command");
+    return readAgent(
+      sessionChannels.queueCommand,
+      (value): value is QueueReply => isQueueReply(value, command),
+      { chatId, command },
+    );
   },
   async sendMessage(chatId, text) {
     if (!isSessionIdentifier(chatId) || !isAgentInput(text))

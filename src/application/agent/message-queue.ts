@@ -26,6 +26,7 @@ function sameAddress(a: Address, b: Address) {
 export function createMessageQueue(limits: Limits, nextId: () => string) {
   let entries: readonly Entry[] = [];
   let position = 0;
+  let token = nextId();
   let attempt: Attempt | undefined;
   let turn: Turn | undefined;
   let awaitingEnd = false;
@@ -47,11 +48,17 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
   }
 
   function replace(next: Entry[]) {
+    token = nextId();
     entries = next;
     if (!entries.length) {
       manual = !!stopping;
       changedTargets = failed = false;
     }
+  }
+
+  function clearEdit() {
+    token = nextId();
+    edit = undefined;
   }
 
   function unresolved() {
@@ -75,6 +82,8 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
     snapshot() {
       return {
         entries,
+        token,
+        edit,
         attempt,
         turn,
         awaitingEnd,
@@ -101,6 +110,7 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
 
     beginEdit(id: string, document: object) {
       if (edit || !entries.some((m) => m.id === id && m.status === "waiting")) return;
+      token = nextId();
       edit = { id, document };
       return edit;
     },
@@ -115,11 +125,11 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
     },
 
     cancel(token: NonNullable<typeof edit>) {
-      if (token === edit) edit = undefined;
+      if (token === edit) clearEdit();
     },
 
     revoke(document: object) {
-      if (edit?.document === document) edit = undefined;
+      if (edit?.document === document) clearEdit();
     },
 
     remove(id: string) {
@@ -184,44 +194,54 @@ export function createMessageQueue(limits: Limits, nextId: () => string) {
     },
 
     attachTurn(address: Address, turnId: string) {
-      if (!turn && !attempt) turn = { ...address, turnId };
+      if (!turn && !attempt) {
+        token = nextId();
+        turn = { ...address, turnId };
+      }
     },
 
     finish(current: Turn, outcome: "completed" | "interrupted" | "failed") {
       if (current !== turn) return;
+      token = nextId();
       turn = undefined;
       awaitingEnd = false;
       if (outcome === "failed" || (outcome === "interrupted" && !manual)) failed = !!entries.length;
     },
 
     fail() {
+      token = nextId();
       failed = !!entries.length;
     },
 
     stop() {
       if (stopping || (!attempt && !turn)) return;
       manual = true;
+      token = nextId();
       stopping = {};
       return stopping;
     },
 
-    stopped(token: object) {
-      if (token !== stopping || attempt || turn) return false;
+    stopped(stopToken: object) {
+      if (stopToken !== stopping || attempt || turn) return false;
+      token = nextId();
       stopping = undefined;
       if (!entries.length) manual = false;
       return true;
     },
 
     targetsChanged() {
+      token = nextId();
       changedTargets = !!entries.length;
     },
 
     setClosing(value: boolean) {
+      token = nextId();
       closing = value;
     },
 
     resume(ready: boolean) {
       if (!ready || stopping || closing || edit || unresolved() || !entries.length) return false;
+      token = nextId();
       manual = changedTargets = failed = false;
       return true;
     },

@@ -1,3 +1,11 @@
+import {
+  createAgentSessions,
+  type AgentConnection,
+  type InputDelivery,
+} from "../../src/application/agent/session";
+import { createSession } from "../../src/application/session";
+import { targets } from "../fixtures/session";
+import { isQueueView } from "../../src/contracts/queue";
 import { expect, test, vi } from "vitest";
 import { isPromptDecision, isPublishedPrompt } from "../../src/contracts/approval";
 import type { registerIpc } from "../../src/main/ipc";
@@ -364,4 +372,135 @@ test("server settings validate their document and reject a stale async edit", as
   expect(await pending).toEqual(denied);
   expect(committed).not.toHaveBeenCalled();
   expect(await invoke("applyServers", { ...second, settings })).toEqual(accepted);
+});
+
+test("queue receipts survive reload and stale operations cannot affect another attempt", async () => {
+  const session = createSession(targets, "local");
+  const chatId = session.openChat("A");
+  const other = session.openChat("B");
+  session.setServers(chatId, ["prod"]);
+  session.setServers(other, ["stage"]);
+  const first = Promise.withResolvers<InputDelivery>();
+  const second = Promise.withResolvers<InputDelivery>();
+  const closed = Promise.withResolvers<void>();
+  const deliver = vi
+    .fn<AgentConnection["deliver"]>()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  const agent = createAgentSessions(
+    session,
+    async () => ({
+      threadId: "private-thread",
+      ephemeral: true,
+      closed: closed.promise,
+      close: async () => closed.resolve(),
+      fitsInput: () => true,
+      deliver,
+      check: async () => {},
+      onEvent: () => () => {},
+      startTurn: async () => {
+        throw new Error("Unexpected legacy send");
+      },
+      interrupt: async () => {},
+    }),
+    () => true,
+    { workspace: "/test/workspace", version: "0.180.0", refusal: () => undefined },
+  );
+  await agent.checkChat!(chatId);
+  agent.queue(other);
+  const { bind, invoke, startNavigation, commitNavigation, readSession, contents } = setup(agent);
+  const queue = agent.queue(chatId);
+  readSession.mockImplementation(async () => {
+    const snapshot = session.snapshot();
+    return {
+      ...snapshot,
+      chats: snapshot.chats.map((chat) => ({
+        ...chat,
+        agent: agent.snapshot(chat.id)!,
+        queue: agent.queue(chat.id).view(),
+      })),
+    };
+  });
+  const old = await bind("old");
+  const send = (command: object, grant = old) =>
+    invoke("queueCommand", { ...grant, chatId, command });
+  const request = { kind: "enqueue", requestId: queue.view().requestId, text: "one" };
+  const payload = { ...old, chatId, command: request };
+  expect(await invoke("queueCommand", payload, frame(42, contents.mainFrame))).toEqual(denied);
+  for (const extra of [
+    { threadId: "private-thread" },
+    { allow: true },
+    { text: " " },
+    { text: "x".repeat(32769) },
+  ])
+    expect(await send({ ...request, ...extra })).toEqual(denied);
+  expect(await invoke("queueCommand", { ...payload, chatId: other })).toEqual(denied);
+  expect(deliver).not.toHaveBeenCalled();
+  const [lost, receipt] = await Promise.all([send(request), send(request)]);
+  const sending = queue.view();
+  expect(receipt).toEqual({ ok: true, value: { messageId: sending.entries[0]!.id } });
+  expect(receipt).toEqual(lost);
+  expect(sending).toMatchObject({ attempt: { kind: "start" }, canStop: true });
+  expect(isQueueView({ ...sending, attempt: queue.snapshot().attempt })).toBe(false);
+  expect(await send({ ...request, text: "two" })).toEqual(denied);
+  const next = { ...request, requestId: sending.requestId, text: "two" };
+  await send(next);
+  const id = queue.view().entries[1]!.id;
+  const edit = { kind: "edit", id, token: queue.view().token };
+  const applied = { ok: true, value: { applied: true } };
+  expect(await send(edit)).toEqual(applied);
+  const save = { kind: "save", id, text: "wrong", token: queue.view().token };
+  startNavigation();
+  commitNavigation();
+  const fresh = await bind("fresh");
+  expect(await send(save)).toEqual(denied);
+  expect(await send(save, fresh)).toEqual(denied);
+  expect(await send(next, fresh)).toEqual({ ok: true, value: { messageId: id } });
+  expect(await send(request, fresh)).toEqual(denied);
+  expect(await invoke("snapshot", fresh)).toMatchObject({
+    ok: true,
+    value: {
+      chats: [
+        {
+          queue: {
+            editing: null,
+            entries: [
+              { text: "one", status: "sending" },
+              { text: "two", status: "waiting" },
+            ],
+          },
+        },
+        { id: other },
+      ],
+    },
+  });
+  expect(deliver).toHaveBeenCalledTimes(1);
+  const waiting = queue.view();
+  first.resolve({ status: "accepted", turn: { id: "T", status: "completed", messages: [] } });
+  await first.promise;
+  expect(deliver).toHaveBeenCalledTimes(2);
+  expect(await send({ ...edit, token: waiting.token }, fresh)).toEqual(denied);
+  expect(await send({ ...edit, token: queue.view().token }, fresh)).toEqual(denied);
+  expect(await send({ kind: "stop", token: waiting.token }, fresh)).toEqual(denied);
+  expect(await send({ kind: "stop", token: queue.view().token }, fresh)).toEqual(applied);
+  expect(queue.view()).toMatchObject({ stopping: true, canStop: false });
+  second.resolve({ status: "unknown" });
+  await second.promise;
+  const retry = { kind: "retry", id, token: queue.view().token };
+  expect(await send(retry, fresh)).toEqual(applied);
+  expect(await send(retry, fresh)).toEqual(denied);
+  const resume = { kind: "resume", token: queue.view().token };
+  expect(queue.view().canResume).toBe(true);
+  const stale = { ...request, requestId: queue.view().requestId };
+  session.setServers(chatId, ["stage"]);
+  session.setServers(chatId, ["prod"]);
+  expect(await send(resume, fresh)).toEqual(denied);
+  expect(await send(stale, fresh)).toEqual(denied);
+  expect(await send({ kind: "remove", id, token: retry.token }, fresh)).toEqual(denied);
+  expect(await send({ kind: "remove", id, token: queue.view().token }, fresh)).toEqual(applied);
+  expect(deliver).toHaveBeenCalledTimes(2);
+  expect(agent.snapshot(chatId)?.turns[0]?.messages).toEqual([
+    { id: sending.entries[0]!.id, text: "one", role: "user", complete: true },
+  ]);
+  await session.close();
 });

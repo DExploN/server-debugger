@@ -6,6 +6,7 @@ import type {
   AgentTurn,
   TurnId,
 } from "../../contracts/agent.js";
+import type { QueueCommand, QueueReply, QueueView } from "../../contracts/queue.js";
 import type { SelectedModel } from "../../contracts/session.js";
 import type { ResultDisclosure } from "../../contracts/results.js";
 import { createMessageQueue } from "./message-queue.js";
@@ -83,6 +84,8 @@ type Attempt = NonNullable<ReturnType<Queue["snapshot"]>["attempt"]>;
 type Chat = {
   context: Scope;
   queue: Queue;
+  requestId: string;
+  receipt?: { requestId: string; text: string; reply: QueueReply };
   targets: readonly string[];
   fitsInput?: AgentConnection["fitsInput"];
   stop?: object | undefined;
@@ -211,6 +214,7 @@ export function createAgentSessions(
         targets.some((id) => !chat.targets.includes(id))
       ) {
         chat.targets = targets;
+        chat.requestId = nextId();
         chat.queue.targetsChanged();
       }
     }
@@ -267,6 +271,7 @@ export function createAgentSessions(
       chat = {
         context: scope,
         queue,
+        requestId: nextId(),
         targets: [...desktop.authorizedTargets(desktop.scope(scope.chatId))],
         busy: false,
         partial: false,
@@ -637,6 +642,48 @@ export function createAgentSessions(
       return result;
     }
     return {
+      view(): QueueView {
+        const {
+          entries,
+          token,
+          attempt,
+          turn,
+          editing,
+          awaitingEnd,
+          stopping,
+          manual,
+          changedTargets,
+          failed,
+          closing,
+        } = model.snapshot();
+        const available = ready(chat);
+        return {
+          entries,
+          token,
+          requestId: chat.requestId,
+          attempt: attempt
+            ? { id: attempt.attemptId, kind: attempt.turn ? "steer" : "start" }
+            : null,
+          editing: editing ?? null,
+          error: chat.error ?? null,
+          ready: available,
+          awaitingEnd,
+          stopping,
+          manual,
+          changedTargets,
+          failed,
+          closing,
+          canStop: !stopping && !!(turn || attempt),
+          canResume:
+            available &&
+            (manual || changedTargets || failed) &&
+            !stopping &&
+            !closing &&
+            !editing &&
+            entries.length > 0 &&
+            !entries.some((entry) => entry.status === "unknown"),
+        };
+      },
       snapshot: () => ({ ...model.snapshot(), error: chat.error, ready: ready(chat) }),
       enqueue(text: string): ReturnType<Queue["enqueue"]> {
         if (!ready(chat) || typeof text !== "string") return { error: "Чат не готов к отправке." };
@@ -665,8 +712,63 @@ export function createAgentSessions(
     };
   }
 
+  function queueCommand(
+    chatId: ChatId,
+    command: QueueCommand,
+    document: object,
+  ): QueueReply | undefined {
+    const chat = chats.get(chatId);
+    if (!chat || chat.context.signal.revoked) return;
+    const actions = queue(chatId);
+    if (command.kind === "enqueue") {
+      const { requestId, text } = command;
+      const previous = chat.receipt;
+      if (previous?.requestId === requestId)
+        return previous.text === text ? previous.reply : undefined;
+      if (requestId !== chat.requestId) return;
+      // Consume the slot before enqueue can synchronously invalidate the session.
+      chat.requestId = nextId();
+      const result = actions.enqueue(text);
+      const reply = result.message ? { messageId: result.message.id } : { error: result.error };
+      chat.receipt = { requestId, text, reply };
+      if (result.error && !ready(chat)) desktop.invalidate();
+      return reply;
+    }
+    const { token, edit } = chat.queue.snapshot();
+    if (command.token !== token) return;
+    const applied = { applied: true } as const;
+    switch (command.kind) {
+      case "edit":
+        return actions.beginEdit(command.id, document) && applied;
+      case "save":
+      case "cancel": {
+        if (!edit || edit.document !== document || edit.id !== command.id) return;
+        if (command.kind === "cancel") actions.cancel(edit);
+        else {
+          const error = actions.save(edit, command.text);
+          if (error) return { error };
+        }
+        return applied;
+      }
+      case "remove":
+        return actions.remove(command.id) ? applied : undefined;
+      case "retry":
+        return actions.retry(command.id) ? applied : undefined;
+      case "stop":
+        return actions.stop() ? applied : undefined;
+      case "resume":
+        return actions.view().canResume && actions.resume() ? applied : undefined;
+    }
+  }
+
   return {
     queue,
+    queueCommand,
+    revokeDocument(document: object) {
+      for (const [id, chat] of chats)
+        if (!chat.context.signal.revoked && chat.queue.snapshot().edit?.document === document)
+          queue(id).revoke(document);
+    },
     snapshot,
     ...(project && { checkChat }),
     async listChats() {

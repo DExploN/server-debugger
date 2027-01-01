@@ -76,7 +76,7 @@ function snapshot(): SessionView {
       const view = agent.snapshot(chat.id);
       return {
         ...chat,
-        ...(view && { agent: view }),
+        ...(view && { agent: view, queue: agent.queue(chat.id).view() }),
       };
     }),
   };
