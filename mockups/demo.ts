@@ -381,62 +381,8 @@ window.ide = {
   async replyFields() {},
 } satisfies Ide;
 
-// Прототип встраивается в заголовок активного чата только на странице макета.
-const indicator = document.querySelector<HTMLButtonElement>("#check-button")!;
-const dialog = document.querySelector<HTMLDialogElement>("#check-dialog")!;
-const retry = document.querySelector<HTMLButtonElement>("#check-retry")!;
-const labels = {
-  ready: "Проверка пройдена",
-  pending: "Идёт проверка…",
-  failed: "Проверка не пройдена",
-};
-const descriptions = {
-  ready: "Codex готов к работе. Проверка выполнена локально, без подключения к серверам.",
-  pending: "Проверяем вход в ChatGPT и ограничения Codex на этом компьютере.",
-  failed: "Не удалось подтвердить ограничения Codex. Отправка сообщений приостановлена.",
-};
-
-function activeChat() {
-  const id = document.querySelector<HTMLElement>("#messages")?.dataset.chatId;
-  return id ? chats.get(id) : undefined;
-}
-
-function showCheck(busy: boolean) {
-  const chat = activeChat();
-  const title = document.getElementById("title");
-  if (!chat || !title) {
-    dialog.close();
-    indicator.hidden = true;
-    return;
-  }
-  if (title.nextElementSibling !== indicator) title.after(indicator);
-  indicator.hidden = false;
-  const { status, version, workspace } = chat.check;
-  indicator.dataset.check = status;
-  indicator.title = "Самодиагностика чата · " + labels[status];
-  indicator.setAttribute("aria-label", indicator.title);
-  dialog.dataset.check = status;
-  document.getElementById("check-status")!.textContent = labels[status];
-  document.getElementById("check-description")!.textContent = descriptions[status];
-  document.getElementById("check-login")!.textContent = status === "pending" ? "Проверяется" : "Подтверждён";
-  document.getElementById("check-policy")!.textContent = {
-    pending: "Проверяются", ready: "Подтверждены", failed: "Не подтверждены",
-  }[status];
-  document.getElementById("check-version")!.textContent = "Codex " + version;
-  document.getElementById("check-workspace")!.textContent = workspace;
-
-  document.getElementById("check-busy")!.hidden = !busy;
-  retry.disabled = busy || status === "pending";
-  retry.textContent = status === "failed" ? "Повторить попытку" : "Повторить проверку";
-}
-
-indicator.onclick = () => dialog.showModal();
-retry.onclick = () => {
-  const chat = activeChat();
-  if (chat) checkChat(chat);
-};
 export const demo = {
-  chats, models, queueChat, openingChat, emptyChat, failedChat, showCheck, checkChat, command,
+  chats, models, queueChat, openingChat, emptyChat, failedChat, checkChat, command,
   cancel(chat: DemoChat) {
     chat.prompts = [];
     finishTurn(chat, "interrupted");

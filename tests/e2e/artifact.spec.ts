@@ -456,9 +456,41 @@ if (process.env.SD_PROJECT_CASE)
         await page.locator("button.new-chat").click({ timeout: 5000 });
         const input = page.getByRole("textbox", { name: "Сообщение" });
         await expect(input).toBeVisible();
-        const retry = page.getByRole("button", { name: "Повторить проверку" });
-        const passed = page.getByText("Проверка пройдена", { exact: true });
-        await expect(passed).toBeVisible();
+        const indicator = page.locator(".thread-header").getByRole("button", {
+          name: /^Самодиагностика чата · /,
+        });
+        const dialog = page.getByRole("dialog", { name: "Самодиагностика чата" });
+        const passed = "Самодиагностика чата · Проверка пройдена";
+        const failed = "Самодиагностика чата · Проверка не пройдена";
+        await expect(indicator).toHaveAccessibleName(passed);
+        await expect(indicator).toHaveAttribute("title", passed);
+        await expect(dialog).toHaveCount(0);
+        await indicator.press("Enter");
+        await expect(dialog.getByRole("status")).toHaveText("Проверка пройдена");
+        await expect(dialog).toContainText(workspace);
+        await expect(dialog.getByRole("button", { name: "Повторить проверку" })).toBeEnabled();
+        await dialog.getByRole("button", { name: "Закрыть" }).click();
+        await expect(indicator).toBeFocused();
+        await indicator.press("Space");
+        await expect(dialog).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(indicator).toBeFocused();
+
+        async function retry() {
+          await indicator.click();
+          await dialog.getByRole("button", { name: /^Повторить (попытку|проверку)$/ }).click();
+        }
+
+        async function refusal(reason: string) {
+          await expect(dialog.getByRole("alert")).toContainText(reason);
+          await expect(page.locator("body")).not.toContainText(
+            /private_name|secret-marker|user@example.test/,
+          );
+          await expect(indicator).toHaveAccessibleName(failed);
+          await expect(dialog.getByRole("status")).toHaveText("Проверка не пройдена");
+          await expect(dialog.getByRole("button", { name: "Повторить попытку" })).toBeEnabled();
+          await page.keyboard.press("Escape");
+        }
         const expected = configured
           ? { id: "alternate", effort: "high" }
           : { id: "fixture", effort: "medium" };
@@ -525,25 +557,20 @@ if (process.env.SD_PROJECT_CASE)
           const saved = join(project, "original");
           await rename(workspace, saved);
           await writeFile(workspace, "ordinary file");
-          await retry.click();
-          await expect(
-            page.getByRole("alert").filter({ hasText: "Рабочая папка «" + workspace + "»" }),
-          ).toBeVisible();
+          await retry();
+          await refusal("Рабочая папка «" + workspace + "»");
           await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeDisabled();
           await rm(workspace);
           await rename(saved, workspace);
           const local = join(workspace, ".codex/local.toml");
           await writeFile(local, '[mcp_servers.private_name]\nargs="secret-marker"');
-          await retry.click();
-          await expect(
-            page
-              .getByRole("alert")
-              .filter({ hasText: "workspace/.codex/local.toml — проверьте mcp_servers" }),
-          ).toBeVisible();
+          await retry();
+          await refusal("workspace/.codex/local.toml — проверьте mcp_servers");
           await expect(page.locator("body")).not.toContainText(/private_name|secret-marker/);
           await rm(local);
-          await retry.click();
-          await expect(passed).toBeVisible();
+          await retry();
+          await expect(indicator).toHaveAccessibleName(passed);
+          await page.keyboard.press("Escape");
           await rename(workspace, saved);
           await mkdir(bundle, { recursive: true });
           await mkdir(join(workspace, ".codex"));
@@ -552,11 +579,9 @@ if (process.env.SD_PROJECT_CASE)
           await expect.poll(inspectExternal).toBeUndefined();
           expect(await inspect("hostname")).toEqual(stock);
           await input.fill("workspace changed");
-          await retry.click();
+          await retry();
+          await refusal("Рабочая папка «" + workspace + "»");
           await input.press("Enter");
-          await expect(
-            page.getByRole("alert").filter({ hasText: "Рабочая папка «" + workspace + "»" }),
-          ).toBeVisible();
           await expect(input).toHaveValue("workspace changed");
           await expect(access(join(profile, "selection"))).rejects.toMatchObject({
             code: "ENOENT",
@@ -579,8 +604,8 @@ if (process.env.SD_PROJECT_CASE)
           if (marker === "trust") await writeFile(join(codex, "config.toml"), "");
           else if (marker === "readonly") await chmod(workspace, 0o500);
           else await writeFile(flag, "");
-          await retry.click();
-          await expect(page.getByRole("alert").filter({ hasText: reason })).toBeVisible();
+          await retry();
+          await refusal(reason);
           await input.press("Enter");
           await expect(page.getByRole("button", { name: "Отправить", exact: true })).toBeDisabled();
           await expect(page.locator("body")).not.toContainText("user@example.test");
@@ -598,15 +623,16 @@ if (process.env.SD_PROJECT_CASE)
             code: "ENOENT",
           });
         }
-        await retry.click();
-        await expect(passed).toBeVisible();
+        await retry();
+        await expect(indicator).toHaveAccessibleName(passed);
+        await page.keyboard.press("Escape");
         await expect(input).toHaveValue("test draft free");
         const checks = () => readFile(join(profile, "checks"), "utf8");
         const chatId = await page.evaluate(async () => (await window.ide.snapshot()).chats[0]!.id);
         const initial = await checks();
         await writeFile(join(workspace, ".codex/local.toml"), 'model_reasoning_effort="medium"');
         await expect.poll(checks).toBe(initial + "x");
-        await expect(passed).toBeVisible();
+        await expect(indicator).toHaveAccessibleName(passed);
         await page.evaluate(
           async ({ chatId, expected }) => {
             await window.ide.setModel(
@@ -620,9 +646,10 @@ if (process.env.SD_PROJECT_CASE)
         );
         const before = await checks();
         expect(before).toBe(initial + "x");
-        await retry.click();
+        await retry();
         await expect.poll(checks).toBe(before + "x");
-        await expect(passed).toBeVisible();
+        await expect(indicator).toHaveAccessibleName(passed);
+        await page.keyboard.press("Escape");
         await expect(access(join(profile, "selection"))).rejects.toMatchObject({ code: "ENOENT" });
         await input.press("Enter");
         await expect(input).toHaveValue("");

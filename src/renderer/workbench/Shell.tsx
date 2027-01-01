@@ -4,6 +4,7 @@ import {
   Chat,
   ChatStoreContext,
   Composer,
+  SelfCheck,
   Servers,
   createChatStore,
   useChatStore,
@@ -274,6 +275,7 @@ function Workbench() {
           <h1 id="title" className="clip" title={active?.title}>
             {active?.title ?? (opening ? "Новый чат" : "Server Debugger")}
           </h1>
+          {active && <SelfCheck key={viewId} chatId={active.id} />}
           {active && <Servers key={active.id} chatId={active.id} />}
           {active && (
             <button

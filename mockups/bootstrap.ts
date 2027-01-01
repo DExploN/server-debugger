@@ -2,7 +2,7 @@ import { demo } from "./demo";
 import { createElement as h, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal, flushSync } from "react-dom";
-import { ChatStoreContext, createChatStore, Servers } from "../src/renderer/features/chat/public";
+import { ChatStoreContext, createChatStore, SelfCheck, Servers } from "../src/renderer/features/chat/public";
 import { Terminal, type TerminalView } from "../src/renderer/features/terminal/public";
 import { Prompt } from "../src/renderer/features/approval/public";
 
@@ -12,7 +12,7 @@ const root = createRoot(element("root"));
 const panel = element("chat-panel");
 const views = new Map<string, TerminalView>();
 
-function display(id?: string) {
+function display(id?: string, busy = false) {
   const chat = id ? demo.chats.get(id) : undefined;
   if (!chat) {
     flushSync(() => root.render(null));
@@ -31,6 +31,7 @@ function display(id?: string) {
   const content = (toggle: ReactNode) => [
     h("div", { key: "slot", className: "chat-slot", ref: mount }),
     createPortal(toggle, element("terminalButton")),
+    createPortal(h(SelfCheck, { chatId, busy }), element("check-slot")),
     createPortal(h(Servers, { chatId }), element("servers")),
     createPortal(
       chat.prompts.map((prompt) =>

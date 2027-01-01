@@ -800,7 +800,9 @@ test("project chat sends a checked cat call through OpenSSH", async ({ profile }
     await page.getByRole("button", { name: "Серверы", exact: true }).click();
     await page.getByRole("checkbox", { name: "test-prod", exact: true }).check();
     await page.getByRole("button", { name: "Применить", exact: true }).click();
-    await expect(page.getByText("Проверка пройдена", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Самодиагностика чата · Проверка пройдена" }),
+    ).toBeVisible();
     expect(sshCommands(await readFile(trace, "utf8"))).toEqual([]);
     await page.getByRole("textbox", { name: "Сообщение" }).fill("Прочитай файл");
     await page.getByRole("button", { name: "Отправить", exact: true }).click();

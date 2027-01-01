@@ -229,6 +229,98 @@ svg {
   letter-spacing: -0.25px;
 }
 
+[data-check="ready"] {
+  --signal: #20965b;
+}
+
+[data-check="pending"] {
+  --signal: #9298a2;
+}
+
+[data-check="failed"] {
+  --signal: #d23b39;
+}
+
+.check-button {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-left: -9px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.check-button::before,
+.check-status::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--signal);
+}
+
+.check-button:is(:hover, :focus-visible)::before {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--signal) 14%, transparent);
+}
+
+.workbench-dialog:has(.check-details) {
+  width: min(460px, 94vw);
+}
+
+.check-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+}
+
+.check-details p {
+  margin: 6px 0 0;
+  color: var(--secondary);
+}
+
+.check-details dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 18px;
+  margin: 18px 0;
+  padding: 16px 0;
+  border-block: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.check-details dt {
+  color: var(--secondary);
+}
+
+.check-details dd {
+  margin: 0;
+}
+
+.check-details footer {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: 12px;
+}
+
+.check-details small {
+  color: var(--secondary);
+}
+
+@container (width < 425px) {
+  .terminal-chat .thread-header {
+    gap: 5px;
+    padding-inline: 4px;
+  }
+
+  .terminal-chat .terminal-toggle,
+  .terminal-chat .servers {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+}
+
 #thread {
   flex: 1;
   min-height: 0;

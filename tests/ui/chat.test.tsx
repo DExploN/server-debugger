@@ -497,3 +497,103 @@ test("a disconnected historical turn does not indicate waiting", async () => {
   expect(mount.querySelector(".chat-waiting")).toBeNull();
   expect(mount.textContent).toContain("Диагностика недоступна.");
 });
+
+test("self-check follows the active chat through retries and late replies", async () => {
+  const checkChat = vi.fn(async (_chatId: string) => {});
+  vi.stubGlobal("ide", { ...window.ide, checkChat });
+  const base = session.chats;
+  function show(status: "failed" | "pending" | "ready", busy = false) {
+    change({
+      ...session,
+      revision: session.revision + 1,
+      chats: base.map((chat) => ({
+        ...chat,
+        agent: {
+          chatId: chat.id,
+          availability: "connected",
+          partial: false,
+          turns:
+            busy && chat.id === "A" ? [{ id: "turn", status: "inProgress", messages: [] }] : [],
+          check: {
+            version: "0.180.0",
+            workspace: "/demo/workspace",
+            status: chat.id === "A" ? status : "failed",
+          },
+        },
+      })),
+    });
+  }
+  const indicator = (label: string) => button("Самодиагностика чата · " + label);
+  const details = () => document.querySelector("dialog");
+  const retry = () => button("Повторить проверку");
+  const send = () => button("Отправить");
+  await act(async () => root.render(<Shell />));
+  expect(mount.querySelector("[data-check]")).toBeNull();
+  await act(async () => show("failed"));
+  act(() => type("черновик A"));
+  expect(send().disabled).toBe(true);
+  act(() => indicator("Проверка не пройдена").click());
+  expect(details()?.textContent).toContain("Отправка заблокирована");
+  checkChat.mockRejectedValueOnce(new Error("private"));
+  await act(async () => button("Повторить попытку").click());
+  expect(details()?.textContent).toContain("Не удалось запустить проверку.");
+  expect(document.body.textContent).not.toContain("private");
+
+  const started = Promise.withResolvers<void>();
+  checkChat.mockReturnValueOnce(started.promise);
+  act(() => button("Повторить попытку").click());
+  act(() => button("Повторить попытку").click());
+  expect(checkChat.mock.calls).toEqual([["A"], ["A"]]);
+  await act(async () => show("pending"));
+  expect(indicator("Идёт проверка…").dataset.check).toBe("pending");
+  expect(details()?.textContent).toContain("Идёт проверка…");
+  expect(retry().disabled).toBe(true);
+  expect(send().disabled).toBe(true);
+  await act(async () => {
+    started.resolve();
+    show("ready");
+  });
+  expect(indicator("Проверка пройдена").dataset.check).toBe("ready");
+  expect(details()?.textContent).toContain("Проверка пройдена");
+  expect(draft().value).toBe("черновик A");
+  expect(send().disabled).toBe(false);
+  expect(sendMessage).not.toHaveBeenCalled();
+  const held = Promise.withResolvers<SessionView>();
+  snapshot.mockReturnValueOnce(held.promise);
+  await act(async () => change(session));
+  expect(retry().disabled).toBe(true);
+  await act(async () => held.resolve(session));
+  expect(retry().disabled).toBe(false);
+  await act(async () => show("ready", true));
+  expect(retry().disabled).toBe(true);
+  expect(details()?.textContent).toContain("Дождитесь завершения хода");
+  await act(async () => show("ready"));
+  act(() => button("Закрыть").click());
+  const sending = Promise.withResolvers<string>();
+  sendMessage.mockReturnValueOnce(sending.promise);
+  act(() => send().click());
+  act(() => indicator("Проверка пройдена").click());
+  expect(retry().disabled).toBe(true);
+  await act(async () => sending.resolve("turn"));
+  expect(retry().disabled).toBe(false);
+  const late = Promise.withResolvers<void>();
+  checkChat.mockReturnValueOnce(late.promise);
+  act(() => retry().click());
+  await act(async () => show("pending"));
+  act(() => button("Закрыть").click());
+  expect(indicator("Идёт проверка…").isConnected).toBe(true);
+  act(() => button("B").click());
+  act(() => type("черновик B"));
+  await act(async () =>
+    change({ ...session, revision: session.revision + 1, chats: session.chats.slice(1) }),
+  );
+  await act(async () => late.resolve());
+  expect(details()).toBeNull();
+  expect(indicator("Проверка не пройдена").dataset.check).toBe("failed");
+  expect(send().disabled).toBe(true);
+  expect(draft().value).toBe("черновик B");
+  act(() => indicator("Проверка не пройдена").click());
+  await act(async () => change({ ...session, revision: session.revision + 1, chats: [] }));
+  expect(details()).toBeNull();
+  expect(mount.querySelector("[data-check]")).toBeNull();
+});

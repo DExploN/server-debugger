@@ -4,75 +4,6 @@
   <title>Server Debugger · Очередь сообщений</title>
   <link rel="stylesheet" href="../src/renderer/ui/theme.css" />
   <style>
-    [data-check="ready"] {
-      --signal: #20965b;
-    }
-    [data-check="pending"] {
-      --signal: #9298a2;
-    }
-    [data-check="failed"] {
-      --signal: #d23b39;
-    }
-    #check-button {
-      flex: none;
-      width: 28px;
-      height: 28px;
-      margin-left: -9px;
-      padding: 0;
-      border-radius: 50%;
-    }
-    #check-button::before,
-    #check-status::before {
-      content: "";
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--signal);
-    }
-    #check-button:is(:hover, :focus-visible)::before {
-      box-shadow: 0 0 0 4px color-mix(in srgb, var(--signal) 14%, transparent);
-    }
-    #check-dialog {
-      width: min(460px, 94vw);
-    }
-    #check-dialog .dialog-title h2 {
-      margin: 0;
-    }
-    #check-status {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      font-weight: 600;
-    }
-    #check-dialog p {
-      margin: 6px 0 0;
-      color: var(--secondary);
-    }
-    #check-dialog dl {
-      display: grid;
-      grid-template-columns: auto 1fr;
-      gap: 10px 18px;
-      margin: 18px 0;
-      padding: 16px 0;
-      border-block: 1px solid var(--line);
-      font-size: 13px;
-    }
-    #check-dialog dt {
-      color: var(--secondary);
-    }
-    #check-dialog dd {
-      margin: 0;
-    }
-    #check-dialog footer {
-      display: flex;
-      align-items: center;
-      justify-content: end;
-      gap: 12px;
-    }
-    #check-dialog small {
-      color: var(--secondary);
-    }
-
     #root,
     .chat-slot {
       display: contents;
@@ -112,16 +43,6 @@
         padding: 5px;
       }
     }
-    @container (width < 425px) {
-      .terminal-toggle,
-      .servers {
-        padding-inline: 4px;
-        font-size: 12px;
-      }
-      .thread-header {
-        padding-inline: 4px;
-      }
-    }
     #thread {
       overflow-anchor: none;
     }
@@ -134,9 +55,8 @@
     #title {
       cursor: text;
     }
-    #check-button {
-      display: flex;
-      margin-left: -7px;
+    #check-slot {
+      display: contents;
     }
     #servers {
       margin-left: auto;
@@ -513,7 +433,7 @@
         <header class="thread-header">
           <button id="panel" class="icon-button" title="Список чатов"></button>
           <h1 class="clip" id="title" tabindex="0"></h1>
-          <button id="check-button" aria-haspopup="dialog" aria-controls="check-dialog"></button>
+          <span id="check-slot"></span>
           <span id="servers"></span><span class="clip" id="targets"></span
           ><span id="terminalButton"></span>
         </header>
@@ -553,38 +473,6 @@
       <button class="icon-button" id="cancel" title="Закрыть"></button>
     </div>
     <div class="dialog-body" id="body"></div>
-  </dialog>
-  <dialog id="check-dialog" class="workbench-dialog" aria-labelledby="check-title">
-    <form method="dialog" class="dialog-title">
-      <h2 id="check-title">Самодиагностика чата</h2>
-      <button class="icon-button" aria-label="Закрыть" autofocus>✕</button>
-    </form>
-    <div class="dialog-body">
-      <div role="status" id="check-status"></div>
-      <p id="check-description"></p>
-      <dl>
-        <dt>Вход в ChatGPT</dt>
-        <dd id="check-login"></dd>
-        <dt>Ограничения</dt>
-        <dd>
-          <span id="check-policy"></span><br />
-          <small
-            >Команды и дочерние процессы, SSH-клиенты, сеть, сокеты агента и ControlMaster, запись
-            файлов</small
-          >
-        </dd>
-        <dt>CLI</dt>
-        <dd id="check-version"></dd>
-        <dt>Профиль</dt>
-        <dd>diagnostic</dd>
-        <dt>Рабочая папка</dt>
-        <dd><code id="check-workspace"></code></dd>
-      </dl>
-      <footer>
-        <small id="check-busy">Дождитесь завершения хода</small>
-        <button id="check-retry" type="button" class="primary-action">Повторить проверку</button>
-      </footer>
-    </div>
   </dialog>
   <script defer src="../.local/mockup/chat.js"></script>
   <script>
@@ -1072,17 +960,15 @@
           "title",
           "servers",
           "terminalButton",
-          "check-button",
           "thread",
           "footer",
           "tools",
         ])
           $(id).hidden = !c;
         $("empty").hidden = !!c;
-        api.display(c?.id);
+        api.display(c?.id, c?.running);
         if (!c) return;
         $("messages").dataset.chatId = c.id;
-        api.showCheck(c.running);
         const focus = document.activeElement,
           editing = focus === $("edit") && focus,
           range = editing && [focus.selectionStart, focus.selectionEnd];
@@ -1099,19 +985,15 @@
               : '<div class="chat-message ' + role + '">' + esc(s) + "</div>",
           )
           .join("");
-        $("status").innerHTML = c.checking
-          ? api.chats.get(c.id).check.status === "failed"
-            ? "Самодиагностика не пройдена. Нажмите на индикатор в шапке."
-            : "Самодиагностика…"
-          : c.stopping
-            ? "Останавливаем агента…"
-            : c.running
-              ? dot(c) +
-                (c.approval ? "Ожидается согласование" : "Агент работает") +
-                (c.activeModel !== c.model ? " · " + c.activeModel : "")
-              : c.error
-                ? dot(c) + "Ошибка диагностики"
-                : "";
+        $("status").innerHTML = c.stopping
+          ? "Останавливаем агента…"
+          : c.running
+            ? dot(c) +
+              (c.approval ? "Ожидается согласование" : "Агент работает") +
+              (c.activeModel !== c.model ? " · " + c.activeModel : "")
+            : c.error
+              ? dot(c) + "Ошибка диагностики"
+              : "";
         $("stop").hidden = !c.running;
         $("stop").disabled = !!c.stopping;
         $("finish").disabled = !c.running || !!c.stopping;
