@@ -97,6 +97,9 @@ test("reject stale document", async () => {
   expect(await invoke("snapshot", original)).toEqual(denied);
   expect(await invoke("snapshot", fresh)).toEqual(snapshot);
   expect(readSession).toHaveBeenCalledTimes(2);
+  contents.emit("render-process-gone");
+  expect(await invoke("decideClose", { ...fresh, id: "old", confirm: true })).toEqual(denied);
+  expect(await invoke("snapshot", fresh)).toEqual(denied);
 });
 
 test("cancels the bound model request and rejects catalog replies from a replaced document", async () => {

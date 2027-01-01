@@ -2,7 +2,7 @@ import { isQueueCommand, isQueueReply } from "../contracts/queue";
 import { isFieldsReply, isPromptDecision } from "../contracts/approval";
 import type { createWorkbenchApproval } from "./approval";
 import { randomUUID } from "node:crypto";
-import { ipcMain } from "electron";
+import { dialog, ipcMain } from "electron";
 import type {
   BrowserWindow,
   Event,
@@ -744,10 +744,11 @@ export function attachSession(
   },
 ): Promise<void> {
   let bound = false;
+  let nativePrompt: AbortController | undefined;
   let pending: { request: CloseRequest; done: PromiseWithResolvers<void> } | undefined;
 
   function requestClose(chatId: string | null) {
-    if (pending || !bound) throw new Error("Close unavailable");
+    if (pending || (!bound && chatId !== null)) throw new Error("Close unavailable");
     const chats = session.snapshot().chats.filter((chat) => chatId === null || chat.id === chatId);
     if (chatId !== null && !chats.length) throw new Error("Unknown chat");
     let agents = 0;
@@ -759,8 +760,42 @@ export function attachSession(
     }
     const done = Promise.withResolvers<void>();
     pending = { request: { id: randomUUID(), chatId, agents, messages }, done };
-    session.invalidate();
+    if (bound) session.invalidate();
+    else
+      confirmExit(pending.request).catch((error: unknown) =>
+        console.error("Unable to close window", error),
+      );
     return done.promise;
+  }
+
+  async function confirmExit({ id, agents, messages }: CloseRequest) {
+    const controller = new AbortController();
+    nativePrompt = controller;
+    let confirm = false;
+    try {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "warning",
+        message: "Окно диагностики недоступно. Закрыть приложение?",
+        detail: [
+          "Не удаётся проверить черновики. Несохранённый текст может быть потерян.",
+          agents &&
+            `Активные агенты будут остановлены (${agents}). Уже отправленные SSH-команды могут продолжить работу.`,
+          messages && `Будут удалены сообщения из очереди (${messages}).`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        buttons: ["Отмена", "Закрыть приложение"],
+        defaultId: 0,
+        cancelId: 0,
+        signal: controller.signal,
+      });
+      confirm = response === 1;
+    } catch {
+      // A failed prompt must leave the window open for another attempt.
+    }
+    if (nativePrompt !== controller || win.isDestroyed()) return;
+    nativePrompt = undefined;
+    decide(id, confirm);
   }
 
   function decide(id: string, confirm: boolean) {
@@ -788,7 +823,7 @@ export function attachSession(
   win.on("close", (event) => {
     if (!session.snapshot().chats.length && !pending) return;
     event.preventDefault();
-    if (bound && !pending) void requestClose(null);
+    if (!pending) void requestClose(null);
   });
 
   const dispose = registerIpc({
@@ -797,7 +832,9 @@ export function attachSession(
       decide,
       bind(active) {
         bound = active;
-        if (!active && pending) decide(pending.request.id, false);
+        nativePrompt?.abort();
+        nativePrompt = undefined;
+        if (pending) decide(pending.request.id, false);
       },
     },
     webContents: win.webContents,

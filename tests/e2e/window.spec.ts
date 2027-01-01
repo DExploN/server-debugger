@@ -1015,3 +1015,57 @@ test("mockup uses the workbench for independent queues, reload and draft confirm
   await expect(queue.getByText("Отправить повторно")).toHaveCount(2);
   await expect(draft).toHaveValue("");
 });
+
+test("confirms exit in main after renderer loss without a new document", async ({ desktop }) => {
+  const page = await desktop.firstWindow();
+  const id = await page.evaluate(() => window.ide.openChat("Потеря окна"));
+  await desktop.evaluate((_, id) => desktopTest.holdTurn(id), id);
+  await page.evaluate(async (id) => {
+    await window.ide.setServers(id, ["stage"]);
+    await window.ide.sendMessage(id, "start");
+    const { requestId } = (await window.ide.snapshot()).chats[0]!.queue!;
+    await window.ide.queueCommand(id, { kind: "enqueue", requestId, text: "next" });
+  }, id);
+  await desktop.evaluate((_, id) => desktopTest.ownResource(id, "active"), id);
+  await page.getByRole("textbox", { name: "Сообщение" }).fill("черновик");
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  await expect(page.getByRole("dialog")).toContainText("черновики (1)");
+  const result = await desktop.evaluate(async ({ BrowserWindow, dialog, app }) => {
+    const win = BrowserWindow.getAllWindows()[0]!;
+    const gone = new Promise<void>((resolve) =>
+      win.webContents.once("render-process-gone", () => resolve()),
+    );
+    win.webContents.forcefullyCrashRenderer();
+    await gone;
+    const prompts: string[] = [];
+    const cancel = Promise.withResolvers<void>();
+    dialog.showMessageBox = async (_win: unknown, options?: Electron.MessageBoxOptions) => {
+      prompts.push(options?.detail ?? "");
+      if (prompts.length === 1) await cancel.promise;
+      return { response: prompts.length === 1 ? 0 : 1, checkboxChecked: false };
+    };
+    win.close();
+    app.quit();
+    cancel.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const cancelled =
+      !win.isDestroyed() &&
+      win.webContents.isCrashed() &&
+      desktopTest.resources().live.length === 1;
+    if (cancelled) app.quit();
+    return { cancelled, prompts };
+  });
+  expect(result.cancelled).toBe(true);
+  expect(result.prompts).toHaveLength(2);
+  for (const detail of result.prompts) {
+    expect(detail).toContain("агенты будут остановлены (1)");
+    expect(detail).toContain("из очереди (1)");
+    expect(detail).toContain("черновики");
+  }
+  await desktop.evaluate(() => desktopTest.waitForClosedSession());
+  expect(await desktop.evaluate(() => desktopTest.resources())).toEqual({
+    live: [],
+    released: ["active"],
+  });
+  expect(desktop.windows()).toHaveLength(0);
+});
