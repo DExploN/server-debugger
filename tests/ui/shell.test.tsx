@@ -97,7 +97,7 @@ test("chat selection uses identity when titles are identical", async () => {
   const chats = ["a", "b"].map((id) => ({ id, title, serverIds: [], containerRequests: [] }));
   session = { ...emptySession, chats };
   await act(async () => root.render(<Shell />));
-  const rows = document.querySelectorAll<HTMLButtonElement>("#chats button");
+  const rows = document.querySelectorAll<HTMLButtonElement>("#chats .sidebar-item");
   expect(rows).toHaveLength(2);
   expect(rows[0]?.getAttribute("aria-current")).toBe("true");
   await act(async () => rows[1]?.click());

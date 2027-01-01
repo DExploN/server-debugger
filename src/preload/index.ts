@@ -13,6 +13,7 @@ import {
   isModelCatalog,
   isServerSelection,
   isServerSettings,
+  isChatTitle,
   isSessionIdentifier,
   isSessionRevision,
   isSessionView,
@@ -103,6 +104,8 @@ type MutationChannel = (typeof sessionChannels)[
   | "decideTemplate"
   | "replyPrompt"
   | "replyFields"
+  | "renameChat"
+  | "decideClose"
   | "closeChat"
   | "checkChat"
   | "interrupt"];
@@ -389,6 +392,16 @@ const ide: Ide = {
     if (!isSessionIdentifier(id) || typeof allow !== "boolean")
       throw new TypeError("Invalid template decision");
     await mutate(sessionChannels.decideTemplate, { id, allow });
+  },
+  async renameChat(chatId, title) {
+    if (!isSessionIdentifier(chatId) || !isChatTitle(title))
+      throw new TypeError("Invalid chat title");
+    await mutate(sessionChannels.renameChat, { chatId, title });
+  },
+  async decideClose(id, confirm) {
+    if (!isSessionIdentifier(id) || typeof confirm !== "boolean")
+      throw new TypeError("Invalid close decision");
+    await mutate(sessionChannels.decideClose, { id, confirm });
   },
   async closeChat(chatId) {
     if (!isSessionIdentifier(chatId)) throw new TypeError("Invalid chat ID");

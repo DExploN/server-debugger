@@ -173,6 +173,27 @@ svg {
   font-size: 13.5px;
 }
 
+.chat-row {
+  position: relative;
+}
+
+.chat-row .sidebar-item {
+  padding-right: 38px;
+}
+
+.close-chat {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+
+.chat-row:hover .close-chat,
+.chat-row:focus-within .close-chat {
+  opacity: 1;
+}
+
 .sidebar-item.active {
   color: #194abb;
   background: #e6edff;
@@ -522,6 +543,7 @@ svg {
 }
 
 .dialog-title h2 {
+  overflow-wrap: anywhere;
   min-width: 0;
   font-size: 19px;
   letter-spacing: -0.45px;
@@ -535,6 +557,7 @@ svg {
   padding: 0 24px 22px;
 }
 
+.dialog-body input[type="text"],
 .dialog-body input[type="search"],
 .result-picker input[type="search"] {
   font-size: 14px;

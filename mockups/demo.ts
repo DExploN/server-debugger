@@ -269,6 +269,15 @@ window.ide = {
     chat.effort = effort;
     notify();
   },
+  async renameChat(chatId, title) {
+    const chat = chats.get(chatId);
+    if (!chat) throw new Error("Unknown chat");
+    chat.title = title;
+    notify();
+  },
+  async decideClose() {
+    throw new Error("The mockup handles confirmation locally");
+  },
   async closeChat(chatId) {
     chats.delete(chatId);
     terminal.closeChat(chatId);

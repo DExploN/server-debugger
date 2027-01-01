@@ -440,6 +440,7 @@ export function createAgentSessions(
     const chat = get(context);
     if (
       chat.busy ||
+      chat.queue.snapshot().closing ||
       chat.queue.snapshot().entries.length ||
       chat.stop ||
       (project && (chat.check?.status !== "ready" || !chat.link)) ||
@@ -451,7 +452,11 @@ export function createAgentSessions(
     chat.busy = true;
     try {
       chat.buffered = { events: [], textLength: 0 };
-      const permitted = () => authorized() && !context.signal.revoked && canSend(chatId);
+      const permitted = () =>
+        authorized() &&
+        !context.signal.revoked &&
+        !chat.queue.snapshot().closing &&
+        canSend(chatId);
       const link = chat.link ?? (await connect(chat, context, permitted, undefined, selection?.id));
       const connected = () => !context.signal.revoked && chat.link === link;
       if (!permitted() || !connected()) throw new Error("Chat unavailable");
@@ -465,6 +470,7 @@ export function createAgentSessions(
       mergeTurn(chat, turn);
       if (chat.turns.get(turn.id)?.status === "inProgress")
         chat.queue.attachTurn({ connection: link, threadId: link.port.threadId }, turn.id);
+      desktop.renameChat(chatId, text, true);
       return turn.id;
     } finally {
       chat.buffered = undefined;
@@ -532,6 +538,7 @@ export function createAgentSessions(
   }
 
   function recordInput(chat: Chat, turn: Turn, attempt: Attempt) {
+    desktop.renameChat(chat.context.chatId, attempt.messages[0]!.text, true);
     turn.localInput = true;
     for (const [id, item] of turn.items) {
       if (item.role !== "assistant" || item.complete) continue;
@@ -697,7 +704,14 @@ export function createAgentSessions(
       remove: (id: string) => change(() => model.remove(id)),
       retry: (id: string) => change(() => model.retry(id)),
       resume: () => change(() => model.resume(ready(chat))),
-      setClosing: (closing: boolean) => change(() => model.setClosing(closing)),
+      setClosing(closing: boolean) {
+        change(() => model.setClosing(closing));
+        const state = model.snapshot();
+        return {
+          active: !!(chat.buffered || state.attempt || state.stopping || state.turn),
+          messages: state.entries.length,
+        };
+      },
       stop() {
         return change(() => {
           const token = model.stop();
@@ -725,7 +739,7 @@ export function createAgentSessions(
       const previous = chat.receipt;
       if (previous?.requestId === requestId)
         return previous.text === text ? previous.reply : undefined;
-      if (requestId !== chat.requestId) return;
+      if (requestId !== chat.requestId || chat.queue.snapshot().closing) return;
       // Consume the slot before enqueue can synchronously invalidate the session.
       chat.requestId = nextId();
       const result = actions.enqueue(text);

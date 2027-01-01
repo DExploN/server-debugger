@@ -25,6 +25,8 @@ export const sessionChannels = {
   applyServers: "session:applyServers:v1",
   setServers: "session:setServers:v1",
   decideContainer: "session:decideContainer:v1",
+  renameChat: "session:renameChat:v1",
+  decideClose: "session:decideClose:v1",
   closeChat: "session:closeChat:v1",
   terminalServers: "session:terminalServers:v1",
   readTerminal: "session:readTerminal:v1",
@@ -145,7 +147,29 @@ interface TargetImportView {
   readonly servers: readonly ServerView[];
 }
 
+export interface CloseRequest {
+  readonly id: string;
+  readonly chatId: string | null;
+  readonly agents: number;
+  readonly messages: number;
+}
+
+export function isChatTitle(value: unknown): value is string {
+  return isSessionIdentifier(value) && value.length <= 120 && !/[\r\n]/u.test(value);
+}
+
+function isCloseRequest(value: unknown): value is CloseRequest {
+  return (
+    hasFields(value, "id", "chatId", "agents", "messages") &&
+    isSessionIdentifier(value.id) &&
+    (value.chatId === null || isSessionIdentifier(value.chatId)) &&
+    isSessionRevision(value.agents) &&
+    isSessionRevision(value.messages)
+  );
+}
+
 export interface SessionView {
+  readonly closeRequest?: CloseRequest;
   readonly sessionId: string;
   readonly revision: number;
   readonly chats: readonly ChatView[];
@@ -163,6 +187,8 @@ export interface Ide extends AgentActions, ApprovalActions, TerminalActions {
   applyServers(settings: ServerSettings): Promise<void>;
   setServers(chatId: string, serverIds: readonly string[], revision?: number): Promise<void>;
   decideContainer(requestId: string, allow: boolean): Promise<void>;
+  renameChat(chatId: string, title: string): Promise<void>;
+  decideClose(id: string, confirm: boolean): Promise<void>;
   closeChat(chatId: string): Promise<void>;
 }
 
@@ -237,7 +263,7 @@ function isTargetImport(value: unknown): value is TargetImportView {
 
 export function isSessionView(value: unknown): value is SessionView {
   if (value === null || typeof value !== "object") return false;
-  const keys = ["targetImport"] as const;
+  const keys = ["targetImport", "closeRequest"] as const;
   return (
     hasFields(
       value,
@@ -246,6 +272,7 @@ export function isSessionView(value: unknown): value is SessionView {
       "chats",
       ...keys.filter((key) => Object.hasOwn(value, key)),
     ) &&
+    (!Object.hasOwn(value, "closeRequest") || isCloseRequest(value.closeRequest)) &&
     (!Object.hasOwn(value, "targetImport") || isTargetImport(value.targetImport)) &&
     isSessionIdentifier(value.sessionId) &&
     isSessionRevision(value.revision) &&

@@ -114,6 +114,15 @@ function installDesktopSession(): void {
   desktopSession.on("will-download", (event) => event.preventDefault());
 }
 
+export function guardQuit(win: BrowserWindow) {
+  function beforeQuit(event: Electron.Event) {
+    event.preventDefault();
+    if (!win.isDestroyed()) win.close();
+  }
+  app.on("before-quit", beforeQuit);
+  return () => app.off("before-quit", beforeQuit);
+}
+
 export function openWindow(): BrowserWindow {
   if (!prepared || !app.isReady()) {
     throw new Error("Call prepareDesktop before ready and openWindow after ready");

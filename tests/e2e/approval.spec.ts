@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
-import { launchDesktop, test } from "./desktop-fixture";
+import { disposeDesktop, launchDesktop, test } from "./desktop-fixture";
 
 const riskText =
   "Не удалось проверить все действия скрипта. Он может изменить данные или обратиться к ресурсам, закрытым для этого чата. Подтверждение разрешит один запуск.";
@@ -65,7 +65,7 @@ test("legacy hostname alias editions require a fresh approval through the window
         Array<string>(3).fill("hostname"),
       );
     } finally {
-      await desktop.close();
+      await disposeDesktop(desktop);
     }
   }
 });
@@ -88,6 +88,10 @@ test("container restart needs chat-local access and exact-ID approval", async ({
   const command = page.getByRole("region", { name: "Согласование команды" });
   const button = (name: string) => page.getByRole("button", { name, exact: true });
 
+  await desktop.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900);
+  });
+  await page.locator("#chats").getByTitle("A", { exact: true }).click();
   await start(a, "restart-a");
   await expect(access).toContainText("1".repeat(64));
   await button("Разрешить доступ").click();
@@ -96,9 +100,6 @@ test("container restart needs chat-local access and exact-ID approval", async ({
   await button("Отмена").click();
   await settled("restart-a").toBe("denied");
 
-  await desktop.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0]?.setContentSize(1200, 900);
-  });
   await page.getByTitle("B", { exact: true }).click();
   await start(b, "restart-b");
   await expect(access).toBeVisible();

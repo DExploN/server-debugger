@@ -21,7 +21,7 @@ import { createSshCommands } from "../host/ssh/hostname";
 import { observeSshAliases } from "../host/ssh/import";
 import { openDiagnosticPlugins } from "./plugins";
 import { attachSession } from "./ipc";
-import { openWindow, prepareDesktop } from "./window";
+import { guardQuit, openWindow, prepareDesktop } from "./window";
 import shippedHostname from "./stock-plugins/hostname/plugin.json";
 import shippedCat from "./stock-plugins/cat/plugin.json";
 import shippedDf from "./stock-plugins/df/plugin.json";
@@ -237,6 +237,7 @@ export async function startDesktop(
     if (!startup.signal.aborted && error instanceof CodexError) console.warn(error.message);
   });
   const win = openWindow();
+  const allowQuit = guardQuit(win);
   win.once("closed", () => {
     startup.abort();
     aliases.close();
@@ -285,6 +286,7 @@ export async function startDesktop(
   }
   await closed.catch(() => {});
   await Promise.all([codex.close(), watcher && watcher.close(), plugins && plugins.close()]);
+  allowQuit();
   app.quit();
 }
 

@@ -186,6 +186,17 @@ test("chat commands require the current binding and validate their IPC arguments
       arguments: ["request-id", false],
     },
     {
+      port: "renameChat",
+      valid: { chatId: "chat-id", title: "Название" },
+      invalid: [
+        { chatId: "", title: "x" },
+        { chatId: "chat-id", title: " " },
+        { chatId: "chat-id", title: "x".repeat(121) },
+        { chatId: "chat-id", title: "a\nb" },
+      ],
+      arguments: ["chat-id", "Название"],
+    },
+    {
       port: "closeChat",
       valid: { chatId: "chat-id" },
       invalid: [{ chatId: null }, { chatId: "x".repeat(16_384) }],
@@ -376,8 +387,8 @@ test("server settings validate their document and reject a stale async edit", as
 
 test("queue receipts survive reload and stale operations cannot affect another attempt", async () => {
   const session = createSession(targets, "local");
-  const chatId = session.openChat("A");
-  const other = session.openChat("B");
+  const chatId = session.openChat("Новый чат");
+  const other = session.openChat("Новый чат");
   session.setServers(chatId, ["prod"]);
   session.setServers(other, ["stage"]);
   const first = Promise.withResolvers<InputDelivery>();
@@ -476,8 +487,10 @@ test("queue receipts survive reload and stale operations cannot affect another a
   });
   expect(deliver).toHaveBeenCalledTimes(1);
   const waiting = queue.view();
+  session.renameChat(chatId, "Вручную");
   first.resolve({ status: "accepted", turn: { id: "T", status: "completed", messages: [] } });
   await first.promise;
+  expect(session.snapshot().chats[0]?.title).toBe("Вручную");
   expect(deliver).toHaveBeenCalledTimes(2);
   expect(await send({ ...edit, token: waiting.token }, fresh)).toEqual(denied);
   expect(await send({ ...edit, token: queue.view().token }, fresh)).toEqual(denied);
@@ -502,5 +515,17 @@ test("queue receipts survive reload and stale operations cannot affect another a
   expect(agent.snapshot(chatId)?.turns[0]?.messages).toEqual([
     { id: sending.entries[0]!.id, text: "one", role: "user", complete: true },
   ]);
+  await agent.checkChat!(other);
+  const batch = agent.queue(other);
+  batch.setClosing(true);
+  batch.enqueue("first in batch");
+  batch.enqueue("last in batch");
+  expect(session.snapshot().chats[1]?.title).toBe("Новый чат");
+  deliver.mockResolvedValueOnce({
+    status: "accepted",
+    turn: { id: "batch", status: "completed", messages: [] },
+  });
+  batch.setClosing(false);
+  await vi.waitFor(() => expect(session.snapshot().chats[1]?.title).toBe("first in batch"));
   await session.close();
 });

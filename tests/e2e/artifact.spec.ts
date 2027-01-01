@@ -268,7 +268,13 @@ async function checkPackage(profile: string) {
       await serverButton.click();
       await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
       await page.getByRole("button", { name: "Закрыть", exact: true }).click();
-      await page.getByRole("button", { name: "Закрыть чат", exact: true }).click();
+      const second = await page.locator("#messages").getAttribute("data-chat-id");
+      if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
+      const row = page.locator(`#chats [data-chat-id="${second}"]`);
+      await row.hover();
+      await row.getByRole("button", { name: "Закрыть чат", exact: true }).click();
+      const drawerClose = page.getByRole("button", { name: "Закрыть список чатов" });
+      if (await drawerClose.isVisible()) await drawerClose.click();
       await expect.poll(async () => (await snapshot()).chats).toHaveLength(1);
       await rm(config);
       await expect.poll(async () => (await snapshot()).chats[0]?.serverIds).toEqual([]);
@@ -314,6 +320,9 @@ async function checkPackage(profile: string) {
         "wait for the product to exit after closing the window",
         async () => {
           await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+          const confirm = page.getByRole("dialog", { name: "Закрыть приложение?" });
+          await expect(confirm).toContainText("черновики (1)");
+          await confirm.getByRole("button", { name: "Закрыть приложение" }).click();
           expect(await exit).toEqual([0, null]);
         },
         { timeout: 6000 },

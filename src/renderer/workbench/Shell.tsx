@@ -28,7 +28,7 @@ export function Shell() {
 }
 
 function Workbench() {
-  const { session, ready, failed } = useSession();
+  const { session, ready, failed, drafts } = useSession();
   const { retry } = useChatStore();
   const imported = session?.targetImport;
   const status = failed
@@ -49,6 +49,9 @@ function Workbench() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
+  const [rename, setRename] = useState<{ id: string; title: string }>();
+  const [renameError, setRenameError] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const [opening, setOpening] = useState<{ id?: string }>();
   const [creating, setCreating] = useState(false);
   const [createFailure, setCreateFailure] = useState<string>();
@@ -65,10 +68,43 @@ function Workbench() {
 
   const drawerOpen = narrow && drawer;
   const sidebarVisible = narrow ? drawerOpen : wideSidebar;
-  const chats = session?.chats ?? [];
+  const chats = session?.chats.toReversed() ?? [];
+  const index = chats.findIndex((chat) => chat.id === selectedId);
   const active = opening
     ? chats.find(({ id }) => id === opening.id)
-    : (chats.find(({ id }) => id === selectedId) ?? chats[0]);
+    : chats[index < 0 ? Math.min(selectedIndex, chats.length - 1) : index];
+
+  if (session && !opening) {
+    if (selectedId !== active?.id) setSelectedId(active?.id);
+    if (index >= 0 && index !== selectedIndex) setSelectedIndex(index);
+  }
+
+  const request = session?.closeRequest;
+  const notes = request
+    ? session.chats.filter(
+        (chat) =>
+          (request.chatId === null || request.chatId === chat.id) &&
+          drafts.get(chat.id)?.text.trim(),
+      ).length
+    : 0;
+  const warn = request && (request.agents || request.messages || notes);
+  const requestId = request?.id;
+  const [warned, setWarned] = useState<string>();
+  if (warn && warned !== requestId) setWarned(requestId);
+  function decideClose(confirm: boolean) {
+    if (requestId)
+      ide.decideClose(requestId, confirm).catch(() => setError("Не удалось завершить закрытие."));
+  }
+  useLayoutEffect(() => {
+    if (requestId && !warn && warned !== requestId) {
+      ide.decideClose(requestId, true).catch(() => setError("Не удалось завершить закрытие."));
+    }
+  }, [requestId, warn, warned]);
+
+  function startRename(chat: SessionView["chats"][number]) {
+    setRenameError(false);
+    setRename({ id: chat.id, title: chat.title });
+  }
 
   if (opening && active && ready) {
     setSelectedId(active.id);
@@ -189,6 +225,10 @@ function Workbench() {
         aria-current={current ? "true" : undefined}
         title={chat.title}
         onClick={() => selectChat(chat.id)}
+        onDoubleClick={() => startRename(chat)}
+        onKeyDown={(event) => {
+          if (event.key === "F2") startRename(chat);
+        }}
         onFocus={(event) => {
           focusedChat.current = event.currentTarget;
         }}
@@ -246,6 +286,25 @@ function Workbench() {
     }
   }, [session, terminalViews]);
 
+  const newChat = (
+    <button
+      type="button"
+      className="new-chat"
+      disabled={!ready || changing || creating || !!opening}
+      onClick={() => {
+        createChat().catch((error: unknown) =>
+          setCreateFailure(
+            diagnosticMessage(error) ??
+              "Не удалось создать чат. Каталог моделей недоступен или пуст. Повторите попытку.",
+          ),
+        );
+      }}
+    >
+      <Icon name="new" />
+      Новый чат
+    </button>
+  );
+
   const createFeedback = creating ? (
     <p className="create-chat-feedback" role="status">
       Загружается каталог моделей для нового чата…
@@ -272,30 +331,26 @@ function Workbench() {
           >
             <Icon name="panel" />
           </button>
-          <h1 id="title" className="clip" title={active?.title}>
+          <h1
+            id="title"
+            className="clip"
+            title={active?.title}
+            tabIndex={active ? 0 : undefined}
+            onDoubleClick={() => active && startRename(active)}
+            onKeyDown={(event) => {
+              if (active && (event.key === "F2" || event.key === "Enter")) startRename(active);
+            }}
+          >
             {active?.title ?? (opening ? "Новый чат" : "Server Debugger")}
           </h1>
           {active && <SelfCheck key={viewId} chatId={active.id} />}
           {active && <Servers key={active.id} chatId={active.id} />}
-          {active && (
-            <button
-              type="button"
-              className="icon-button"
-              disabled={!ready || changing}
-              aria-label="Закрыть чат"
-              title="Закрыть чат"
-              onClick={() => {
-                closeChat(active.id).catch(() => setError("Не удалось закрыть чат."));
-              }}
-            >
-              <Icon name="close" />
-            </button>
-          )}
           {terminalToggle}
         </header>
         {!sidebarVisible && createFeedback}
         <div id="thread">
           <div id="messages" data-chat-id={active?.id} className="thread-width">
+            {!sidebarVisible && !active && !opening && newChat}
             {status && <p role="status">{status}</p>}
             {failed && (
               <button type="button" onClick={retry}>
@@ -342,22 +397,7 @@ function Workbench() {
             </button>
           )}
         </div>
-        <button
-          type="button"
-          className="new-chat"
-          disabled={!ready || changing || creating || !!opening}
-          onClick={() => {
-            createChat().catch((error: unknown) =>
-              setCreateFailure(
-                diagnosticMessage(error) ??
-                  "Не удалось создать чат. Каталог моделей недоступен или пуст. Повторите попытку.",
-              ),
-            );
-          }}
-        >
-          <Icon name="new" />
-          Новый чат
-        </button>
+        {sidebarVisible && newChat}
         {sidebarVisible && createFeedback}
         <button
           type="button"
@@ -373,7 +413,26 @@ function Workbench() {
         </button>
         <nav id="chats" aria-label="Чаты">
           {chats.length > 0 && <p className="chat-section">Диагностика</p>}
-          {chats.map(chatButton)}
+          {chats.map((chat) => (
+            <div key={chat.id} className="chat-row" data-chat-id={chat.id}>
+              {chatButton(chat)}
+              <button
+                type="button"
+                className="icon-button close-chat"
+                disabled={!ready || changing}
+                aria-label="Закрыть чат"
+                title="Закрыть чат"
+                onFocus={(event) => {
+                  focusedChat.current = event.currentTarget;
+                }}
+                onClick={() => {
+                  closeChat(chat.id).catch(() => setError("Не удалось закрыть чат."));
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          ))}
         </nav>
       </aside>
 
@@ -386,6 +445,36 @@ function Workbench() {
           thread()
         )}
       </main>
+
+      {rename && chats.some((chat) => chat.id === rename.id) && (
+        <Dialog title="Переименовать чат" onClose={() => setRename(undefined)}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!rename.title.trim()) return;
+              ide.renameChat(rename.id, rename.title.trim()).then(
+                () => setRename(undefined),
+                () => setRenameError(true),
+              );
+            }}
+          >
+            <input
+              type="text"
+              data-dialog-autofocus
+              aria-label="Название чата"
+              maxLength={120}
+              required
+              value={rename.title}
+              onFocus={(event) => event.currentTarget.select()}
+              onChange={(event) => setRename({ ...rename, title: event.currentTarget.value })}
+            />
+            {renameError && <p role="alert">Не удалось переименовать чат.</p>}
+            <button type="submit" disabled={!rename.title.trim()}>
+              Сохранить
+            </button>
+          </form>
+        </Dialog>
+      )}
 
       {searchOpen && (
         <Dialog
@@ -405,6 +494,31 @@ function Workbench() {
           <div className="search-results">
             {found.length ? found.map(chatButton) : <p role="status">Нет совпадений</p>}
           </div>
+        </Dialog>
+      )}
+      {request && warned === request.id && (
+        <Dialog
+          title={
+            request.chatId === null
+              ? "Закрыть приложение?"
+              : "Закрыть чат «" + chats.find((chat) => chat.id === request.chatId)?.title + "»?"
+          }
+          onClose={() => decideClose(false)}
+        >
+          {request.agents > 0 && (
+            <p>
+              Активные агенты будут остановлены ({request.agents}). Уже отправленные SSH-команды
+              могут продолжить работу.
+            </p>
+          )}
+          {request.messages > 0 && <p>Будут удалены сообщения из очереди ({request.messages}).</p>}
+          {notes > 0 && <p>Будут потеряны черновики ({notes}).</p>}
+          <button type="button" data-dialog-autofocus onClick={() => decideClose(false)}>
+            Отмена
+          </button>
+          <button type="button" onClick={() => decideClose(true)}>
+            {request.chatId === null ? "Закрыть приложение" : "Закрыть чат"}
+          </button>
         </Dialog>
       )}
     </div>

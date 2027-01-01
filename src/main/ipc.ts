@@ -22,6 +22,7 @@ import type { createAgentSessions } from "../application/agent/session";
 import type { Session } from "../application/session";
 import {
   hasFields,
+  isChatTitle,
   isModelCatalog,
   isServerSelection,
   isServerSettings,
@@ -31,7 +32,7 @@ import {
   sessionChannels,
   sessionVersion,
 } from "../contracts/session";
-import type { ModelView, SessionView } from "../contracts/session";
+import type { CloseRequest, ModelView, SessionView } from "../contracts/session";
 import { isTerminalAddress, isTerminalChat, isTerminalRead } from "../contracts/terminal";
 import { createTerminalExport } from "./terminal-export";
 
@@ -39,6 +40,11 @@ type Agent = ReturnType<typeof createAgentSessions>;
 
 interface Services {
   webContents: WebContents;
+  closing?: {
+    current(): CloseRequest | undefined;
+    decide(id: string, confirm: boolean): boolean;
+    bind(active: boolean): void;
+  };
   readSession(this: void): SessionView | Promise<SessionView>;
   onSessionChange(this: void, callback: () => void): () => void;
   listModels?(this: void, signal: AbortSignal): Promise<readonly ModelView[]>;
@@ -49,7 +55,13 @@ interface Services {
   exportTerminal?: ReturnType<typeof createTerminalExport>;
   actions: Pick<
     Session,
-    "openChat" | "updateModels" | "setModel" | "setServers" | "decideContainer" | "closeChat"
+    | "openChat"
+    | "renameChat"
+    | "updateModels"
+    | "setModel"
+    | "setServers"
+    | "decideContainer"
+    | "closeChat"
   > &
     Partial<Pick<Session, "cancelContainerRequests" | "applyServers">>;
 }
@@ -83,6 +95,7 @@ function isIdeUrl(url: string) {
 
 export function registerIpc({
   webContents,
+  closing,
   readSession,
   onSessionChange,
   listModels,
@@ -143,6 +156,7 @@ export function registerIpc({
     openingChat?.abort();
     exportRequest?.abort();
     if (previous?.confirmed) {
+      closing?.bind(false);
       approval?.bind(false);
       actions.cancelContainerRequests?.();
       agent?.revokeDocument?.(previous);
@@ -309,14 +323,16 @@ export function registerIpc({
         return denied;
       }
       binding.confirmed = true;
+      closing?.bind(true);
       approval?.bind(true);
       return accepted;
     },
     [sessionChannels.snapshot]: withBinding(async (frame, grant) => {
       try {
+        const closeRequest = closing?.current();
         const snapshot = await readSession();
         const chats = approval?.snapshot(snapshot.chats) ?? snapshot.chats;
-        const value = { ...snapshot, chats };
+        const value = { ...snapshot, chats, ...(closeRequest && { closeRequest }) };
         if (!authorize(grant, frame) || !isSessionView(value)) return denied;
         return { ok: true, value } as const;
       } catch {
@@ -378,13 +394,23 @@ export function registerIpc({
     [sessionChannels.openChat]: serviceAction(
       listModels,
       async (list, { title }, current) => {
-        if (!isSessionIdentifier(title) || (openingChat && !openingChat.signal.aborted))
+        if (
+          closing?.current() ||
+          !isSessionIdentifier(title) ||
+          (openingChat && !openingChat.signal.aborted)
+        )
           return denied;
         const controller = new AbortController();
         openingChat = controller;
         try {
           const models = await list(controller.signal);
-          if (!current() || controller.signal.aborted || !isModelCatalog(models) || !models.length)
+          if (
+            closing?.current() ||
+            !current() ||
+            controller.signal.aborted ||
+            !isModelCatalog(models) ||
+            !models.length
+          )
             return denied;
           actions.updateModels(models);
           const id = actions.openChat(title);
@@ -475,6 +501,22 @@ export function registerIpc({
       },
       "id",
       "allow",
+    ),
+    [sessionChannels.renameChat]: withAction(
+      ({ chatId, title }) => {
+        if (!isSessionIdentifier(chatId) || !isChatTitle(title)) return denied;
+        return complete(actions.renameChat(chatId, title));
+      },
+      "chatId",
+      "title",
+    ),
+    [sessionChannels.decideClose]: withAction(
+      ({ id, confirm }) => {
+        if (!isSessionIdentifier(id) || typeof confirm !== "boolean") return denied;
+        return closing?.decide(id, confirm) ? accepted : denied;
+      },
+      "id",
+      "confirm",
     ),
     [sessionChannels.closeChat]: withAction((value) => {
       if (!isSessionIdentifier(value.chatId)) return denied;
@@ -695,20 +737,78 @@ export function registerIpc({
 export function attachSession(
   win: BrowserWindow,
   session: Session,
-  overrides?: Partial<
-    Pick<Services, "readSession" | "onSessionChange" | "agent" | "listModels" | "approval">
-  >,
+  overrides: Partial<
+    Pick<Services, "readSession" | "onSessionChange" | "listModels" | "approval">
+  > & {
+    agent: Agent;
+  },
 ): Promise<void> {
+  let bound = false;
+  let pending: { request: CloseRequest; done: PromiseWithResolvers<void> } | undefined;
+
+  function requestClose(chatId: string | null) {
+    if (pending || !bound) throw new Error("Close unavailable");
+    const chats = session.snapshot().chats.filter((chat) => chatId === null || chat.id === chatId);
+    if (chatId !== null && !chats.length) throw new Error("Unknown chat");
+    let agents = 0;
+    let messages = 0;
+    for (const chat of chats) {
+      const state = overrides.agent.queue(chat.id).setClosing(true);
+      if (state.active) agents++;
+      messages += state.messages;
+    }
+    const done = Promise.withResolvers<void>();
+    pending = { request: { id: randomUUID(), chatId, agents, messages }, done };
+    session.invalidate();
+    return done.promise;
+  }
+
+  function decide(id: string, confirm: boolean) {
+    if (!pending || pending.request.id !== id) return false;
+    const {
+      request: { chatId },
+      done,
+    } = pending;
+    pending = undefined;
+    if (!confirm) {
+      for (const chat of session.snapshot().chats) {
+        if (chatId === null || chat.id === chatId) overrides.agent.queue(chat.id).setClosing(false);
+      }
+      session.invalidate();
+      done.resolve();
+    } else if (chatId !== null) {
+      done.resolve(session.closeChat(chatId));
+    } else {
+      done.resolve();
+      win.destroy();
+    }
+    return true;
+  }
+
+  win.on("close", (event) => {
+    if (!session.snapshot().chats.length && !pending) return;
+    event.preventDefault();
+    if (bound && !pending) void requestClose(null);
+  });
+
   const dispose = registerIpc({
+    closing: {
+      current: () => pending?.request,
+      decide,
+      bind(active) {
+        bound = active;
+        if (!active && pending) decide(pending.request.id, false);
+      },
+    },
     webContents: win.webContents,
-    readSession: overrides?.readSession ?? (() => session.snapshot()),
-    onSessionChange: overrides?.onSessionChange ?? ((callback) => session.onChange(callback)),
-    actions: session,
+    readSession: overrides.readSession ?? (() => session.snapshot()),
+    onSessionChange: overrides.onSessionChange ?? ((callback) => session.onChange(callback)),
+    actions: { ...session, closeChat: requestClose },
     terminal: session.terminal,
     exportTerminal: createTerminalExport(win, session.terminal),
-    ...(overrides?.agent && { agent: overrides.agent }),
-    ...(overrides?.listModels && { listModels: overrides.listModels }),
-    ...(overrides?.approval && { approval: overrides.approval }),
+    agent: overrides.agent,
+    ...(overrides.listModels && { listModels: overrides.listModels }),
+    ...(overrides.approval && { approval: overrides.approval }),
   });
   const closed = Promise.withResolvers<void>();
   win.once("closed", () => {

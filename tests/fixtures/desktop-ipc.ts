@@ -60,6 +60,7 @@ export function setup(
       async () => {},
     ),
     decideContainer: vi.fn(),
+    renameChat: vi.fn(),
     closeChat: vi.fn(() => Promise.resolve()),
   };
   const services = {

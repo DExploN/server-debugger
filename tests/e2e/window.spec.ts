@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { expect } from "@playwright/test";
 import type {} from "../../src/renderer/platform/ide";
 import { prod, stage } from "../fixtures/session";
-import { launchDesktop, privateDesktopEnv, test } from "./desktop-fixture";
+import { disposeDesktop, launchDesktop, privateDesktopEnv, test } from "./desktop-fixture";
 
 test("creates and switches models by chat, then restores the selection on reload", async ({
   desktop,
@@ -147,10 +147,12 @@ test("creates and switches models by chat, then restores the selection on reload
   await openNewChat();
   await expect(fixture).toBeVisible();
   if ((await sidebar.getAttribute("aria-expanded")) === "false") await sidebar.click();
-  await page.locator("#chats button").first().click();
+  const original = page.locator(`#chats [data-chat-id="${chat.id}"] .sidebar-item`);
+  await original.click();
   await expect(astra).toBeVisible();
   await expect(draft).toHaveValue(message);
   await page.reload();
+  await original.click();
   await expect(astra).toBeVisible();
   expect((await snapshot()).chats.map(({ model }) => [model?.id, model?.effort])).toEqual([
     ["astra", "high"],
@@ -285,6 +287,7 @@ test("preserves access requests in one document and revokes them on reload", asy
       "cancelModels",
       "checkChat",
       "closeChat",
+      "decideClose",
       "decideContainer",
       "decideTemplate",
       "exportTerminal",
@@ -296,6 +299,7 @@ test("preserves access requests in one document and revokes them on reload", asy
       "openChat",
       "queueCommand",
       "readTerminal",
+      "renameChat",
       "replyFields",
       "replyPrompt",
       "resume",
@@ -543,7 +547,7 @@ test("imported SSH aliases survive a read error and lose selection when removed"
       page.evaluate((chat) => window.ide.sendMessage(chat, "Нет целей"), id),
     ).rejects.toThrow();
   } finally {
-    await desktop.close();
+    await disposeDesktop(desktop);
   }
 });
 
@@ -599,4 +603,207 @@ test("refuses start:isolated without a profile before launching Electron", async
     stderr: expect.stringContaining("SD_PROFILE"),
   });
   expect(await readdir(home)).not.toContain("electron-started");
+});
+
+test("names, exports and closes chats by identity", async ({ desktop, profile }) => {
+  const page = await desktop.firstWindow();
+  await desktop.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1220, 850),
+  );
+  const rows = page.locator("#chats .chat-row");
+  const row = (id: string) => page.locator(`#chats [data-chat-id="${id}"]`);
+  const draft = page.getByRole("textbox", { name: "Сообщение" });
+  const thread = page.locator("#messages");
+  const snapshot = () => page.evaluate(() => window.ide.snapshot());
+  async function create() {
+    const before = await rows.count();
+    await page.locator(".new-chat").click();
+    await expect(rows).toHaveCount(before + 1);
+    const id = (await rows.first().getAttribute("data-chat-id"))!;
+    await expect(thread).toHaveAttribute("data-chat-id", id);
+    await page.evaluate((id) => window.ide.setServers(id, ["stage"]), id);
+    return id;
+  }
+  async function rename(name: string) {
+    const dialog = page.getByRole("dialog", { name: "Переименовать чат" });
+    await dialog.getByRole("textbox").fill(name);
+    await dialog.getByRole("button", { name: "Сохранить" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+  async function close(id: string) {
+    await row(id).hover();
+    await row(id).getByRole("button", { name: "Закрыть чат" }).click();
+  }
+  const a = await create();
+  await page.locator("#title").dblclick();
+  await rename("Проверка");
+  await page.evaluate((id) => window.ide.sendMessage(id, "другое название"), a);
+  await expect(page.locator("#title")).toHaveText("Проверка");
+  await draft.fill("черновик A");
+  const b = await create();
+  const prefix = "Тест " + "😀".repeat(45);
+  await page.evaluate(({ b, prefix }) => window.ide.sendMessage(b, prefix + " секрет"), {
+    b,
+    prefix,
+  });
+  await expect(page.locator("#title")).toHaveText(prefix);
+  await expect(row(b).locator(".clip")).toHaveText(prefix);
+  const c = await create();
+  await desktop.evaluate((_, b) => desktopTest.terminal(b, "stage"), b);
+  const path = join(profile, "chat.txt");
+  await desktop.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+    dialog.showSaveDialog = (_win: unknown, options?: Electron.SaveDialogOptions) => {
+      if (!/^stage_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.txt$/.test(options?.defaultPath ?? ""))
+        throw new Error("Invalid filename");
+      const save = Promise.withResolvers<{ canceled: boolean; filePath: string }>();
+      Reflect.set(globalThis, "saveChat", save.resolve);
+      return save.promise;
+    };
+  });
+  const address = { chatId: b, serverId: "stage", sessionId: (await snapshot()).sessionId };
+  const exporting = page.evaluate((address) => window.ide.exportTerminal(address), address);
+  await expect.poll(() => desktop.evaluate(() => Reflect.has(globalThis, "saveChat"))).toBe(true);
+  await row(b).locator(".sidebar-item").dblclick();
+  await rename("Проверка");
+  await desktop.evaluate((_, filePath) => {
+    const save = Reflect.get(globalThis, "saveChat") as (value: {
+      filePath: string;
+      canceled: boolean;
+    }) => void;
+    save({ filePath, canceled: false });
+  }, path);
+  await exporting;
+  expect(await readFile(path, "utf8")).toContain("\nChat: " + prefix + "\n");
+  expect(
+    await rows.evaluateAll((elements) => elements.map((el) => el.getAttribute("data-chat-id"))),
+  ).toEqual([c, b, a]);
+  await page.getByRole("button", { name: "Поиск" }).click();
+  await page.getByRole("searchbox").fill("провер");
+  const found = page.locator(".search-results button");
+  await expect(found).toHaveText(["Проверка", "Проверка"]);
+  await found.first().click();
+  await expect(thread).toHaveAttribute("data-chat-id", b);
+  await close(a);
+  const confirm = page.getByRole("dialog", { name: "Закрыть чат «Проверка»?" });
+  await expect(confirm).toContainText("черновики (1)");
+  await confirm.getByText("Отмена").click();
+  await expect(thread).toHaveAttribute("data-chat-id", b);
+  await close(b);
+  await expect(thread).toHaveAttribute("data-chat-id", a);
+  await expect(draft).toHaveValue("черновик A");
+  await close(a);
+  await confirm.getByRole("button", { name: "Закрыть чат" }).click();
+  await expect(thread).toHaveAttribute("data-chat-id", c);
+  const d = await create();
+  await close(c);
+  await expect(row(c)).toHaveCount(0);
+  await expect(thread).toHaveAttribute("data-chat-id", d);
+  await close(d);
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator(".new-chat")).toBeEnabled();
+  expect((await snapshot()).chats).toEqual([]);
+});
+
+test("guards queues through cancel, reload and application quit", async ({ desktop }) => {
+  const page = await desktop.firstWindow();
+  await desktop.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1220, 850),
+  );
+  const snapshot = () => page.evaluate(() => window.ide.snapshot());
+  const dialog = page.getByRole("dialog");
+  const quit = () => desktop.evaluate(({ app }) => app.quit());
+  const closeWindow = () =>
+    desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  const start = async (name: string) => {
+    const id = await page.evaluate((name) => window.ide.openChat(name), name);
+    await desktop.evaluate((_, id) => desktopTest.holdTurn(id), id);
+    await page.evaluate(async (id) => {
+      await window.ide.setServers(id, ["stage"]);
+      await window.ide.sendMessage(id, "start");
+    }, id);
+    return id;
+  };
+  const finish = (id: string) => desktop.evaluate((_, id) => desktopTest.finishTurn(id), id);
+  const queue = async (id: string) =>
+    (await snapshot()).chats.find((chat) => chat.id === id)!.queue!;
+  const enqueue = async (id: string) => {
+    const { requestId } = await queue(id);
+    await page.evaluate(
+      ({ id, requestId }) =>
+        window.ide.queueCommand(id, { kind: "enqueue", requestId, text: "next" }),
+      { id, requestId },
+    );
+    await expect.poll(async () => (await queue(id)).awaitingEnd).toBe(true);
+  };
+  const close = async (id: string) => {
+    const row = page.locator(`#chats [data-chat-id="${id}"]`);
+    await row.hover();
+    await row.locator(".close-chat").click();
+    await expect(dialog).toHaveCount(1);
+  };
+  const a = await start("А");
+  await close(a);
+  await expect(dialog).toContainText("агенты будут остановлены (1)");
+  await dialog.getByText("Отмена").click();
+  await enqueue(a);
+  const b = await start("Б");
+  await enqueue(b);
+  await close(a);
+  expect((await queue(a)).closing).toBe(true);
+  await finish(a);
+  await finish(b);
+  await expect.poll(async () => (await queue(b)).entries).toHaveLength(0);
+  expect((await queue(a)).entries).toHaveLength(1);
+  await dialog.getByText("Отмена").click();
+  await expect.poll(async () => (await queue(a)).entries).toHaveLength(0);
+
+  const c = await start("В");
+  await enqueue(c);
+  const { token } = await queue(c);
+  await page.evaluate(({ id, token }) => window.ide.queueCommand(id, { kind: "stop", token }), {
+    id: c,
+    token,
+  });
+  await finish(c);
+  await close(c);
+  await expect(dialog).toContainText("из очереди (1)");
+  await expect(dialog).not.toContainText("агенты");
+  const old = (await snapshot()).closeRequest!.id;
+  await page.reload();
+  await expect.poll(async () => (await queue(c)).closing).toBe(false);
+  expect((await queue(c)).manual).toBe(true);
+  const d = await start("Г");
+  await enqueue(d);
+  await page.getByRole("textbox", { name: "Сообщение" }).fill("текст");
+  await closeWindow();
+  await expect(dialog).toHaveAccessibleName("Закрыть приложение?");
+  const current = (await snapshot()).closeRequest!.id;
+  await quit();
+  await closeWindow();
+  await expect(page.evaluate((old) => window.ide.decideClose(old, true), old)).rejects.toThrow();
+  expect((await snapshot()).closeRequest!.id).toBe(current);
+  await expect(dialog).toContainText("агенты будут остановлены (1)");
+  await expect(dialog).toContainText("из очереди (2)");
+  await expect(dialog).toContainText("черновики (1)");
+  await finish(d);
+  await dialog.getByText("Отмена").click();
+  await expect.poll(async () => (await queue(d)).entries).toHaveLength(0);
+  expect(await queue(c)).toMatchObject({
+    closing: false,
+    manual: true,
+    entries: [{ text: "next" }],
+  });
+  const e = await start("Д");
+  await desktop.evaluate((_, id) => desktopTest.ownResource(id, "active"), e);
+  await quit();
+  await expect(dialog).toHaveAccessibleName("Закрыть приложение?");
+  await expect(dialog).toContainText("агенты будут остановлены (1)");
+  await dialog.getByRole("button", { name: "Закрыть приложение" }).click();
+  await desktop.evaluate(() => desktopTest.waitForClosedSession());
+  expect(await desktop.evaluate(() => desktopTest.resources())).toEqual({
+    live: [],
+    released: ["active"],
+  });
+  expect(desktop.windows()).toHaveLength(0);
 });

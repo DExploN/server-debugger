@@ -54,6 +54,14 @@ export async function launchDesktop(
   });
 }
 
+export async function disposeDesktop(desktop: ElectronApplication) {
+  await desktop.evaluate(async ({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) window.destroy();
+    await desktopTest.waitForClosedSession();
+  });
+  await desktop.close();
+}
+
 export const test = base.extend<{ profile: TestProfileDir; desktop: ElectronApplication }>({
   // oxlint-disable-next-line eslint/no-empty-pattern -- Playwright requires a destructured fixture parameter.
   profile: async ({}, provide) => {
@@ -72,7 +80,7 @@ export const test = base.extend<{ profile: TestProfileDir; desktop: ElectronAppl
     try {
       await provide(desktop);
     } finally {
-      await desktop.close();
+      await disposeDesktop(desktop);
     }
   },
 });

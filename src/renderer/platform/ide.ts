@@ -142,6 +142,14 @@ export const ide: Ide = {
     if ((await window.ide.decideTemplate(id, allow)) !== undefined)
       throw new Error("Invalid template decision response");
   },
+  async renameChat(chatId, title) {
+    if ((await window.ide.renameChat(chatId, title)) !== undefined)
+      throw new Error("Invalid rename response");
+  },
+  async decideClose(id, confirm) {
+    if ((await window.ide.decideClose(id, confirm)) !== undefined)
+      throw new Error("Invalid close decision response");
+  },
   async closeChat(chatId) {
     if ((await window.ide.closeChat(chatId)) !== undefined) {
       throw new Error("Invalid close chat response");

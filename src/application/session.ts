@@ -97,6 +97,7 @@ type Release = () => Promise<void>;
 export interface Session {
   readonly terminal: ReturnType<typeof createTerminalJournal<Scope>>;
   openChat(title: string): ChatId;
+  renameChat(id: ChatId, title: string, automatic?: boolean): void;
   updateModels(models: readonly ModelView[]): void;
   setModel(id: ChatId, modelId: string, effort: string): void;
   selectedModel(id: ChatId): SelectedModel | undefined;
@@ -352,7 +353,8 @@ export function createContainerRequests(
 }
 
 interface Chat {
-  readonly title: string;
+  title: string;
+  named: boolean;
   model?: SelectedModel;
   readonly grants: Grants;
   readonly approvals: Set<Listener>;
@@ -728,6 +730,7 @@ export function createSession(
       const state = newScope(id, 0);
       const chat: Chat = {
         title,
+        named: title !== "Новый чат",
         ...(model && { model }),
         grants: { serverIds: new Set(), containerDecisions: new Map() },
         scope: newScope(id, 0),
@@ -744,6 +747,16 @@ export function createSession(
       chats.set(id, chat);
       changed();
       return id;
+    },
+    renameChat(id, title, automatic = false) {
+      const chat = chats.get(id);
+      if (!chat) throw new Error("Chat unavailable");
+      if (automatic && chat.named) return;
+      chat.title = automatic
+        ? Array.from(title.trim().replace(/\s+/gu, " ")).slice(0, 50).join("")
+        : title.trim();
+      chat.named = true;
+      changed();
     },
     sudoEnabled: (id, group) => sudoGrants.get(id)?.[group] ?? false,
     sudoRevision(id, group) {

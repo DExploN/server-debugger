@@ -1,12 +1,12 @@
 import { desktopApproval } from "./desktop-approval";
-import { createAgentSessions } from "../../src/application/agent/session";
+import { createAgentSessions, type AgentEvent } from "../../src/application/agent/session";
 import { observeSshAliases } from "../../src/host/ssh/import";
 import { EventEmitter } from "node:events";
 import { app } from "electron";
 import { createSession } from "../../src/application/session";
 import type { SessionView } from "../../src/contracts/session";
 import { attachSession } from "../../src/main/ipc";
-import { openWindow, prepareDesktop } from "../../src/main/window";
+import { guardQuit, openWindow, prepareDesktop } from "../../src/main/window";
 import { targets } from "./session";
 
 const changes = new EventEmitter();
@@ -82,7 +82,25 @@ function snapshot(): SessionView {
   };
 }
 
+const holdTurns = new Set<string>();
+const listeners = new Map<string, (event: AgentEvent) => void>();
 const controls = {
+  holdTurn(id: string) {
+    holdTurns.add(id);
+  },
+  finishTurn(chatId: string) {
+    const turn = agent.snapshot(chatId)!.turns.at(-1)!;
+    listeners.get(chatId)!({
+      threadId: "thread-" + chatId,
+      kind: "turn",
+      turn: { ...turn, status: "completed" },
+    });
+  },
+  terminal(chatId: string, serverId: string) {
+    session.terminal
+      .begin(session.scope(chatId), serverId, "ssh")
+      ?.sent({ kind: "ssh", command: "exec hostname" });
+  },
   async refreshTargets() {
     await aliases?.refresh();
   },
@@ -170,7 +188,12 @@ app
           async close() {
             closed.resolve();
           },
-          onEvent: () => () => {},
+          onEvent(listener) {
+            listeners.set(scope.chatId, listener);
+            return () => {
+              listeners.delete(scope.chatId);
+            };
+          },
           async interrupt() {},
           fitsInput: () => true,
           async deliver(input, beforeWrite) {
@@ -187,7 +210,7 @@ app
             nextReplies.delete(scope.chatId);
             return {
               id,
-              status: "completed",
+              status: holdTurns.delete(scope.chatId) ? "inProgress" : "completed",
               messages: [
                 { id: `${id}-user`, role: "user", text, complete: true },
                 ...replies.map((reply, index) => ({
@@ -231,7 +254,11 @@ app
         };
       },
     });
-    const stopImport = () => aliases?.close();
+    const allowQuit = guardQuit(win);
+    const stopImport = () => {
+      aliases?.close();
+      allowQuit();
+    };
     void closing.then(stopImport, stopImport);
     await win.loadURL("app://ide/index.html");
   })
