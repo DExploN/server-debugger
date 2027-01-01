@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { projectLaunch, type ProjectSettings } from "./project.js";
-import { createTransport } from "./transport.js";
+import { codexFrameBytes, createTransport } from "./transport.js";
 import type { Transport } from "./transport.js";
 import { CodexVersionError, discoverCodex } from "./version.js";
 
@@ -92,7 +92,7 @@ export function projectContext(
       const transport = createTransport(
         child,
         {
-          maxFrameBytes: 1024 * 1024,
+          maxFrameBytes: codexFrameBytes,
           maxIncomingFrames: 8,
           maxOutgoingFrames: 8,
           requestTimeoutMs: 10000,

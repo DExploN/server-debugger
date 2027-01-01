@@ -6,6 +6,7 @@ type Message = { role: "assistant"; content: { type: "output_text"; text: string
 
 export async function fakeProvider(
   firstCall?: Call | ((request: unknown) => Call | Message | 400),
+  holdFirst?: (release: () => void) => void,
 ) {
   const requests: unknown[] = [];
   let connections = 0;
@@ -32,6 +33,10 @@ export async function fakeProvider(
     request.on("end", () => {
       const request: unknown = JSON.parse(body);
       requests.push(request);
+      if (holdFirst && requests.length === 1) holdFirst(() => respond(request));
+      else respond(request);
+    });
+    function respond(request: unknown) {
       const scripted =
         typeof firstCall === "function"
           ? firstCall(request)
@@ -76,7 +81,7 @@ export async function fakeProvider(
           JSON.stringify({ type: "response.completed", response: result }) +
           "\n\n",
       );
-    });
+    }
   });
   server.on("connection", () => connections++);
   server.on("upgrade", (_request, socket) => {

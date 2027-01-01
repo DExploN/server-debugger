@@ -1,3 +1,5 @@
+import { openAgent, verifyDiagnostic } from "../../src/host/codex/isolation";
+import { policyPeer, turn } from "../fixtures/codex/policy-peer";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createTransport } from "../../src/host/codex/transport";
 import {
@@ -540,3 +542,140 @@ test("a failed write releases the pending request", async () => {
   await failure;
   expect(vi.getTimerCount()).toBe(0);
 });
+
+const clarification = {
+  kind: "steer",
+  attemptId: "second",
+  expectedTurnId: "turn",
+  messages: ["one", "two"],
+} as const;
+
+async function activeSession() {
+  const connection = setup();
+  const { transport, peer } = connection;
+  await ready(connection);
+  const prepared = await policyPeer().context.prepare();
+  if (!prepared) throw new Error("missing launch");
+  const process = prepared.start();
+  const policy = process.transport;
+  process.transport = {
+    ...transport,
+    request: (frame, current) =>
+      frame.method.startsWith("turn/")
+        ? transport.request(frame, current)
+        : policy.request(frame, current),
+  };
+  const port = await openAgent({
+    async prepare() {
+      return { ...prepared, start: () => process };
+    },
+  });
+  onTestFinished(() => port.close());
+  const session = await verifyDiagnostic(port);
+  const start = session.deliver(
+    {
+      kind: "start",
+      attemptId: "first",
+      messages: ["first", "first"],
+      selection: { id: "model", effort: "medium" },
+    },
+    () => true,
+  );
+  await settleIO();
+  const frame = peer.frames().at(-1) as { id: number };
+  expect(frame).toMatchObject({
+    method: "turn/start",
+    params: {
+      threadId: "thread",
+      model: "model",
+      effort: "medium",
+      clientUserMessageId: "first",
+      input: [{ text: "first" }, { text: "first" }],
+    },
+  });
+  peer.sendFrame({ id: frame.id, result: { turn } });
+  await expect(start).resolves.toMatchObject({ status: "accepted", turn: { id: "turn" } });
+  const complete = () =>
+    peer.sendFrame({
+      method: "turn/completed",
+      params: { threadId: "thread", turn: { ...turn, status: "completed" } },
+    });
+  return { session, transport, peer, complete };
+}
+
+test("checks steer only at drain and suppresses revoked and stale input", async () => {
+  const { session, transport, peer, complete } = await activeSession();
+  expect(
+    session.fitsInput({ ...clarification, messages: Array(6).fill("\u0001".repeat(32768)) }),
+  ).toBe(false);
+  const check = vi.fn(() => false);
+  await expect(
+    session.deliver({ ...clarification, expectedTurnId: "old" }, check),
+  ).resolves.toEqual({ status: "unsent", reason: "stale" });
+  peer.holdWrites();
+  const gate = transport.request(accountRead);
+  const pending = session.deliver(clarification, check);
+  await settleIO();
+  expect(check).not.toHaveBeenCalled();
+  peer.sendFrame({ id: 1, result: accountResult });
+  await gate;
+  peer.releaseWrites();
+  await expect(pending).resolves.toEqual({ status: "unsent", reason: "revoked" });
+  expect(check).toHaveBeenCalledOnce();
+  peer.holdWrites();
+  const next = { ...accountRead, id: "gate" };
+  const blocking = transport.request(next);
+  const stale = session.deliver({ ...clarification, attemptId: "third" }, check);
+  await settleIO();
+  complete();
+  peer.sendFrame({ id: next.id, result: accountResult });
+  await blocking;
+  peer.releaseWrites();
+  await expect(stale).resolves.toEqual({ status: "unsent", reason: "stale" });
+  expect(check).toHaveBeenCalledOnce();
+  expect(peer.frames().slice(3)).toEqual([accountRead, next]);
+});
+
+test.each(["early", "late", "ended", "disconnect", "mismatch", "unrecognized"])(
+  "steer delivery with %s reply never starts a replacement",
+  async (mode) => {
+    const { session, peer, complete } = await activeSession();
+    const check = vi.fn(() => true);
+    const pending = session.deliver(clarification, check);
+    await settleIO();
+    expect(check).toHaveBeenCalledOnce();
+    const frame = peer.frames().at(-1) as { id: number };
+    expect(frame).toEqual({
+      id: frame.id,
+      method: "turn/steer",
+      params: {
+        threadId: "thread",
+        expectedTurnId: "turn",
+        clientUserMessageId: "second",
+        input: clarification.messages.map((text) => ({ type: "text", text, text_elements: [] })),
+      },
+    });
+    if (mode !== "early") complete();
+    if (mode === "disconnect") peer.eof();
+    else if (mode === "ended" || mode === "unrecognized")
+      peer.sendFrame({
+        id: frame.id,
+        error: {
+          code: -32600,
+          message: mode === "ended" ? "no active turn to steer" : "unexpected",
+        },
+      });
+    else
+      peer.sendFrame({ id: frame.id, result: { turnId: mode === "mismatch" ? "other" : "turn" } });
+    await expect(pending).resolves.toEqual(
+      mode === "ended"
+        ? { status: "unsent", reason: "ended" }
+        : mode === "early" || mode === "late"
+          ? { status: "accepted", turnId: "turn" }
+          : { status: "unknown" },
+    );
+    if (mode === "early") complete();
+    await settleIO();
+    expect(peer.frames()).toHaveLength(4);
+  },
+);

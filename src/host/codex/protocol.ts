@@ -69,6 +69,7 @@ type RequestParams = {
       });
   "thread/resume": ThreadOptions & { threadId: string };
   "turn/start": {
+    clientUserMessageId?: string;
     threadId: string;
     model?: string | null;
     effort?: string | null;
@@ -78,6 +79,12 @@ type RequestParams = {
     approvalsReviewer?: "user";
     sandboxPolicy?: { type: "readOnly"; networkAccess: false };
     environments?: readonly [];
+  };
+  "turn/steer": {
+    threadId: string;
+    clientUserMessageId?: string;
+    expectedTurnId: string;
+    input: readonly TextInput[];
   };
   "turn/interrupt": { threadId: string; turnId: string };
 };
@@ -382,6 +389,9 @@ export function decodeResult(method: ClientMethod, result: unknown): unknown {
     case "turn/start":
       check(isTurn(result.turn));
       break;
+    case "turn/steer":
+      check(string(result.turnId) && result.turnId.length > 0);
+      break;
     case "turn/interrupt":
       check(fields(result));
       break;
@@ -624,6 +634,7 @@ export function decodeRequest(frame: unknown, project = false, node?: string): C
           "model",
           "effort",
           "input",
+          "clientUserMessageId",
           "cwd",
           "approvalPolicy",
           "approvalsReviewer",
@@ -633,6 +644,7 @@ export function decodeRequest(frame: unknown, project = false, node?: string): C
           string(params.threadId) &&
           optional(params, "model", nullableString) &&
           optional(params, "effort", nullableString) &&
+          optional(params, "clientUserMessageId", string) &&
           Array.isArray(params.input) &&
           params.input.every(isTextInput) &&
           optional(params, "cwd", string) &&
@@ -648,6 +660,19 @@ export function decodeRequest(frame: unknown, project = false, node?: string): C
               value.type === "readOnly" &&
               value.networkAccess === false,
           ),
+      );
+      break;
+    case "turn/steer":
+      check(
+        fields(params, "threadId", "expectedTurnId", "input", "clientUserMessageId") &&
+          string(params.threadId) &&
+          params.threadId.length > 0 &&
+          string(params.expectedTurnId) &&
+          params.expectedTurnId.length > 0 &&
+          optional(params, "clientUserMessageId", string) &&
+          Array.isArray(params.input) &&
+          params.input.length > 0 &&
+          params.input.every(isTextInput),
       );
       break;
     case "turn/interrupt":

@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test } from "vitest";
-import { decodeFrame, decodeResult } from "../../src/host/codex/protocol";
+import { decodeFrame, decodeRequest, decodeResult } from "../../src/host/codex/protocol";
 import { createTransport } from "../../src/host/codex/transport";
 import {
   accountResult,
@@ -80,6 +80,7 @@ test.each([
   ],
   ["account/read", accountResult, { ...accountResult, requiresOpenaiAuth: "yes" }],
   ["turn/start", { turn }, { turn: { ...turn, status: "unknown" } }],
+  ["turn/steer", { turnId: "turn" }, { turnId: 42 }],
   ["turn/interrupt", {}, []],
 ] as const)("checks the result schema for %s", (method, valid, malformed) => {
   expect(() => decodeResult(method, valid)).not.toThrow();
@@ -184,4 +185,25 @@ test("v0.179.0 sends dynamic tools at thread/start and rejects them at thread/re
   peer.sendFrame(response);
   await expect(accepted).resolves.toEqual(response);
   expect(peer.frames()).toEqual([initialize, { method: "initialized" }, start]);
+});
+
+test("steer requires a target and only accepts ordered text without model or policy changes", () => {
+  const params = {
+    threadId: "thread",
+    expectedTurnId: "turn",
+    clientUserMessageId: "attempt",
+    input: ["one", "two"].map((text) => ({ type: "text", text, text_elements: [] })),
+  };
+  const frame = { id: 1, method: "turn/steer", params };
+  expect(decodeRequest(frame)).toEqual(frame);
+  for (const change of [
+    { expectedTurnId: "" },
+    { input: [] },
+    { input: [{ type: "image" }] },
+    { model: "other" },
+    { effort: "high" },
+    { approvalPolicy: "never" },
+  ]) {
+    expect(() => decodeRequest({ ...frame, params: { ...params, ...change } })).toThrow();
+  }
 });

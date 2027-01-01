@@ -2,7 +2,10 @@ import { diagnosticToml } from "../fixtures/codex/diagnostic.js";
 import { fixtureProject } from "../fixtures/codex/project.js";
 import { turn, sandbox, signedIn } from "../fixtures/codex/policy-peer.js";
 import { readCodexVersion } from "../../src/host/codex/version.js";
-import { spawnSync } from "node:child_process";
+import { createTransport } from "../../src/host/codex/transport.js";
+import { initialize } from "../fixtures/codex/peer.js";
+import { once } from "node:events";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -485,4 +488,119 @@ test("project catalog discards a pending reply after trust is withdrawn", async 
   expect(revoked).toBe(true);
   await port.closed;
   await expect(openAgent(context)).rejects.toThrow(settings.cwd);
+});
+
+test("pinned app server steers an active turn", async () => {
+  const received = Promise.withResolvers<() => void>();
+  const cwd = await scratch();
+  const model = await fakeProvider(undefined, received.resolve);
+  onTestFinished(() => model.close());
+  const child = spawn(
+    binary,
+    [
+      "app-server",
+      "-c",
+      'model_provider="fixture"',
+      "-c",
+      'model_providers.fixture={name="Fixture",wire_api="responses",base_url="' +
+        model.baseUrl +
+        '",requires_openai_auth=false}',
+    ],
+    { cwd, env: { HOME: cwd, CODEX_HOME: cwd, PATH: "/usr/bin:/bin" } },
+  );
+  child.stderr.resume();
+  const transport = createTransport(child, {
+    maxFrameBytes: 1048576,
+    maxIncomingFrames: 8,
+    maxOutgoingFrames: 8,
+    requestTimeoutMs: 3000,
+  });
+  const exited = once(child, "close");
+  onTestFinished(async () => {
+    transport.close();
+    child.kill("SIGKILL");
+    await exited;
+  });
+  await transport.request(initialize);
+  const thread = await transport.request({
+    id: 1,
+    method: "thread/start",
+    params: {
+      cwd,
+      model: "gpt-5.4",
+      approvalPolicy: "never",
+      sandbox: "read-only",
+      ephemeral: true,
+      environments: [],
+      baseInstructions: "fixture",
+      developerInstructions: "",
+      isolatedDynamicTools: true,
+      dynamicTools: [],
+    },
+  });
+  if ("error" in thread) throw new Error(thread.error.message);
+  const threadId = (thread.result as { thread: { id: string } }).thread.id;
+  const done = Promise.withResolvers<void>();
+  const echoes: unknown[] = [];
+  transport.onFrame((_, frame) => {
+    if ("method" in frame && frame.method === "item/completed") echoes.push(frame.params);
+    if ("method" in frame && frame.method === "turn/completed") done.resolve();
+  });
+  const start = await transport.request({
+    id: 2,
+    method: "turn/start",
+    params: {
+      threadId,
+      clientUserMessageId: "first",
+      input: [{ type: "text", text: "hello", text_elements: [] }],
+      environments: [],
+    },
+  });
+  if ("error" in start) throw new Error(start.error.message);
+  const { id } = (start.result as { turn: { id: string } }).turn;
+  const release = await received.promise;
+  const steer = (key: string, expectedTurnId: string) =>
+    transport.request({
+      id: key,
+      method: "turn/steer",
+      params: {
+        threadId,
+        clientUserMessageId: key,
+        expectedTurnId,
+        input: ["one", "two"].map((text) => ({ type: "text", text, text_elements: [] })),
+      },
+    });
+  await expect(steer("wrong", "wrong")).resolves.toMatchObject({
+    error: { code: -32600, message: "expected active turn id `wrong` but found `" + id + "`" },
+  });
+  await expect(steer("right", id)).resolves.toEqual({ id: "right", result: { turnId: id } });
+  release();
+  await done.promise;
+  await expect(steer("late", id)).resolves.toMatchObject({
+    error: { code: -32600, message: "no active turn to steer" },
+  });
+  expect(echoes).toMatchObject([
+    {
+      threadId,
+      turnId: id,
+      item: { type: "userMessage", clientId: "first", content: [{ text: "hello" }] },
+    },
+    {
+      threadId,
+      turnId: id,
+      item: { type: "userMessage", clientId: "right", content: [{ text: "one" }, { text: "two" }] },
+    },
+  ]);
+  expect(model.requests).toHaveLength(2);
+  expect(model.requests[1]).toMatchObject({
+    input: expect.arrayContaining([
+      expect.objectContaining({
+        role: "user",
+        content: [
+          { type: "input_text", text: "one" },
+          { type: "input_text", text: "two" },
+        ],
+      }),
+    ]),
+  });
 });

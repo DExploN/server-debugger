@@ -172,6 +172,10 @@ app
           },
           onEvent: () => () => {},
           async interrupt() {},
+          fitsInput: () => true,
+          deliver: async () => {
+            throw new Error("Unexpected packet");
+          },
           async startTurn(text, authorized) {
             if (!authorized()) throw new Error("Fixture turn denied");
             if (importing) diagnosticAliases.set(scope.chatId, session.selectedAliases(scope));

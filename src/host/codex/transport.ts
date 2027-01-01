@@ -14,6 +14,8 @@ import type { ClientRequest, IncomingFrame, RpcId, RpcReply } from "./protocol.j
 
 export type Stdio = { stdin: Writable; stdout: Readable; stderr: Readable };
 
+export const codexFrameBytes = 1024 * 1024;
+
 export type FrameLimits = {
   maxFrameBytes: number;
   maxIncomingFrames: number;

@@ -21,6 +21,10 @@ function peer(threadId = "thread", ephemeral = false) {
     ephemeral,
     closed: stopped.promise,
     close: async () => stopped.resolve(),
+    fitsInput: () => true,
+    deliver: async () => {
+      throw new Error("Unexpected packet");
+    },
     startTurn: vi.fn<AgentConnection["startTurn"]>(() => start.promise),
     interrupt,
     restore: vi.fn((_authorized: () => boolean) => restoring.promise),

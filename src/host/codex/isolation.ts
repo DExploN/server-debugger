@@ -1,8 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
-import type { AgentConnection } from "../../application/agent/session.js";
+import type {
+  AgentConnection,
+  AgentInput,
+  InputDelivery,
+} from "../../application/agent/session.js";
 import type { DiagnosticCatalog } from "../../application/agent/tools.js";
 import type { Scope } from "../../application/session.js";
-import { isAgentId, type DiagnosticRefusal } from "../../contracts/agent.js";
+import { codexFrameBytes } from "./transport.js";
+import {
+  isAgentId,
+  isAgentInput,
+  maxTurnMessages,
+  type DiagnosticRefusal,
+} from "../../contracts/agent.js";
 import { isSessionIdentifier, maxModels, type ModelView } from "../../contracts/session.js";
 import { attachDynamicTools, diagnosticTools } from "./dynamic.js";
 import { projectEvent, projectTurn, selectedTargetsPrefix } from "./history.js";
@@ -47,7 +57,7 @@ export class CodexError extends Error {
 }
 
 class TurnRefused extends CodexError {
-  constructor() {
+  constructor(readonly reason: "ended" | "stale" | "refused" = "refused") {
     super("TURN_FAILED");
   }
 }
@@ -184,13 +194,14 @@ export async function openAgent(
     request: OmitId<ClientRequest>,
     errorCode: ErrorCode,
     current?: () => boolean,
+    beforeWrite?: () => boolean,
   ) {
     if (closed || current?.() === false) throw new CodexError("DENIED");
     try {
       const frame = { ...request, id: nextId++ } as ClientRequest;
       const response: RpcReply = await transport.request(
         frame,
-        () => policy.current() && current?.() !== false,
+        () => policy.current() && current?.() !== false && beforeWrite?.() !== false,
       );
       if (!policy.current()) throw new CodexError("DENIED");
       if (response.id !== frame.id) throw new CodexError(errorCode);
@@ -200,7 +211,22 @@ export async function openAgent(
           response.error.message.includes("required MCP servers failed to initialize:")
         )
           throw new McpUnavailable();
-        if (request.method === "turn/start") throw new TurnRefused();
+        if (request.method === "turn/start" && response.error.code === -32602)
+          throw new TurnRefused();
+        if (request.method === "turn/steer" && response.error.code === -32600) {
+          const { message } = response.error;
+          if (message === "no active turn to steer") throw new TurnRefused("ended");
+          const prefix =
+            "expected active turn id `" + request.params.expectedTurnId + "` but found `";
+          const found = message.slice(prefix.length, -1);
+          if (
+            message === prefix + found + "`" &&
+            isAgentId(found) &&
+            !found.includes("`") &&
+            found !== request.params.expectedTurnId
+          )
+            throw new TurnRefused("stale");
+        }
         throw new CodexError(errorCode);
       }
       return record(decodeResult(frame.method, response.result));
@@ -475,7 +501,155 @@ export async function openAgent(
         active.earlyCompletions.add(turn.id);
       }
     });
-    let starting = false;
+    let sending = false;
+    function packet(batch: AgentInput, legacy = false) {
+      const aliases = binding?.tools.selectedAliases?.(binding.scope);
+      const docker = binding?.tools.dockerContext?.(binding.scope);
+      const texts = [...batch.messages];
+      if (aliases !== undefined) {
+        texts.push(
+          selectedTargetsPrefix +
+            JSON.stringify(aliases) +
+            (docker?.settings.some(({ sudo, revision }) => sudo || revision > 0)
+              ? `\nCurrent Docker sudo settings: ${JSON.stringify(docker.settings)}.`
+              : ""),
+        );
+      }
+      const common = {
+        threadId,
+        ...(!legacy && { clientUserMessageId: batch.attemptId }),
+        input: texts.map((text) => ({ type: "text" as const, text, text_elements: [] })),
+      };
+      const request =
+        batch.kind === "steer"
+          ? {
+              method: "turn/steer" as const,
+              params: { ...common, expectedTurnId: batch.expectedTurnId },
+            }
+          : {
+              method: "turn/start" as const,
+              params: {
+                ...common,
+                approvalPolicy: "never" as const,
+                ...(batch.selection && {
+                  model: batch.selection.id,
+                  effort: batch.selection.effort,
+                }),
+              },
+            };
+      return { request, docker };
+    }
+    function fitsInput(batch: AgentInput) {
+      if (
+        !isAgentId(batch.attemptId) ||
+        !Array.isArray(batch.messages) ||
+        !batch.messages.length ||
+        batch.messages.length > maxTurnMessages ||
+        !Array.from(batch.messages).every(isAgentInput) ||
+        (batch.kind !== "start" && (batch.kind !== "steer" || !isAgentId(batch.expectedTurnId)))
+      )
+        return false;
+      // Reserve the widest RPC ID before policy reads consume IDs.
+      return (
+        Buffer.byteLength(
+          JSON.stringify({ ...packet(batch).request, id: Number.MAX_SAFE_INTEGER }),
+        ) <= codexFrameBytes
+      );
+    }
+    async function send(
+      batch: AgentInput,
+      beforeWrite: () => boolean,
+      legacy = false,
+    ): Promise<InputDelivery> {
+      if (sending) return { status: "unsent", reason: "busy" };
+      if (closed || binding?.scope.signal.revoked)
+        return { status: "unsent", reason: "unavailable" };
+      if (!legacy && !fitsInput(batch)) return { status: "unsent", reason: "invalid" };
+      const steer = batch.kind === "steer";
+      const addressed = () => !steer || (active?.id === batch.expectedTurnId && !active.completed);
+      if (!addressed()) return { status: "unsent", reason: "stale" };
+      if (!steer && active && !active.completed) return { status: "unsent", reason: "busy" };
+      sending = true;
+      let writeAttempted = false;
+      let revoked = false;
+      const current = () => !closed && !binding?.scope.signal.revoked && addressed();
+      try {
+        await checkPolicy();
+        if (!current()) return { status: "unsent", reason: addressed() ? "unavailable" : "stale" };
+        const { request, docker } = packet(batch, legacy);
+        if (!steer) {
+          active = {
+            ...(docker && { dockerCurrent: docker.current }),
+            confirmation: Promise.withResolvers(),
+            completed: false,
+            earlyCompletions: new Set(),
+            current: () => !binding?.scope.signal.revoked && policy.current(),
+          };
+        }
+        const reply = await rpc(request, "TURN_FAILED", current, () => {
+          if (beforeWrite() !== true) {
+            revoked = true;
+            return false;
+          }
+          writeAttempted = true;
+          return true;
+        });
+        if (steer) {
+          if (reply.turnId !== batch.expectedTurnId) throw new CodexError("TURN_FAILED");
+          return { status: "accepted", turnId: batch.expectedTurnId };
+        }
+        const projected = projectTurn(reply.turn);
+        if (!projected) throw new CodexError("TURN_FAILED");
+        if (active) {
+          const { turn } = projected;
+          if (active.id !== undefined && active.id !== turn.id) {
+            throw new CodexError("TURN_FAILED");
+          }
+          active.completed ||= active.earlyCompletions.has(turn.id) || turn.status !== "inProgress";
+          active.earlyCompletions.clear();
+          if (!active.id && !active.completed) {
+            active.id = turn.id;
+            tools?.start(
+              turn.id,
+              active.confirmation.promise,
+              active.current,
+              active.dockerCurrent,
+            );
+          }
+          if (active.completed) tools?.end();
+          active.confirmation.resolve(!active.completed);
+        }
+        return { status: "accepted", turn: { ...projected.turn, partial: projected.partial } };
+      } catch (error) {
+        const conflictingStart =
+          !steer && writeAttempted && (active?.id !== undefined || active?.earlyCompletions.size);
+        if (!steer) {
+          active?.confirmation.resolve(false);
+          if (
+            (!writeAttempted || error instanceof TurnRefused) &&
+            active &&
+            !active.id &&
+            !active.earlyCompletions.size
+          ) {
+            active = undefined;
+          } else {
+            await port.close().catch(() => {});
+          }
+        } else if (!(error instanceof TurnRefused) && !revoked && addressed()) {
+          await port.close().catch(() => {});
+        }
+        if (legacy) throw error;
+        if (error instanceof TurnRefused && !conflictingStart)
+          return { status: "unsent", reason: error.reason };
+        if (writeAttempted) return { status: "unknown" };
+        return {
+          status: "unsent",
+          reason: revoked ? "revoked" : addressed() ? "unavailable" : "stale",
+        };
+      } finally {
+        sending = false;
+      }
+    }
     return Object.freeze({
       threadId,
       ephemeral: true,
@@ -518,96 +692,18 @@ export async function openAgent(
         if (requestedThread !== threadId || !current()) throw new CodexError("DENIED");
         await rpc({ method: "turn/interrupt", params: { threadId, turnId } }, "DENIED", current);
       },
+      fitsInput,
+      deliver: (batch: AgentInput, beforeWrite: () => boolean) =>
+        send(structuredClone(batch), beforeWrite),
       async startTurn(text: string, authorized = () => true, selection) {
-        if (
-          starting ||
-          closed ||
-          binding?.scope.signal.revoked ||
-          (active && !active.completed) ||
-          typeof text !== "string"
-        )
-          throw new CodexError("DENIED");
-        starting = true;
-        try {
-          await checkPolicy();
-          if (!authorized() || binding?.scope.signal.revoked) throw new CodexError("DENIED");
-          const aliases = binding?.tools.selectedAliases?.(binding.scope);
-          const docker = binding?.tools.dockerContext?.(binding.scope);
-          active = {
-            ...(docker && { dockerCurrent: docker.current }),
-            confirmation: Promise.withResolvers(),
-            completed: false,
-            earlyCompletions: new Set(),
-            current: () => !binding?.scope.signal.revoked && policy.current(),
-          };
-          const reply = await rpc(
-            {
-              method: "turn/start",
-              params: {
-                threadId,
-                ...(selection && { model: selection.id, effort: selection.effort }),
-                approvalPolicy: "never",
-                input: [
-                  { type: "text", text, text_elements: [] },
-                  ...(aliases === undefined
-                    ? []
-                    : [
-                        {
-                          type: "text" as const,
-                          text:
-                            selectedTargetsPrefix +
-                            JSON.stringify(aliases) +
-                            (docker?.settings.some(({ sudo, revision }) => sudo || revision > 0)
-                              ? `\nCurrent Docker sudo settings: ${JSON.stringify(docker.settings)}.`
-                              : ""),
-                          text_elements: [],
-                        },
-                      ]),
-                ],
-              },
-            },
-            "TURN_FAILED",
-            () => authorized() && !binding?.scope.signal.revoked,
-          );
-          const projected = projectTurn(reply.turn);
-          if (!projected) throw new CodexError("TURN_FAILED");
-          if (active) {
-            const { turn } = projected;
-            if (active.id !== undefined && active.id !== turn.id) {
-              throw new CodexError("TURN_FAILED");
-            }
-            active.completed ||=
-              active.earlyCompletions.has(turn.id) || turn.status !== "inProgress";
-            active.earlyCompletions.clear();
-            if (!active.id && !active.completed) {
-              active.id = turn.id;
-              tools?.start(
-                turn.id,
-                active.confirmation.promise,
-                active.current,
-                active.dockerCurrent,
-              );
-            }
-            if (active.completed) tools?.end();
-            active.confirmation.resolve(!active.completed);
-          }
-          return { ...projected.turn, partial: projected.partial };
-        } catch (error) {
-          active?.confirmation.resolve(false);
-          if (
-            error instanceof TurnRefused &&
-            active &&
-            !active.id &&
-            !active.earlyCompletions.size
-          ) {
-            active = undefined;
-          } else {
-            await port.close().catch(() => {});
-          }
-          throw error;
-        } finally {
-          starting = false;
-        }
+        if (typeof text !== "string") throw new CodexError("DENIED");
+        const result = await send(
+          { kind: "start", attemptId: "", messages: [text], ...(selection && { selection }) },
+          authorized,
+          true,
+        );
+        if (result.status !== "accepted" || !("turn" in result)) throw new CodexError("DENIED");
+        return result.turn;
       },
     });
   }

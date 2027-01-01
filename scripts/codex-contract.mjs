@@ -61,6 +61,8 @@ import type { ThreadStartResponse } from "./bindings/v2/ThreadStartResponse";
 import type { TurnCompletedNotification } from "./bindings/v2/TurnCompletedNotification";
 import type { TurnInterruptParams } from "./bindings/v2/TurnInterruptParams";
 import type { TurnInterruptResponse } from "./bindings/v2/TurnInterruptResponse";
+import type { TurnSteerParams } from "./bindings/v2/TurnSteerParams";
+import type { TurnSteerResponse } from "./bindings/v2/TurnSteerResponse";
 import type { TurnStartParams } from "./bindings/v2/TurnStartParams";
 import type { TurnStartResponse } from "./bindings/v2/TurnStartResponse";
 
@@ -140,7 +142,7 @@ const diagnosticThread = {
   Required<Pick<ThreadStartResponse, "isolatedDynamicTools" | "instructionSources" | "runtimeWorkspaceRoots">>;
 
 const turnStart = {
-  threadId, environments: [], approvalPolicy: "never", sandboxPolicy: { type: "readOnly", networkAccess: false },
+  threadId, clientUserMessageId: "first", environments: [], approvalPolicy: "never", sandboxPolicy: { type: "readOnly", networkAccess: false },
   input: [{ type: "text", text: "fixture", text_elements: [] }],
 } satisfies TurnStartParams;
 const turnResult = {
@@ -149,6 +151,8 @@ const turnResult = {
     status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null,
   },
 } satisfies TurnStartResponse;
+const steer = { threadId, clientUserMessageId: "second", expectedTurnId: turnId, input: turnStart.input } satisfies TurnSteerParams;
+const steered = { turnId } satisfies TurnSteerResponse;
 const turnInterrupt = { threadId, turnId } satisfies TurnInterruptParams;
 const interrupted = {} satisfies TurnInterruptResponse;
 const turnCompleted = {
@@ -169,6 +173,9 @@ const item = {
     type: "dynamicToolCall", id: call.callId, namespace: call.namespace, tool: call.tool,
     arguments: call.arguments, status: "inProgress", contentItems: null, success: null, durationMs: null,
   },
+} satisfies ItemStartedNotification;
+const echo = {
+  ...item, item: { type: "userMessage", id: "user", clientId: steer.clientUserMessageId, content: steer.input },
 } satisfies ItemStartedNotification;
 const completedItem = {
   threadId, turnId, completedAtMs: 0, item: { ...item.item, status: "failed" },

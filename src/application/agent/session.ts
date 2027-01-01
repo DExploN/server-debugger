@@ -16,7 +16,28 @@ export type AgentEvent = { threadId: string } & (
   | { kind: "delta"; turnId: TurnId; itemId: string; text: string }
 );
 
+export type AgentInput = Readonly<
+  {
+    attemptId: string;
+    messages: readonly string[];
+  } & (
+    | { kind: "start"; selection?: Pick<SelectedModel, "id" | "effort"> }
+    | { kind: "steer"; expectedTurnId: TurnId }
+  )
+>;
+
+export type InputDelivery =
+  | { status: "accepted"; turn: AgentTurn & { partial?: boolean } }
+  | { status: "accepted"; turnId: TurnId }
+  | {
+      status: "unsent";
+      reason: "invalid" | "busy" | "stale" | "revoked" | "unavailable" | "refused" | "ended";
+    }
+  | { status: "unknown" };
+
 export interface AgentConnection {
+  fitsInput(input: AgentInput): boolean;
+  deliver(input: AgentInput, beforeWrite: () => boolean): Promise<InputDelivery>;
   check?(): Promise<void>;
   readonly threadId: string;
   readonly ephemeral: boolean;
