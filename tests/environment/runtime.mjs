@@ -788,8 +788,8 @@ export function createRuntime(root, engine, controller, signal) {
         );
         for (const server of ["server-1", "server-2"]) {
           const log = await scope.exec(server, ["cat", sshLog]);
-          // The project window also reads one file from test-prod.
-          const expected = server === "server-1" ? 6 : 4;
+          // test-prod includes two protected reads and one project window read.
+          const expected = server === "server-1" ? 8 : 4;
           expect((log.match(/^Starting session: command /gm) ?? []).length === expected, "ASSERT");
         }
         const receipt = JSON.parse(

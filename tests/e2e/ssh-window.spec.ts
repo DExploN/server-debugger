@@ -76,7 +76,9 @@ function makeScript() {
       prompt: string,
       toolId: string,
       args: object,
-      finish: (value: ReturnType<typeof payload>) => string,
+      finish: (
+        value: ReturnType<typeof payload>,
+      ) => string | { args: object; finish: (value: ReturnType<typeof payload>) => string },
       steer = false,
     ) {
       next = (request) => {
@@ -112,7 +114,13 @@ function makeScript() {
           );
           next = (result) => {
             next = undefined;
-            return reply(finish(payload(result)));
+            const outcome = finish(payload(result));
+            if (typeof outcome === "string") return reply(outcome);
+            next = (retry) => {
+              next = undefined;
+              return reply(outcome.finish(payload(retry)));
+            };
+            return call("execute_tool", { toolId, revision, args: outcome.args });
           };
           return call("execute_tool", { toolId, revision, args });
         };
@@ -298,6 +306,8 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
     const markers = [
       ".env",
       readMarker,
+      "synthetic first",
+      "synthetic second",
       ...Object.values(effects),
       effectPath,
       purpose,
@@ -448,6 +458,14 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       }
       const warning = page.locator("fieldset").filter({ has: approve }).getByRole("alert");
       const promptIds = new Set<string>();
+      const pendingId = async () => {
+        const pending = (await snapshot()).chats.find(({ id }) => id === chat.id)?.prompts;
+        expect(pending).toHaveLength(1);
+        const id = pending![0]!.id;
+        expect(promptIds.has(id)).toBe(false);
+        promptIds.add(id);
+        return id;
+      };
       async function proposal(
         prompt: string,
         target: string,
@@ -485,11 +503,7 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
         await expect(page.getByText(`Сервер: ${target}`, { exact: true })).toBeVisible();
         if (stdin !== undefined)
           expect(await page.getByLabel("Стандартный ввод").textContent()).toBe(stdin);
-        const id = (await snapshot()).chats[0]?.prompts?.[0]?.id;
-        assert(id, "Expected a pending approval");
-        expect(promptIds.has(id)).toBe(false);
-        promptIds.add(id);
-        return id;
+        return pendingId();
       }
       const command = page.getByRole("textbox", { name: "Команда", exact: true });
       const revised = "namei -l /home/deploy/.ssh/deploy.pem";
@@ -574,9 +588,10 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       const withdrawn = await proposal(
         "Предложи запись",
         "test-stage",
-        `printf '%s\\n' '${effects.deny}' >> '${effectPath}'`,
+        `printf '%s\\n' '${effects.deny}' >> '${effectPath}' # .env`,
         "revoke",
       );
+      await expect(reasons).toContainText(".env");
       const clarification = "Вместо этого используй стандартный ввод";
       await proposal(clarification, "test-stage", approved, "allow", stdin, undefined, true);
       await expect(page.locator("#messages").getByText(clarification, { exact: true })).toHaveCount(
@@ -624,11 +639,12 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
       expect(other?.serverIds).toEqual([]);
       expect(other?.prompts ?? []).toEqual([]);
       expect(other?.agent?.turns ?? []).toEqual([]);
-      const otherJournal = await page.evaluate((address) => window.ide.terminalServers(address), {
-        sessionId: initial.sessionId,
-        chatId: neighbor,
-      });
-      expect(otherJournal.serverIds).toEqual([]);
+      const otherJournal = () =>
+        page.evaluate((address) => window.ide.terminalServers(address), {
+          sessionId: initial.sessionId,
+          chatId: neighbor,
+        });
+      expect((await otherJournal()).serverIds).toEqual([]);
       await commands.first().evaluate((node) => {
         const selection = window.getSelection()!;
         const range = document.createRange();
@@ -730,6 +746,76 @@ test("one packaged chat reads, agrees SSH effects and shows the server journal",
           cases.map(({ alias, command }) => ({ alias, command })),
         );
         expect(script.failures).toEqual([]);
+      });
+
+      await test.step("a permission error leads to a separately approved sudo read", async () => {
+        const target = "test-prod";
+        const path = "/opt/server-debugger-test/protected.env";
+        const args = { target, args: [path] };
+        const prompt = "Прочитай защищённую фикстуру";
+        const denied = `cat: ${path}: Permission denied\n`;
+        const content = "synthetic first\nsynthetic second\n";
+        const response = "Файл прочитан с sudo";
+        const settings = (await snapshot()).targetImport?.servers;
+        await tab(target).click();
+        const expectedTrace = sshCommands(await readFile(trace, "utf8"));
+        script.turn(prompt, "cat", args, (result) => {
+          assert.partialDeepStrictEqual(result, {
+            status: "error",
+            output: { code: 1, stderr: { value: denied } },
+          });
+          return {
+            args: { ...args, sudo: true },
+            finish(retry) {
+              assert.partialDeepStrictEqual(retry, {
+                status: "ok",
+                output: { code: 0, stdout: { value: content } },
+              });
+              return response;
+            },
+          };
+        });
+        await send(prompt);
+        const attempts = [
+          {
+            command: `exec cat -- '${path}'`,
+            stream: "Поток ошибок",
+            text: `stderr ${denied}`,
+            code: 1,
+          },
+          {
+            command: `exec sudo -n -k -- cat -- '${path}'`,
+            stream: "Стандартный вывод",
+            text: content,
+            code: 0,
+          },
+        ];
+        for (const [index, attempt] of attempts.entries()) {
+          const checked = page.getByLabel("Проверенная команда");
+          await expect(checked).toHaveText(attempt.command);
+          expect(await checked.textContent()).toBe(attempt.command);
+          await expect(reasons).toContainText(".env");
+          await expect(reasons).toContainText("cat");
+          await expect(reasons).not.toContainText("выключен");
+          await pendingId();
+          await expect(blocks).toHaveCount(4 + index);
+          expect(sshCommands(await readFile(trace, "utf8"))).toEqual(expectedTrace);
+          await approve.click();
+          expectedTrace.push({ alias: target, command: attempt.command });
+          await expect(blocks).toHaveCount(5 + index);
+          await expect(blocks.last().locator('[role="tooltip"]')).toContainText(
+            `Код завершения ${attempt.code}`,
+          );
+          expect(await commands.last().textContent()).toBe(attempt.command);
+          expect(await blocks.last().getByLabel(attempt.stream).textContent()).toBe(attempt.text);
+        }
+        await answer(response);
+        expect(script.failures).toEqual([]);
+        expect(sshCommands(await readFile(trace, "utf8"))).toEqual(expectedTrace);
+        expect((await snapshot()).targetImport?.servers).toEqual(settings);
+        expect((await otherJournal()).serverIds).toEqual([]);
+        await tab("test-stage").click();
+        await expect(blocks).toHaveCount(3);
       });
 
       const download = terminal.getByRole("button", { name: "Скачать лог" });

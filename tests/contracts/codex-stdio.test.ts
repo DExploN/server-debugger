@@ -706,36 +706,55 @@ test.each([false, true])(
     await settleIO();
     peer.sendFrame({ id: (peer.frames().at(-1) as { id: number }).id, result: { turn } });
     await start;
-    const propose = (chatId: string, target: string) =>
-      prompts.approval.propose(
-        {
-          scope: desktop.actionScope(desktop.contextScope(chatId), [target])!,
-          callId: chatId + target,
-          utilityVersion: "1",
-          delivery: "agent",
-          effect: "unknown",
-          action: {
-            kind: "ssh",
-            command: { kind: "text", text: "hostname" },
-            resources: [],
-            targetIds: [target],
-          },
+    const text = "exec cat -- '/opt/server-debugger-test/protected.env'";
+    const sent = vi.fn();
+    async function propose(chatId: string, target: string, callId: string) {
+      const scope = desktop.actionScope(desktop.contextScope(chatId), [target])!;
+      const plan = {
+        scope,
+        callId,
+        utilityVersion: "1",
+        delivery: "agent",
+        effect: "read",
+        sshCommand: { text, matches: [".env"] },
+        action: {
+          kind: "ssh",
+          command: { kind: "checked", toolId: "cat", identity: text },
+          resources: [],
+          targetIds: [target],
         },
-        { evaluate: () => "confirm", revise: async () => undefined },
-      );
+      } as const;
+      const decision = await prompts.approval.propose(plan, {
+        diagnostic: true,
+        evaluate: () => "confirm",
+        revise: async () => undefined,
+      });
+      if (decision.kind === "approved" && prompts.approval.consume(decision.ticket, plan)) {
+        sent(chatId, target, text);
+        desktop.terminal.begin(scope, target, "ssh")?.sent({ kind: "ssh", command: text });
+      }
+      return decision;
+    }
     const ids = (chatId: string) =>
       prompts
         .snapshot(desktop.snapshot().chats)
         .find((c) => c.id === chatId)
-        ?.prompts?.map((p) => p.id) ?? [];
-    const first = propose(a, "a");
-    const other = propose(b, "a");
+        ?.prompts?.map((p) => {
+          expect(p).toMatchObject({ text, reasons: { toolId: "cat", matches: [".env"] } });
+          return p.id;
+        }) ?? [];
+    const journal = (chatId: string) =>
+      desktop.terminal.servers(desktop.scope(chatId), 0)?.serverIds;
+    const first = propose(a, "a", "first");
+    const other = propose(b, "a", "other");
+    const neighbor = ids(b);
+    expect(neighbor).toHaveLength(1);
     peer.holdWrites();
     const gate = transport.request(accountRead);
     const queue = sessions.queue(a);
     queue.enqueue("clarify");
     await settleIO();
-    const second = propose(a, "b");
+    const second = propose(a, "b", "second");
     const old = ids(a);
     expect(old).toHaveLength(2);
     const token = edit ? queue.beginEdit(queue.enqueue("later").message!.id, {}) : undefined;
@@ -754,11 +773,27 @@ test.each([false, true])(
     expect(ids(a)).toEqual([]);
     for (const id of old) expect(() => prompts.replyPrompt(id, { kind: "allow" })).toThrow();
     expect(await Promise.all([first, second])).toEqual([{ kind: "deny" }, { kind: "deny" }]);
-    expect(ids(b)).toHaveLength(1);
-    prompts.replyPrompt(ids(b)[0]!, { kind: "allow" });
-    expect((await other).kind).toBe("approved");
+    expect(ids(b)).toEqual(neighbor);
+    expect(sent).not.toHaveBeenCalled();
+    expect(journal(a)).toEqual([]);
     peer.sendFrame({ id: frame.id, result: { turnId: "turn" } });
     await settleIO();
     expect(queue.snapshot().entries).toEqual([]);
+
+    const stopped = propose(a, "a", "stop");
+    const pending = ids(a);
+    expect(pending).toHaveLength(1);
+    expect(queue.stop()).toBe(true);
+    expect(ids(a)).toEqual([]);
+    expect(() => prompts.replyPrompt(pending[0]!, { kind: "allow" })).toThrow();
+    expect(await stopped).toEqual({ kind: "deny" });
+    expect(ids(b)).toEqual(neighbor);
+    expect(sent).not.toHaveBeenCalled();
+    expect(journal(a)).toEqual([]);
+    prompts.replyPrompt(neighbor[0]!, { kind: "allow" });
+    expect((await other).kind).toBe("approved");
+    expect(sent.mock.calls).toEqual([[b, "a", text]]);
+    expect(journal(b)).toEqual(["a"]);
+    expect(journal(a)).toEqual([]);
   },
 );
