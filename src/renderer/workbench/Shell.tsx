@@ -84,7 +84,9 @@ function Workbench() {
     ? session.chats.filter(
         (chat) =>
           (request.chatId === null || request.chatId === chat.id) &&
-          drafts.get(chat.id)?.text.trim(),
+          (drafts.get(chat.id)?.text.trim() ||
+            drafts.get(chat.id)?.recovery ||
+            drafts.get(chat.id)?.pending),
       ).length
     : 0;
   const warn = request && (request.agents || request.messages || notes);

@@ -1,20 +1,38 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { maxMessageLength } from "../../../contracts/agent";
 import type { ModelView } from "../../../contracts/session";
 import { ide } from "../../platform/ide";
 import { Icon } from "../../ui/Icon";
-import { useChat, useChatStore, type ChatProps } from "./store";
+import { useChat, useChatStore, type QueueAction, type ChatProps } from "./store";
+import { Queue } from "./Queue";
 import { ModelCatalog } from "./Models";
 
 export function Composer({ chatId }: ChatProps) {
   const store = useChatStore();
   const { chat, draft, modelChange, ready, servers, targetImport, turn } = useChat(chatId);
-  const [request, setRequest] = useState<"stop" | "resume">();
+  const [request, setRequest] = useState<"stop" | "reconnect">();
+  const queue = chat?.queue;
+  const stopping = queue?.stopping || draft.action?.kind === "stop" || request === "stop";
+  const active = queue ? queue.canStop || stopping : !!turn;
+  const disabled = !ready || !!queue?.closing || !!draft.action || !!request;
+  const { actionError } = draft;
   const [error, setError] = useState<string>();
   const [pickerOpen, setPickerOpen] = useState(false);
   const model = modelChange?.pending ?? chat?.model;
   const pickerId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  const editing = queue?.editing;
+  const lastEditor = useRef(editing);
+  useLayoutEffect(() => {
+    if (
+      lastEditor.current &&
+      !editing &&
+      document.activeElement === document.body &&
+      !document.querySelector("dialog[open]")
+    )
+      document.getElementById("draft")?.focus();
+    lastEditor.current = editing;
+  }, [editing]);
   const check = chat?.agent?.check;
   const unavailable = chat?.agent?.availability === "unavailable";
   const reconnect =
@@ -29,7 +47,13 @@ export function Composer({ chatId }: ChatProps) {
     unavailable ||
     !servers.length ||
     importing ||
-    Boolean(draft.pending || turn || reconnect || request || modelChange?.pending);
+    Boolean(
+      draft.pending ||
+      reconnect ||
+      request === "reconnect" ||
+      modelChange?.pending ||
+      (queue ? queue.closing || (chat.serverIds.length && !queue.ready) : turn),
+    );
 
   function closePicker() {
     setPickerOpen(false);
@@ -44,7 +68,7 @@ export function Composer({ chatId }: ChatProps) {
   }
 
   function send() {
-    if (!draft.text.trim() || blocked) return;
+    if (!draft.text.trim() || blocked || draft.recovery) return;
     if (!chat?.serverIds.length) {
       document.getElementById("chat-servers")?.click();
       return;
@@ -53,62 +77,129 @@ export function Composer({ chatId }: ChatProps) {
     store.send(chatId).catch(() => setError("Не удалось отправить сообщение."));
   }
 
-  async function changeTurn(action: "stop" | "resume", turnId?: string) {
-    if (request || !ready) return;
-    setRequest(action);
-    setError(undefined);
-    try {
-      if (action === "stop" && turnId) await ide.interrupt(chatId, turnId);
-      if (action === "resume") await ide.resume(chatId);
-    } finally {
-      setRequest(undefined);
+  function run(command: QueueAction) {
+    if (disabled) return;
+    store.actOnQueue(chatId, command).catch(() => setError("Не удалось изменить очередь."));
+  }
+
+  function stop() {
+    if (disabled || stopping) return;
+    if (queue?.canStop) run({ kind: "stop", token: queue.token });
+    else if (!queue && turn) {
+      setRequest("stop");
+      ide
+        .interrupt(chatId, turn.id)
+        .catch(() => setError("Не удалось остановить ход."))
+        .finally(() => setRequest(undefined));
     }
   }
 
+  const escape = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      document.querySelector("dialog[open]")
+    )
+      return;
+    if (pickerOpen) closePicker();
+    else if (queue?.editing) run({ kind: "cancel", id: queue.editing, token: queue.token });
+    else if (active) stop();
+    else return;
+    event.preventDefault();
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, []);
+
   return (
     <>
-      {chat && !ready && <p role="status">Обновляется сессия. Отправка пока недоступна.</p>}
-      {(draft.pending || turn) && <p role="status">Выполняется диагностика…</p>}
-      {turn && (
-        <button
-          type="button"
-          disabled={!ready || !!request}
-          onClick={() => {
-            changeTurn("stop", turn.id).catch(() => setError("Не удалось остановить ход."));
-          }}
-        >
-          Остановить
-        </button>
-      )}
-      {reconnect && (
-        <button
-          type="button"
-          disabled={!ready || !!request}
-          onClick={() => {
-            changeTurn("resume").catch(() => setError("Не удалось восстановить диагностику."));
-          }}
-        >
-          Восстановить диагностику
-        </button>
-      )}
-      {chat && !check && unavailable && (
-        <p role="status">Диагностика недоступна. Откройте новый чат.</p>
-      )}
-      {chat && !importing && !servers.length && (
-        <p role="status">В реестре нет серверов для диагностики.</p>
-      )}
-      {chat &&
-        ready &&
-        !importing &&
-        servers.length > 0 &&
-        !chat.serverIds.length &&
-        !unavailable && (
-          <button type="button" onClick={() => document.getElementById("chat-servers")?.click()}>
-            Выбрать серверы
+      <div className="compose-feedback">
+        {chat && !ready && <p role="status">Обновляется сессия. Отправка пока недоступна.</p>}
+        {stopping ? (
+          <p role="status">Останавливаем агента…</p>
+        ) : (
+          (draft.pending || active) && <p role="status">Выполняется диагностика…</p>
+        )}
+        {reconnect && (
+          <button
+            type="button"
+            disabled={!ready || !!request}
+            onClick={() => {
+              setRequest("reconnect");
+              setError(undefined);
+              ide
+                .resume(chatId)
+                .catch(() => setError("Не удалось восстановить диагностику."))
+                .finally(() => setRequest(undefined));
+            }}
+          >
+            Восстановить диагностику
           </button>
         )}
-      {modelChange?.failed && <p role="alert">Не удалось изменить модель и effort.</p>}
-      {(error || draft.error) && <p role="alert">{error ?? draft.error}</p>}
+        {chat && !check && unavailable && (
+          <p role="status">Диагностика недоступна. Откройте новый чат.</p>
+        )}
+        {chat && !importing && !servers.length && (
+          <p role="status">В реестре нет серверов для диагностики.</p>
+        )}
+        {chat &&
+          ready &&
+          !importing &&
+          servers.length > 0 &&
+          !chat.serverIds.length &&
+          !unavailable && (
+            <button type="button" onClick={() => document.getElementById("chat-servers")?.click()}>
+              Выбрать серверы
+            </button>
+          )}
+        {modelChange?.failed && <p role="alert">Не удалось изменить модель и effort.</p>}
+        {(error || draft.error) && <p role="alert">{error ?? draft.error}</p>}
+        {draft.recovery && (
+          <div>
+            <p className="recovered-text">{draft.recovery.text}</p>
+            {draft.recovery.command ? (
+              <button
+                type="button"
+                disabled={blocked || !chat?.serverIds.length}
+                onClick={() => {
+                  store.send(chatId, true).catch(() => setError("Не удалось повторить запрос."));
+                }}
+              >
+                Повторить запрос постановки
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!!draft.text}
+                onClick={() => store.resolveDraft(chatId, true)}
+              >
+                Вернуть в пустое поле
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!!draft.pending}
+              onClick={() => store.resolveDraft(chatId, false)}
+            >
+              Убрать сохранённый текст
+            </button>
+          </div>
+        )}
+        {actionError && <p role="alert">{actionError}</p>}
+      </div>
+      {queue && queue.entries.length > 0 && (
+        <Queue
+          chatId={chatId}
+          queue={queue}
+          disabled={disabled}
+          error={actionError ?? draft.error}
+          run={run}
+        />
+      )}
       <form
         className="composer"
         onSubmit={(event) => {
@@ -120,11 +211,10 @@ export function Composer({ chatId }: ChatProps) {
           id="draft"
           aria-label="Сообщение"
           rows={1}
-          placeholder="Напишите сообщение…"
+          placeholder={active ? "Дополните задачу…" : "Напишите сообщение…"}
           maxLength={maxMessageLength}
           value={draft.text}
           disabled={!chat}
-          readOnly={draft.pending}
           onChange={(event) => store.setDraft(chatId, event.currentTarget.value)}
           onKeyDown={(event) => {
             if (
@@ -146,7 +236,12 @@ export function Composer({ chatId }: ChatProps) {
                 if (!event.currentTarget.contains(event.relatedTarget)) setPickerOpen(false);
               }}
               onKeyDown={(event) => {
-                if (pickerOpen && event.key === "Escape") {
+                if (
+                  pickerOpen &&
+                  event.key === "Escape" &&
+                  !event.nativeEvent.isComposing &&
+                  event.nativeEvent.keyCode !== 229
+                ) {
                   event.stopPropagation();
                   closePicker();
                 }
@@ -249,12 +344,22 @@ export function Composer({ chatId }: ChatProps) {
               )}
             </div>
           )}
+          {active && (
+            <button
+              type="button"
+              className="send stop-agent"
+              disabled={disabled || stopping}
+              title="Остановить агента (Esc)"
+              aria-label="Остановить агента"
+              onClick={stop}
+            />
+          )}
           <button
             type="submit"
             className="send"
             aria-label="Отправить"
             title="Отправить (Enter)"
-            disabled={blocked || !draft.text.trim()}
+            disabled={blocked || !!draft.recovery || !draft.text.trim()}
           >
             <Icon name="up" />
           </button>

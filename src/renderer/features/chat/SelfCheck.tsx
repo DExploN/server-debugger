@@ -19,10 +19,10 @@ export function SelfCheck({ chatId, busy }: ChatProps & { busy?: boolean }) {
   const { status, refusal } = check;
   const title = "Самодиагностика чата";
   const name = title + " · " + labels[status];
-  const active = busy || !!turn;
+  const active = busy || !!turn || !!chat.queue?.attempt || !!chat.queue?.stopping;
   const pending = status === "pending";
   if (pending && request === "failed") setRequest(undefined);
-  const disabled = !ready || active || draft.pending || pending || request === "starting";
+  const disabled = !ready || active || !!draft.pending || pending || request === "starting";
 
   function retry() {
     if (disabled || !ide.checkChat) return;

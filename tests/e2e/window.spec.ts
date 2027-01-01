@@ -759,12 +759,31 @@ test("guards queues through cancel, reload and application quit", async ({ deskt
   await expect.poll(async () => (await queue(a)).entries).toHaveLength(0);
 
   const c = await start("В");
-  await enqueue(c);
-  const { token } = await queue(c);
-  await page.evaluate(({ id, token }) => window.ide.queueCommand(id, { kind: "stop", token }), {
-    id: c,
-    token,
-  });
+  await page.locator(`#chats [data-chat-id="${c}"] .sidebar-item`).click();
+  const draft = page.getByRole("textbox", { name: "Сообщение" });
+  await draft.fill("next");
+  await draft.press("Enter");
+  await expect.poll(async () => (await queue(c)).awaitingEnd).toBe(true);
+  await expect(draft).toHaveValue("");
+  await desktop.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.setContentSize(800, 550),
+  );
+  await expect(page.locator("#terminal")).toBeVisible();
+  const stop = page.getByRole("button", { name: "Остановить агента" });
+  await expect(stop).toBeInViewport();
+  const edit = page.getByRole("button", { name: "Изменить сообщение" });
+  await expect(edit).toBeInViewport();
+  await edit.click();
+  const editor = page.getByRole("textbox", { name: "Правка сообщения" });
+  await expect(editor).toBeFocused();
+  await editor.press("Escape");
+  await expect(draft).toBeFocused();
+  await expect(stop).toBeEnabled();
+  await stop.click();
+  await expect(page.getByRole("button", { name: "Продолжить" })).toBeDisabled();
+  await desktop.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.setContentSize(1220, 850),
+  );
   await finish(c);
   await close(c);
   await expect(dialog).toContainText("из очереди (1)");
@@ -794,6 +813,11 @@ test("guards queues through cancel, reload and application quit", async ({ deskt
     manual: true,
     entries: [{ text: "next" }],
   });
+  await page.locator(`#chats [data-chat-id="${c}"] .sidebar-item`).click();
+  await draft.fill("ещё");
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(page.locator(".chat-message.user")).toHaveText(["start", "next", "ещё"]);
+  await expect(page.getByRole("region", { name: "Очередь" })).toHaveCount(0);
   const e = await start("Д");
   await desktop.evaluate((_, id) => desktopTest.ownResource(id, "active"), e);
   await quit();

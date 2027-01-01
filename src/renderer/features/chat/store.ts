@@ -7,10 +7,23 @@ export interface ChatProps {
   chatId: string;
 }
 
+export type QueueAction = Exclude<QueueCommand, { kind: "enqueue" }>;
+
 interface Draft {
   readonly text: string;
-  readonly pending?: boolean;
-  readonly error?: string;
+  readonly pending?: object | undefined;
+  readonly revision?: object;
+  readonly recovery?:
+    | {
+        text: string;
+        command?: Extract<QueueCommand, { kind: "enqueue" }>;
+        revision?: object | undefined;
+      }
+    | undefined;
+  readonly action?: QueueAction | undefined;
+  readonly actionError?: string | undefined;
+  readonly edit?: { id: string; text: string } | undefined;
+  readonly error?: string | undefined;
 }
 
 interface ModelChange {
@@ -68,9 +81,15 @@ export function createChatStore(api: Ide = ide) {
             const drafts = new Map<string, Draft>();
             const modelChanges = new Map<string, ModelChange>();
             if (previous?.sessionId === next.sessionId) {
-              for (const { id } of next.chats) {
+              for (const { id, queue } of next.chats) {
                 const draft = view.drafts.get(id);
-                if (draft) drafts.set(id, draft);
+                if (draft)
+                  drafts.set(
+                    id,
+                    draft.edit && draft.edit.id !== queue?.editing
+                      ? { ...draft, edit: undefined }
+                      : draft,
+                  );
                 const change = view.modelChanges.get(id);
                 if (change) modelChanges.set(id, change);
               }
@@ -142,6 +161,17 @@ export function createChatStore(api: Ide = ide) {
     publish({ ...view, modelChanges });
   }
 
+  async function queueCommand(chatId: string, command: QueueCommand) {
+    const sessionId = latest?.sessionId;
+    if (!latest?.chats.find((chat) => chat.id === chatId)?.queue)
+      throw new Error("Queue unavailable");
+    try {
+      return await api.queueCommand(chatId, command);
+    } finally {
+      if (latest?.sessionId === sessionId) await retry?.();
+    }
+  }
+
   return {
     getSnapshot: () => view,
     retry(this: void) {
@@ -160,7 +190,21 @@ export function createChatStore(api: Ide = ide) {
     },
     setDraft(chatId: string, text: string) {
       const current = view.drafts.get(chatId) ?? emptyDraft;
-      save(chatId, { ...current, text });
+      save(chatId, { ...current, text, revision: {} });
+    },
+    setEdit(chatId: string, id: string, text: string) {
+      save(chatId, { ...(view.drafts.get(chatId) ?? emptyDraft), edit: { id, text } });
+    },
+    resolveDraft(chatId: string, restore: boolean) {
+      const draft = view.drafts.get(chatId);
+      if (!draft?.recovery || draft.pending) return;
+      if (restore && draft.text) return;
+      save(chatId, {
+        ...draft,
+        text: restore ? draft.recovery.text : draft.text,
+        recovery: undefined,
+        error: undefined,
+      });
     },
     async setModel(chatId: string, model: SelectedModel) {
       const running = view.modelChanges.get(chatId)?.pending;
@@ -183,55 +227,77 @@ export function createChatStore(api: Ide = ide) {
         next = pending;
       }
     },
-    async queueCommand(chatId: string, command: QueueCommand) {
-      const sessionId = latest?.sessionId;
-      if (!latest?.chats.find((chat) => chat.id === chatId)?.queue)
-        throw new Error("Queue unavailable");
+    queueCommand,
+    async actOnQueue(chatId: string, command: QueueAction) {
+      const draft = view.drafts.get(chatId) ?? emptyDraft;
+      if (draft.action || !view.ready) return;
+      save(chatId, { ...draft, action: command, actionError: undefined });
+      let actionError: string | undefined;
       try {
-        return await api.queueCommand(chatId, command);
-      } finally {
-        if (latest?.sessionId === sessionId) await retry?.();
+        const reply = await queueCommand(chatId, command);
+        if ("error" in reply) actionError = reply.error;
+      } catch {
+        actionError = "Не удалось подтвердить действие. Проверьте состояние очереди.";
       }
+      const current = view.drafts.get(chatId);
+      if (current?.action === command) save(chatId, { ...current, action: undefined, actionError });
     },
-    async send(chatId: string) {
+    async send(chatId: string, retryOriginal = false) {
       const chat = view.session?.chats.find(({ id }) => id === chatId);
       const draft = view.drafts.get(chatId);
+      const original = draft?.recovery?.command;
       if (
         !view.ready ||
         view.modelChanges.get(chatId)?.pending ||
         !chat?.serverIds.length ||
-        !draft?.text.trim() ||
+        !draft ||
+        (retryOriginal ? !original : draft.recovery || !draft.text.trim()) ||
+        chat.queue?.closing ||
+        (chat.queue && !chat.queue.ready) ||
         draft.pending ||
         (chat.agent?.check && chat.agent.check.status !== "ready") ||
         chat.agent?.availability === "unavailable" ||
         (chat.agent?.turns.length && chat.agent.availability !== "connected") ||
-        chat.agent?.turns.some(({ status }) => status === "inProgress")
+        (!chat.queue && chat.agent?.turns.some(({ status }) => status === "inProgress"))
       )
         return;
-      const pending = { text: draft.text, pending: true };
+      const command =
+        original ??
+        (chat.queue && {
+          kind: "enqueue" as const,
+          requestId: chat.queue.requestId,
+          text: draft.text,
+        });
+      const pending = { ...draft, pending: {}, error: undefined };
       save(chatId, pending);
-      let accepted = false;
-      let reason: string | undefined;
+      let error: string | undefined;
+      let uncertain: typeof command;
       try {
-        await api.sendMessage(chatId, draft.text);
-        accepted = true;
-      } catch (error) {
-        reason = diagnosticMessage(error);
-      } finally {
-        const current = view.drafts.get(chatId);
-        if (current === pending)
-          save(
-            chatId,
-            accepted
-              ? emptyDraft
-              : {
-                  text: current.text,
-                  error:
-                    reason ??
-                    "Не удалось отправить сообщение. Проверьте запуск Codex и вход в ChatGPT, затем повторите отправку.",
-                },
-          );
+        if (command) {
+          const reply = await queueCommand(chatId, command);
+          if ("error" in reply) error = reply.error;
+        } else {
+          await api.sendMessage(chatId, draft.text);
+        }
+      } catch (cause) {
+        uncertain = command;
+        error = command
+          ? "Постановка не подтверждена. Проверьте очередь и историю перед повтором."
+          : (diagnosticMessage(cause) ??
+            "Не удалось отправить сообщение. Проверьте запуск Codex и вход в ChatGPT, затем повторите отправку.");
       }
+      const current = view.drafts.get(chatId);
+      if (current?.pending !== pending.pending) return;
+      const sent = command?.text ?? draft.text;
+      const revision = original ? draft.recovery?.revision : draft.revision;
+      const unchanged = current.revision === revision;
+      const text = !error && unchanged ? "" : current.text;
+      const recovery = uncertain
+        ? { text: sent, command: uncertain, revision }
+        : error && text !== sent
+          ? { text: sent }
+          : undefined;
+      save(chatId, { ...current, text, pending: undefined, error, recovery });
     },
   };
 }

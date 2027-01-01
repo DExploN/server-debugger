@@ -2,6 +2,7 @@ import { createChatStore } from "../../src/renderer/features/chat/store";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { QueueReply, QueueView } from "../../src/contracts/queue";
 import type { SessionView } from "../../src/contracts/session";
 import { Shell } from "../../src/renderer/workbench/Shell";
 
@@ -43,7 +44,24 @@ const setModel = vi.fn(async (chatId: string, modelId: string, effort: string) =
     ),
   });
 });
-const queueCommand = vi.fn(async () => ({ messageId: "message" }));
+const queueCommand = vi.fn(async (): Promise<QueueReply> => ({ messageId: "message" }));
+const emptyQueue: QueueView = {
+  requestId: "slot",
+  token: "current",
+  entries: [],
+  attempt: null,
+  editing: null,
+  error: null,
+  ready: true,
+  awaitingEnd: false,
+  stopping: false,
+  manual: false,
+  changedTargets: false,
+  failed: false,
+  closing: false,
+  canStop: false,
+  canResume: false,
+};
 const sendMessage = vi.fn(async () => "turn");
 
 function change(value: SessionView) {
@@ -80,7 +98,7 @@ beforeEach(() => {
     sessionId: "local",
     revision: 1,
     targetImport: { servers, status: "ready", revision: 0 },
-    chats: ["A", "B"].map((id) => ({
+    chats: ["B", "A"].map((id) => ({
       id,
       title: id,
       serverIds: id === "A" ? servers.map((server) => server.id) : ["test-stage"],
@@ -101,20 +119,22 @@ afterEach(() => {
 
 function button(text: string) {
   const found = [...document.querySelectorAll("button")].find(
-    (item) => (item.getAttribute("aria-label") ?? item.textContent?.trim()) === text,
+    (item) =>
+      (item.getAttribute("aria-label") ??
+        item.querySelector(".clip")?.textContent ??
+        item.textContent?.trim()) === text,
   );
   if (!found) throw new Error(`Button not found: ${text}`);
   return found;
 }
 
 function draft() {
-  const field = mount.querySelector("textarea");
+  const field = mount.querySelector<HTMLTextAreaElement>("#draft");
   if (!field) throw new Error("Missing draft");
   return field;
 }
 
-function type(text: string) {
-  const field = draft();
+function type(text: string, field = draft()) {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, text);
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
@@ -450,12 +470,18 @@ test("queues rapid effort updates, blocks sending, and restores the confirmed pa
   expect(setModel).toHaveBeenCalledExactlyOnceWith("A", "astra", "xhigh");
   await act(async () => held.resolve());
   expect(setModel.mock.calls.at(-1)).toEqual(["A", "astra", "max"]);
-  expect(session.chats[0]?.model).toMatchObject({ id: "astra", effort: "max" });
+  expect(session.chats.find((chat) => chat.id === "A")?.model).toMatchObject({
+    id: "astra",
+    effort: "max",
+  });
   expect(button("Отправить").disabled).toBe(false);
 
   await act(async () => effort(0));
   await act(async () => selectModel("sol"));
-  expect(session.chats[0]?.model).toMatchObject({ id: "sol", effort: "high" });
+  expect(session.chats.find((chat) => chat.id === "A")?.model).toMatchObject({
+    id: "sol",
+    effort: "high",
+  });
   setModel.mockRejectedValueOnce(new Error("refused"));
   await act(async () => effort(0));
   expect(mount.querySelector('[role="alert"]')?.textContent).toBe(
@@ -471,9 +497,9 @@ test("queues rapid effort updates, blocks sending, and restores the confirmed pa
   await act(async () => button("Модель чата: Sol, high").click());
   expect(mount.textContent).toContain("Текущий effort больше недоступен");
   expect(mount.querySelector('input[type="range"]')).toBeNull();
-  expect(session.chats[0]?.model?.effort).toBe("high");
+  expect(session.chats.find((chat) => chat.id === "A")?.model?.effort).toBe("high");
   await act(async () => button("Выбрать low").click());
-  expect(session.chats[0]?.model?.effort).toBe("low");
+  expect(session.chats.find((chat) => chat.id === "A")?.model?.effort).toBe("low");
   expect(mount.querySelector('input[type="range"]')?.getAttribute("aria-valuetext")).toBe("low");
 });
 
@@ -588,7 +614,11 @@ test("self-check follows the active chat through retries and late replies", asyn
   act(() => button("B").click());
   act(() => type("черновик B"));
   await act(async () =>
-    change({ ...session, revision: session.revision + 1, chats: session.chats.slice(1) }),
+    change({
+      ...session,
+      revision: session.revision + 1,
+      chats: session.chats.filter((chat) => chat.id === "B"),
+    }),
   );
   await act(async () => late.resolve());
   expect(details()).toBeNull();
@@ -605,29 +635,17 @@ test("reads legacy and queue snapshots and keeps a retried enqueue addressed to 
   const store = createChatStore();
   const unsubscribe = store.subscribe(() => {});
   await vi.waitFor(() => expect(store.getSnapshot().ready).toBe(true));
-  const queue = {
-    requestId: "slot",
-    token: "current",
-    entries: [],
-    attempt: null,
-    editing: null,
-    error: null,
-    ready: true,
-    awaitingEnd: false,
-    stopping: false,
-    manual: false,
-    changedTargets: false,
-    failed: false,
-    closing: false,
-    canStop: false,
-    canResume: false,
-  };
+  const queue = emptyQueue;
   change({
     ...session,
     revision: 2,
     chats: session.chats.map((chat) => (chat.id === "A" ? { ...chat, queue } : chat)),
   });
-  await vi.waitFor(() => expect(store.getSnapshot().session?.chats[0]?.queue).toEqual(queue));
+  await vi.waitFor(() =>
+    expect(store.getSnapshot().session?.chats.find((chat) => chat.id === "A")?.queue).toEqual(
+      queue,
+    ),
+  );
   const command = { kind: "enqueue", requestId: queue.requestId, text: "one" } as const;
   queueCommand.mockRejectedValueOnce(new Error("lost"));
   await expect(store.queueCommand("A", command)).rejects.toThrow("lost");
@@ -646,4 +664,214 @@ test("reads legacy and queue snapshots and keeps a retried enqueue addressed to 
   ]);
   expect(sendMessage).not.toHaveBeenCalled();
   unsubscribe();
+});
+
+const waiting = { id: "w", position: 2, text: "Следующее", status: "waiting" } as const;
+function showQueue(state: Partial<QueueView>, history = false) {
+  const messages = history
+    ? ["Начало", "Первое", "Второе", "Конец"].map((text, index) => ({
+        id: String(index),
+        text,
+        complete: true,
+        role: index === 0 || index === 3 ? ("assistant" as const) : ("user" as const),
+      }))
+    : [];
+  change({
+    ...session,
+    revision: session.revision + 1,
+    chats: session.chats.map((chat) =>
+      chat.id !== "A"
+        ? chat
+        : {
+            ...chat,
+            model: { ...models[0]!, effort: "high" },
+            agent: {
+              chatId: "A",
+              availability: "connected",
+              partial: false,
+              turns: history ? [{ id: "turn", status: "inProgress", messages }] : [],
+            },
+            queue: { ...emptyQueue, ...state },
+          },
+    ),
+  });
+}
+
+test("queue preserves newer drafts on receipt, refusal and lost IPC across chats", async () => {
+  showQueue({ canStop: true }, true);
+  await act(async () => root.render(<Shell />));
+  expect([...mount.querySelectorAll(".chat-message")].map((item) => item.textContent)).toEqual([
+    "Начало",
+    "Первое",
+    "Второе",
+    "Конец",
+  ]);
+  expect(draft().placeholder).toBe("Дополните задачу…");
+  const receipt = Promise.withResolvers<QueueReply>();
+  queueCommand.mockReturnValueOnce(receipt.promise);
+  act(() => type("уточнение"));
+  act(() => {
+    expect(enter({ isComposing: true })).toBe(true);
+    expect(enter({ shiftKey: true })).toBe(true);
+    enter();
+    enter();
+  });
+  expect(queueCommand).toHaveBeenCalledExactlyOnceWith("A", {
+    kind: "enqueue",
+    requestId: "slot",
+    text: "уточнение",
+  });
+  expect(draft().readOnly).toBe(false);
+  act(() => type("новое"));
+  act(() => button("B").click());
+  act(() => type("текст B"));
+  await act(async () => receipt.resolve({ messageId: "accepted" }));
+  expect(draft().value).toBe("текст B");
+  act(() => button("A").click());
+  expect(draft().value).toBe("новое");
+  await act(async () => showQueue({ requestId: "second" }));
+  const refusal = Promise.withResolvers<QueueReply>();
+  queueCommand.mockReturnValueOnce(refusal.promise);
+  act(() => button("Отправить").click());
+  act(() => type("другой ввод"));
+  await act(async () => refusal.resolve({ error: "Пакет слишком большой" }));
+  expect(draft().value).toBe("другой ввод");
+  expect(mount.textContent).toContain("Пакет слишком большой");
+  expect(mount.querySelector(".recovered-text")?.textContent).toBe("новое");
+  act(() => type(""));
+  act(() => button("Вернуть в пустое поле").click());
+  expect(draft().value).toBe("новое");
+  await act(async () => showQueue({ requestId: "third" }));
+  queueCommand.mockRejectedValueOnce(new Error("lost"));
+  await act(async () => button("Отправить").click());
+  await act(async () => showQueue({ requestId: "fourth" }));
+  act(() => type("следующий текст"));
+  await act(async () => button("Повторить запрос постановки").click());
+  expect(queueCommand.mock.calls.slice(-2)).toEqual(
+    Array(2).fill(["A", { kind: "enqueue", requestId: "third", text: "новое" }]),
+  );
+  expect(draft().value).toBe("следующий текст");
+  expect(sendMessage).not.toHaveBeenCalled();
+});
+
+test("Escape respects layers and stops only the current attempt while Enter can enqueue during stop", async () => {
+  const start = {
+    canStop: true,
+    attempt: { kind: "start", id: "attempt" },
+    entries: [{ ...waiting, status: "sending" }],
+  } as const;
+  showQueue(start);
+  await act(async () => root.render(<Shell />));
+  act(() => type("черновик"));
+  expect(mount.textContent).toContain("Отправляется");
+  expect(mount.querySelector('[aria-label="Изменить сообщение"]')).toBeNull();
+  const escape = () => {
+    enter({ key: "Escape" });
+  };
+  await act(async () => button("Модель чата: Sol, high").click());
+  act(escape);
+  expect(mount.querySelector(".model-menu")).toBeNull();
+  act(() => button("Поиск").click());
+  act(escape);
+  act(() => button("Закрыть").click());
+  act(() => button("B").click());
+  act(escape);
+  act(() => button("A").click());
+  act(() => {
+    enter({ key: "Escape", isComposing: true });
+  });
+  expect(queueCommand).not.toHaveBeenCalled();
+  queueCommand.mockResolvedValueOnce({ applied: true });
+  await act(async () => escape());
+  expect(queueCommand).toHaveBeenCalledExactlyOnceWith("A", { kind: "stop", token: "current" });
+  expect(draft().value).toBe("черновик");
+  await act(async () =>
+    showQueue({ ...start, canStop: false, stopping: true, manual: true, token: "stopping" }),
+  );
+  expect(button("Остановить агента").disabled).toBe(true);
+  expect(button("Продолжить").disabled).toBe(true);
+  act(escape);
+  await act(async () => {
+    enter();
+  });
+  expect(queueCommand.mock.calls).toHaveLength(2);
+  expect(queueCommand).toHaveBeenLastCalledWith("A", {
+    kind: "enqueue",
+    requestId: "slot",
+    text: "черновик",
+  });
+  expect(draft().value).toBe("");
+  await act(async () =>
+    showQueue({ entries: [waiting], manual: true, canResume: true, token: "paused" }),
+  );
+  queueCommand.mockResolvedValueOnce({ applied: true });
+  await act(async () => button("Продолжить").click());
+  expect(queueCommand).toHaveBeenLastCalledWith("A", { kind: "resume", token: "paused" });
+  await act(async () => showQueue({}));
+  expect(mount.querySelector(".message-queue")).toBeNull();
+  await act(async () =>
+    showQueue({ manual: true, entries: [waiting], canResume: true, requestId: "again" }),
+  );
+  act(() => type("новый ход"));
+  await act(async () => {
+    enter();
+  });
+  expect(queueCommand).toHaveBeenLastCalledWith("A", {
+    kind: "enqueue",
+    requestId: "again",
+    text: "новый ход",
+  });
+});
+
+test("queue edit survives refusal and tab changes alongside unknown delivery and changed targets", async () => {
+  const paused = {
+    entries: [{ ...waiting, id: "u", position: 1, status: "unknown" }, waiting],
+    failed: true,
+    canStop: true,
+  } as const;
+  showQueue({ entries: [waiting] });
+  await act(async () => root.render(<Shell />));
+  act(() => mount.querySelector<HTMLButtonElement>(".message-queue header button")!.click());
+  expect(mount.querySelector(".queue-list")).toBeNull();
+  await act(async () => showQueue({ ...paused, changedTargets: true }));
+  expect(mount.textContent).toContain("Выбор серверов изменился");
+  expect(mount.textContent).toContain("Доставка не подтверждена");
+  expect(button("Продолжить").disabled).toBe(true);
+  queueCommand.mockResolvedValue({ applied: true });
+  await act(async () => button("Изменить сообщение").click());
+  expect(queueCommand).toHaveBeenLastCalledWith("A", { kind: "edit", id: "w", token: "current" });
+  await act(async () => showQueue({ ...paused, editing: "w", token: "edit" }));
+  const editor = () => mount.querySelector<HTMLTextAreaElement>(".queue-item textarea")!;
+  act(() => type("правка", editor()));
+  act(() => button("B").click());
+  act(() => button("A").click());
+  expect(editor().value).toBe("правка");
+  const key = (options: KeyboardEventInit = {}) =>
+    editor().dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...options }),
+    );
+  queueCommand.mockResolvedValueOnce({ error: "Превышен лимит" });
+  await act(async () => {
+    expect(key({ shiftKey: true })).toBe(true);
+    expect(key({ isComposing: true })).toBe(true);
+    expect(key()).toBe(false);
+  });
+  expect(queueCommand).toHaveBeenLastCalledWith("A", {
+    kind: "save",
+    id: "w",
+    text: "правка",
+    token: "edit",
+  });
+  expect(editor().value).toBe("правка");
+  expect(mount.textContent).toContain("Превышен лимит");
+  await act(async () => {
+    key({ key: "Escape" });
+  });
+  expect(queueCommand).toHaveBeenLastCalledWith("A", { kind: "cancel", id: "w", token: "edit" });
+  await act(async () => showQueue({ ...paused, token: "after" }));
+  await act(async () => button("Отправить повторно").click());
+  expect(queueCommand).toHaveBeenLastCalledWith("A", { kind: "retry", id: "u", token: "after" });
+  await act(async () => button("Удалить").click());
+  expect(queueCommand).toHaveBeenLastCalledWith("A", { kind: "remove", id: "u", token: "after" });
+  queueCommand.mockResolvedValue({ messageId: "message" });
 });
