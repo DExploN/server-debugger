@@ -92,18 +92,24 @@ function finishTurn(chat: DemoChat, status: "completed" | "interrupted") {
 
 function checkChat(chat: DemoChat) {
   if (chat.check.status === "pending" || chat.turns.at(-1)?.status === "inProgress") return;
-  chat.check = { ...chat.check, status: "pending" };
+  const { version, workspace } = chat.check;
+  chat.check = { version, workspace, status: "pending" };
   notify();
   setTimeout(() => {
     if (!chats.has(chat.id)) return;
     chat.check = { ...chat.check, status: "ready" };
     notify();
-  }, 400);
+  }, 1800);
 }
 
+const queueChat = createChat("Ошибка 502 на /api/orders");
+queueChat.serverIds = ["prod-web"];
 const openingChat = createChat("502 на /api/orders");
 openingChat.serverIds = servers.map(({ id }) => id);
-const chats = new Map([[openingChat.id, openingChat]]);
+const emptyChat = createChat("Новый чат");
+const failedChat = createChat("Проверка SSH");
+failedChat.check = { ...failedChat.check, status: "failed", refusal: { code: "CHECK_INCOMPLETE" } };
+const chats = new Map([queueChat, emptyChat, failedChat, openingChat].map((chat) => [chat.id, chat]));
 
 function agent(chat: DemoChat) {
   return {
@@ -118,6 +124,8 @@ function agent(chat: DemoChat) {
 function ssh(chat: DemoChat, target: string, command: string, stdin?: string) {
   const output = new Map([
     ["hostname", target],
+    ["tail -n 2 /var/log/nginx/error.log",
+      "13:08:14 upstream timed out, request: GET /api/orders\n13:08:19 upstream timed out, request: GET /api/orders"],
     ["exec ps '-e'", "  PID TTY          TIME CMD\n    1 ?        00:00:02 systemd"],
     ["exec docker ps", "NAMES      STATUS\nnginx      Up 2 days"],
     ["docker ps -a", "NAMES      STATUS\nnginx      Up 2 days\nworker     Exited (0)"],
@@ -169,6 +177,8 @@ function command(chat: DemoChat, target: string, text: string, edited = false): 
   };
 }
 
+ssh(queueChat, "prod-web", "hostname");
+ssh(queueChat, "prod-web", "tail -n 2 /var/log/nginx/error.log");
 addTurn(
   openingChat,
   "На prod-web снова 502 при оформлении заказа. Проверь nginx на обоих серверах.",
@@ -370,3 +380,72 @@ window.ide = {
   async decideTemplate() {},
   async replyFields() {},
 } satisfies Ide;
+
+// Прототип встраивается в заголовок активного чата только на странице макета.
+const indicator = document.querySelector<HTMLButtonElement>("#check-button")!;
+const dialog = document.querySelector<HTMLDialogElement>("#check-dialog")!;
+const retry = document.querySelector<HTMLButtonElement>("#check-retry")!;
+const labels = {
+  ready: "Проверка пройдена",
+  pending: "Идёт проверка…",
+  failed: "Проверка не пройдена",
+};
+const descriptions = {
+  ready: "Codex готов к работе. Проверка выполнена локально, без подключения к серверам.",
+  pending: "Проверяем вход в ChatGPT и ограничения Codex на этом компьютере.",
+  failed: "Не удалось подтвердить ограничения Codex. Отправка сообщений приостановлена.",
+};
+
+function activeChat() {
+  const id = document.querySelector<HTMLElement>("#messages")?.dataset.chatId;
+  return id ? chats.get(id) : undefined;
+}
+
+function showCheck(busy: boolean) {
+  const chat = activeChat();
+  const title = document.getElementById("title");
+  if (!chat || !title) {
+    dialog.close();
+    indicator.hidden = true;
+    return;
+  }
+  if (title.nextElementSibling !== indicator) title.after(indicator);
+  indicator.hidden = false;
+  const { status, version, workspace } = chat.check;
+  indicator.dataset.check = status;
+  indicator.title = "Самодиагностика чата · " + labels[status];
+  indicator.setAttribute("aria-label", indicator.title);
+  dialog.dataset.check = status;
+  document.getElementById("check-status")!.textContent = labels[status];
+  document.getElementById("check-description")!.textContent = descriptions[status];
+  document.getElementById("check-login")!.textContent = status === "pending" ? "Проверяется" : "Подтверждён";
+  document.getElementById("check-policy")!.textContent = {
+    pending: "Проверяются", ready: "Подтверждены", failed: "Не подтверждены",
+  }[status];
+  document.getElementById("check-version")!.textContent = "Codex " + version;
+  document.getElementById("check-workspace")!.textContent = workspace;
+
+  document.getElementById("check-busy")!.hidden = !busy;
+  retry.disabled = busy || status === "pending";
+  retry.textContent = status === "failed" ? "Повторить попытку" : "Повторить проверку";
+}
+
+indicator.onclick = () => dialog.showModal();
+retry.onclick = () => {
+  const chat = activeChat();
+  if (chat) checkChat(chat);
+};
+export const demo = {
+  chats, models, queueChat, openingChat, emptyChat, failedChat, showCheck, checkChat, command,
+  cancel(chat: DemoChat) {
+    chat.prompts = [];
+    finishTurn(chat, "interrupted");
+  },
+  create(title: string, servers: string[]) {
+    const chat = createChat(title);
+    chat.serverIds = servers;
+    chats.set(chat.id, chat);
+    notify();
+    return chat;
+  },
+};
