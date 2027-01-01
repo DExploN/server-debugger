@@ -54,7 +54,10 @@ export async function startReadCommand(
     spawn,
     reportRefusal,
     reserveWalk,
-  }: Pick<CommandOptions, "spawn" | "reportRefusal" | "reserveWalk"> = {},
+    approvedText,
+  }: Pick<CommandOptions, "spawn" | "reportRefusal" | "reserveWalk"> & {
+    readonly approvedText?: string;
+  } = {},
 ): Promise<Outcome> {
   const { guard, input, composition } = prepared;
   if (
@@ -64,7 +67,9 @@ export async function startReadCommand(
   )
     return { status: "notSent", reason: "PERMISSION" };
   if (!guard.current()) return { status: "notSent", reason: "CANCELLED" };
-  const command = checkedCommand(prepared);
+  const expected = checkedCommand(prepared);
+  const command = approvedText ?? expected;
+  if (command !== expected) return { status: "notSent" };
   if (utf8Size(command) >= 131_072) return { status: "notSent" };
   const limits = composition.composed ? composition.limits(input.command) : undefined;
   const signal = {
@@ -143,7 +148,7 @@ export async function startReadCommand(
   };
 }
 
-function remoteCommand(target: PinnedTarget, plan: Plan) {
+export function remoteCommand(target: PinnedTarget, plan: Plan) {
   const { action } = plan;
   if (
     action.kind !== "ssh" ||
@@ -250,9 +255,11 @@ export async function startCommand(
   try {
     const command = remoteCommand(target, plan);
     if (!command) return { status: "notSent" };
+    const text = plan.sshCommand?.text ?? command.text;
+    if (text !== command.text) return { status: "notSent" };
     const request = Object.freeze({
       target,
-      command: command.text,
+      command: text,
       ...(command.stdin !== undefined && { stdin: command.stdin }),
     });
     if (signal.revoked) return { status: "notSent", reason: "CANCELLED" };

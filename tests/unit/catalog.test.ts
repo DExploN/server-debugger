@@ -28,6 +28,7 @@ import { createToolInvoker, createToolPreparation } from "../../src/application/
 import { createSession, type Scope } from "../../src/application/session";
 import type { ApprovalPrompt } from "../../src/contracts/approval";
 import { parseManifest } from "../../src/contracts/plugin";
+import { commandMatches } from "../../src/domain/command-filter";
 import { evaluate, type Facts } from "../../src/domain/policy";
 import { readCommandRevision } from "../../src/domain/read-command";
 import { attachDynamicTools, diagnosticTools } from "../../src/host/codex/dynamic";
@@ -358,6 +359,12 @@ test("catalog is not authority", async ({ profile }) => {
   } finally {
     await session.close();
   }
+});
+
+test("SSH matches literal substrings across the final command in list order", () => {
+  expect(commandMatches("exec cat -- '/var/www/dev/app.log' 2>/dev/null")).toEqual([]);
+  const text = "printf '%s' \"$(printf '.PeM')\"\n  printf '.SSH' > 'demo.pem'";
+  expect(commandMatches(text)).toEqual([".ssh", ".pem"]);
 });
 
 test("ssh-exec validates input and warns before running approved text", async ({ profile }) => {
@@ -1315,10 +1322,10 @@ test("Docker read tools use the SSH account context and preserve argument and ch
   const read = {
     toolId: cat.id,
     revision: cat.revision,
-    args: [{ _concat: ["/var/log/it's a directory/", { _raw: "access.log" }] }],
+    args: [{ _concat: ["/var/log/.SsH/it's a directory/", { _raw: "access.PEM" }] }],
   };
   const dockerRead = { toolId: exec.id, revision: exec.revision, args: ["nginx", read] };
-  const dockerReadWords = "exec -- 'nginx' cat -- '/var/log/it'\\''s a directory/access.log'";
+  const dockerReadWords = "exec -- 'nginx' cat -- '/var/log/.SsH/it'\\''s a directory/access.PEM'";
   for (const [id, tool, args, command] of [
     ["running", ps, [], "ps"],
     ["all", ps, ["-a"], "ps '-a'"],
@@ -1347,6 +1354,7 @@ test("Docker read tools use the SSH account context and preserve argument and ch
   expect(checkedCommand(external)).toBe(
     `docker ${dockerReadWords} 2>/dev/null | grep -- '500' 2>/dev/null | head '-n' '20' 2>/dev/null`,
   );
+  expect(commandMatches(checkedCommand(external))).toEqual([".ssh", ".pem"]);
   expect(external.composition.limits(external.input.command).maxBytes).toBe(4096);
 
   expect(request("missing-file", exec, ["worker", { ...read, args: [] }])).toMatchObject({

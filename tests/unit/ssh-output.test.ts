@@ -700,6 +700,10 @@ test("sudo revocation in another chat cancels pending checked commands and prese
 
 test.each<{ name: string; plan: Plan }>([
   { name: "another target", plan: { ...tail, action: { ...action, targetIds: ["server-2"] } } },
+  {
+    name: "a different approved command",
+    plan: { ...validTail, sshCommand: { text: "hostname", matches: [] } },
+  },
   { name: "another route", plan: { ...validTail, routeFingerprint: "other-route" } },
   {
     name: "an extra parameter",
@@ -791,11 +795,13 @@ test.each([
   async (sample) => {
     const { child, spawn } = transport();
     const diagnostics = await prepareSshDiagnostics();
+    const text = "  printf '%s' 'FiXtUrE.SSH'\nprintf 'test.PEM'  \n";
     const plan = {
       ...validTail,
+      sshCommand: { text, matches: [".ssh", ".pem"] },
       delivery: sample.delivery,
       effect: "unknown",
-      action: { ...action, resources: [], command: { kind: "text", text: "/usr/bin/whoami" } },
+      action: { ...action, resources: [], command: { kind: "text", text } },
     } as const satisfies Plan;
     const classifyOutput = vi.fn((_plan: Plan, stream: "stdout" | "stderr") =>
       stream === "stdout" ? (["public"] as const) : (["secret"] as const),
@@ -805,6 +811,7 @@ test.each([
       diagnostics,
       ...(sample.classify && { classifyOutput }),
     });
+    expect(spawn.mock.calls[0]?.[1].at(-1)).toBe(text);
     child.stdout.end("test stdout");
     child.stderr.end("SYNTHETIC_SECRET");
     child.emit("close", 0, null);

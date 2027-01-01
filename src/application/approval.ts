@@ -76,6 +76,7 @@ export function snapshotPlan({
   callId,
   utilityVersion,
   routeFingerprint,
+  sshCommand,
   agentSshExec,
   action,
   effect,
@@ -89,6 +90,7 @@ export function snapshotPlan({
     callId,
     utilityVersion,
     ...(routeFingerprint !== undefined && { routeFingerprint }),
+    ...(sshCommand && { sshCommand: snapshotData(sshCommand) }),
     ...(agentSshExec && { agentSshExec: snapshotData(agentSshExec) }),
     action: snapshotData(action),
     effect,
@@ -161,6 +163,7 @@ export function samePlan(a: Plan, b: Plan): boolean {
     a.callId === b.callId &&
     a.utilityVersion === b.utilityVersion &&
     a.routeFingerprint === b.routeFingerprint &&
+    sameData(a.sshCommand, b.sshCommand) &&
     sameData(a.agentSshExec, b.agentSshExec) &&
     a.effect === b.effect &&
     a.delivery === b.delivery &&

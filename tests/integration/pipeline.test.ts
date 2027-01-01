@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { ActionReply } from "../../src/application/ports";
 import type { Scope, Session } from "../../src/application/session";
 import type { TerminalPage, TerminalStream } from "../../src/contracts/terminal";
+import type { Plan } from "../../src/domain/action";
 import type { Facts } from "../../src/domain/policy";
 import { registerSourceImports } from "./source-imports.ts";
 
@@ -112,6 +113,7 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     isTemplateAllowed: () => false,
   });
   const dispatched: string[] = [];
+  let preparedCommand: Plan["sshCommand"];
   const approval = createApproval({
     current: (caller) => session.current(caller),
     binding: (plan) => ({ documentId: 1, routeRevision: plan.scope.generation }),
@@ -188,7 +190,9 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
           pendingReady.resolve();
           await resumePending.promise;
         }
-        return ssh.prepareAction(owner, request, final, expectedTransport);
+        const prepared = await ssh.prepareAction(owner, request, final, expectedTransport);
+        if (!final) preparedCommand = prepared.plan.sshCommand;
+        return prepared;
       },
       session,
       results,
@@ -650,6 +654,10 @@ await test("pipeline v2 streams one read-only SSH call", { timeout: 30_000 }, as
     for (const { name, request, command, stdout, code } of commands) {
       const before = dispatched.length;
       const result = await executePublic(name, input(request));
+      assert.deepEqual(preparedCommand, {
+        text: command,
+        matches: name === "large" ? [".env"] : [],
+      });
       assert.equal(dispatched.length, before + 1);
       assert.equal(result.status, "ok", JSON.stringify(result));
       assert.equal(result.output?.code, code);

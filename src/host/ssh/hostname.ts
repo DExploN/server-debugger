@@ -7,10 +7,12 @@ import type { Scope, Session } from "../../application/session";
 import { parseTargets } from "../../application/targets";
 import { containerRestartId } from "../../domain/container";
 import { isHostnameTemplate } from "../../domain/action";
+import { commandMatches } from "../../domain/command-filter";
 import { classify } from "../../domain/disclosure";
 import { agentSshWarning, evaluate } from "../../domain/policy";
 import { prepareSshDiagnostics, type SshSpawn } from "./client";
-import { startCommand, startReadCommand } from "./command";
+import { checkedCommand } from "./checked-command";
+import { remoteCommand, startCommand, startReadCommand } from "./command";
 import { createTargetResolver } from "./target";
 
 type SshPorts = Parameters<typeof createTargetResolver>[0] & {
@@ -159,8 +161,13 @@ function createSshAdapter(
         if (!ports.session.current(scope)) throw new Error("SSH scope was revoked");
         const facts = routeFacts();
         const warning = agentSshWarning(prepared.plan, facts);
+        const text = request.preparedCommand
+          ? checkedCommand(request.preparedCommand)
+          : remoteCommand(target, prepared.plan)?.text;
+        if (text === undefined) throw new Error("Unsupported SSH command");
         const plan = snapshotPlan({
           ...prepared.plan,
+          sshCommand: { text, matches: commandMatches(text) },
           routeFingerprint: target.fingerprint,
           ...(prepared.plan.agentSshExec && {
             agentSshExec: warning === undefined ? {} : { warning },
@@ -201,6 +208,7 @@ function createSshAdapter(
               const channel = diagnostics;
               diagnostics = undefined;
               const options = {
+                approvedText: text,
                 current: () =>
                   ports.session.current(scope) &&
                   (request.guard?.current() ?? true) &&

@@ -929,6 +929,47 @@ test("two execution services sharing an audit serialize overlapping writes", asy
   }
 });
 
+test.for(["text", "matches"] as const)(
+  "a change to prepared SSH %s invalidates approval before dispatch",
+  async (field, { profile }) => {
+    const journal = await openJournal(profile, "ssh-change");
+    const start = vi.fn(async (_plan: Plan) => output);
+    const run = fixture("ssh-change", journal, { start });
+    const call = request(run.a);
+    const { plan, facts } = run.prepareWrite(run.a, call);
+    const text = "  printf '%s' 'fixture.SSH'\n";
+    const command: Plan = {
+      ...plan,
+      action: {
+        kind: "ssh",
+        targetIds: [prod.id],
+        resources: [],
+        command: { kind: "text", text, stdin: "fixture-input" },
+      },
+      effect: "unknown",
+      sshCommand: { text, matches: [".ssh"] },
+    };
+    const changed =
+      field === "text" ? { text: text.trim(), matches: [".ssh"] } : { text, matches: [] };
+    run.prepareAction.mockResolvedValueOnce({ plan: command, facts }).mockResolvedValue({
+      plan: { ...command, sshCommand: changed },
+      facts,
+    });
+    try {
+      const pending = run.execute(run.a, call);
+      expect((await run.firstPrompt).text).toBe(text);
+      await run.allow();
+      expect(await pending).toEqual({ status: "denied" });
+      expect(start).not.toHaveBeenCalled();
+      expect(JSON.stringify(await journal.entries({}))).not.toMatch(
+        /fixture\.SSH|fixture-input|\.ssh/,
+      );
+    } finally {
+      await run.session.close();
+    }
+  },
+);
+
 test.for(["final preparation", "audit finish"] as const)(
   "SSH session close waits for %s and records the outcome",
   async (phase, { profile }) => {
