@@ -62,17 +62,15 @@ export function createChatStore(api: Ide = ide) {
 
   function start() {
     let active = true;
-    let reading: Promise<void> | undefined;
-    let dirty = false;
-    let retried = false;
+    let reading = Promise.resolve();
+    let queued = false;
 
     async function read() {
-      await Promise.resolve();
-      do {
-        dirty = false;
+      queued = false;
+      for (let attempt = 0; active; attempt++) {
         try {
           const next = await api.snapshot();
-          if (!active || dirty) continue;
+          if (!active) return;
           if (latest?.sessionId === next.sessionId && next.revision < latest.revision) {
             throw new Error("Stale session snapshot");
           }
@@ -95,33 +93,31 @@ export function createChatStore(api: Ide = ide) {
                 if (change) modelChanges.set(id, change);
               }
             }
-            publish({ session: next, drafts, modelChanges, ready: true, failed: false });
+            publish({ session: next, drafts, modelChanges, ready: !queued, failed: false });
           } else {
-            publish({ ...view, session: latest, ready: true, failed: false });
+            publish({ ...view, session: latest, ready: !queued, failed: false });
           }
+          return;
         } catch {
-          if (!active || dirty) continue;
-          if (retried)
-            publish({
-              drafts: view.drafts,
-              modelChanges: view.modelChanges,
-              ready: false,
-              failed: true,
-            });
-          else {
-            retried = true;
-            dirty = true;
-          }
+          if (!active || !attempt) continue;
+          publish({
+            drafts: view.drafts,
+            modelChanges: view.modelChanges,
+            ready: false,
+            failed: true,
+          });
+          return;
         }
-      } while (active && dirty);
-      reading = undefined;
+      }
     }
 
     function refresh() {
-      dirty = true;
-      retried = false;
+      // Wait only for the next snapshot, even when deltas keep scheduling more reads.
+      if (!queued) {
+        queued = true;
+        reading = reading.then(read, read);
+      }
       if (view.ready || view.failed) publish({ ...view, ready: false, failed: false });
-      reading ??= read();
       return reading;
     }
 
@@ -231,7 +227,7 @@ export function createChatStore(api: Ide = ide) {
     queueCommand,
     async actOnQueue(chatId: string, command: QueueAction) {
       const draft = view.drafts.get(chatId) ?? emptyDraft;
-      if (draft.action || !view.ready) return;
+      if (draft.action || !view.session) return;
       save(chatId, { ...draft, action: command, actionError: undefined });
       let actionError: string | undefined;
       try {
@@ -248,7 +244,7 @@ export function createChatStore(api: Ide = ide) {
       const draft = view.drafts.get(chatId);
       const original = draft?.recovery?.command;
       if (
-        !view.ready ||
+        (!view.ready && !chat?.queue) ||
         view.modelChanges.get(chatId)?.pending ||
         !chat?.serverIds.length ||
         !draft ||

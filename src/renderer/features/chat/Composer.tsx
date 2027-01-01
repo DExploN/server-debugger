@@ -14,7 +14,8 @@ export function Composer({ chatId }: ChatProps) {
   const queue = chat?.queue;
   const stopping = queue?.stopping || draft.action?.kind === "stop" || request === "stop";
   const active = queue ? queue.canStop || stopping : !!turn;
-  const disabled = !ready || !!queue?.closing || !!draft.action || !!request;
+  const waitingForSnapshot = !ready && !queue;
+  const disabled = waitingForSnapshot || !!queue?.closing || !!draft.action || !!request;
   const { actionError } = draft;
   const [error, setError] = useState<string>();
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -42,7 +43,7 @@ export function Composer({ chatId }: ChatProps) {
   const importing = targetImport !== undefined && targetImport.status !== "ready";
   const blocked =
     !chat ||
-    !ready ||
+    waitingForSnapshot ||
     (check !== undefined && check.status !== "ready") ||
     unavailable ||
     !servers.length ||
@@ -118,7 +119,9 @@ export function Composer({ chatId }: ChatProps) {
   return (
     <>
       <div className="compose-feedback">
-        {chat && !ready && <p role="status">Обновляется сессия. Отправка пока недоступна.</p>}
+        {chat && waitingForSnapshot && (
+          <p role="status">Обновляется сессия. Отправка пока недоступна.</p>
+        )}
         {stopping ? (
           <p role="status">Останавливаем агента…</p>
         ) : (

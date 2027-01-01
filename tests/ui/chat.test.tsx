@@ -878,3 +878,82 @@ test("queue edit survives refusal and tab changes alongside unknown delivery and
   expect(queueCommand).toHaveBeenLastCalledWith("A", { kind: "remove", id: "u", token: "after" });
   queueCommand.mockResolvedValue({ messageId: "message" });
 });
+
+test("streaming in another chat keeps Escape and consecutive enqueues addressed to A", async () => {
+  showQueue({ canStop: true }, true);
+  await act(async () => root.render(<Shell />));
+  act(() => type("сохранить"));
+  const held = Array.from({ length: 5 }, () => Promise.withResolvers<SessionView>());
+  for (const read of held) snapshot.mockReturnValueOnce(read.promise);
+  const delta = async (index: number, queue?: Partial<QueueView>) => {
+    const previous = session;
+    await act(async () => {
+      change({
+        ...session,
+        revision: session.revision + 1,
+        chats: session.chats.map((chat) =>
+          chat.id === "B"
+            ? {
+                ...chat,
+                agent: {
+                  chatId: "B",
+                  availability: "connected",
+                  partial: false,
+                  turns: [
+                    {
+                      id: "other",
+                      status: "inProgress",
+                      messages: [
+                        {
+                          id: "answer",
+                          role: "assistant",
+                          text: "x".repeat(index + 1),
+                          complete: false,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              }
+            : queue
+              ? { ...chat, queue: { ...emptyQueue, ...queue } }
+              : chat,
+        ),
+      });
+      held[index - 1]?.resolve(previous);
+    });
+  };
+  await delta(0);
+  await delta(1);
+  await delta(2);
+  queueCommand.mockResolvedValueOnce({ applied: true });
+  await act(async () => {
+    enter({ key: "Escape" });
+    enter({ key: "Escape", repeat: true });
+  });
+  expect(queueCommand).toHaveBeenCalledExactlyOnceWith("A", { kind: "stop", token: "current" });
+  expect(draft().value).toBe("сохранить");
+  await act(async () => {
+    enter();
+    enter();
+  });
+  expect(queueCommand).toHaveBeenLastCalledWith("A", {
+    kind: "enqueue",
+    requestId: "slot",
+    text: "сохранить",
+  });
+  act(() => type("следующее"));
+  await delta(3, { token: "stopping", stopping: true, manual: true, requestId: "next" });
+  await delta(4);
+  expect(draft().value).toBe("следующее");
+  expect(button("Отправить").disabled).toBe(false);
+  await act(async () => button("Отправить").click());
+  expect(queueCommand).toHaveBeenCalledTimes(3);
+  expect(queueCommand).toHaveBeenLastCalledWith("A", {
+    kind: "enqueue",
+    requestId: "next",
+    text: "следующее",
+  });
+  await act(async () => held[4]!.resolve(session));
+  expect(draft().value).toBe("");
+});
